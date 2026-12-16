@@ -1795,12 +1795,78 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     return { id: orderId, total_amount } as T;
   }
 
+  if (path === '/api/orders/cleanup-stuck' && method === 'POST') {
+    requireAdmin();
+    const isValidDate = (d: unknown) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || ''));
+    const validItemOrderIds = new Set<string>();
+    for (const oi of db.order_items) {
+      if (Number(oi.quantity) > 0 && oi.order_id !== undefined && oi.order_id !== null) {
+        validItemOrderIds.add(String(oi.order_id));
+      }
+    }
+
+    const stuckOrders: StoredOrder[] = [];
+    const keptOrders: StoredOrder[] = [];
+    for (const o of db.orders) {
+      const hasValidId = o && o.id !== undefined && o.id !== null && !Number.isNaN(Number(o.id)) && Number(o.id) > 0;
+      const hasValidDate = isValidDate(o?.friday_date);
+      const hasName = Boolean(String(o?.recipient_name || '').trim());
+      const hasItems = hasValidId && validItemOrderIds.has(String(o.id));
+      const isStuck = !hasValidId || !hasValidDate || !hasName || !hasItems;
+      if (isStuck) {
+        stuckOrders.push(o);
+      } else {
+        keptOrders.push(o);
+      }
+    }
+
+    for (const ord of stuckOrders) {
+      if (
+        ord?.user_id &&
+        ord.order_type !== 'charity' &&
+        ord.status !== 'cancelled' &&
+        ord.status !== 'deleted_by_vendor'
+      ) {
+        const u = userMap.get(ord.user_id);
+        if (u) u.balance = round2(u.balance + ((Number(ord.total_amount) || 0) - (Number(ord.paid_amount) || 0)));
+      }
+      if (ord?.id !== undefined) {
+        removeImportedOrderBackup(ord.id, ord.recipient_name || '', ord.friday_date || '');
+      }
+    }
+
+    const keptIds = new Set(keptOrders.map((o) => String(o.id)));
+    db.orders = keptOrders;
+    db.order_items = db.order_items.filter((oi) => keptIds.has(String(oi.order_id)));
+
+    saveDb(db, false);
+    await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+    return { ok: true, removedCount: stuckOrders.length } as T;
+  }
+
   const orderMatch = path.match(/^\/api\/orders\/([^/]+)$/);
   if (orderMatch) {
     requireAdmin();
-    const oidRaw = orderMatch[1];
+    const oidRaw = decodeURIComponent(orderMatch[1]);
     const oid = Number(oidRaw);
-    const ord = db.orders.find((o) => String(o.id) === String(oidRaw));
+    let ordIndex = db.orders.findIndex((o) => o && String(o.id) === String(oidRaw));
+    if (ordIndex === -1 && q.get('recipient')) {
+      const rec = String(q.get('recipient') || '').trim();
+      const fri = String(q.get('friday') || '').trim();
+      ordIndex = db.orders.findIndex(
+        (o) =>
+          o &&
+          String(o.recipient_name || '').trim() === rec &&
+          (!fri || String(o.friday_date || '').trim() === fri)
+      );
+    }
+    if (ordIndex === -1 && q.get('index') !== null) {
+      const idx = Number(q.get('index'));
+      if (Number.isInteger(idx) && idx >= 0 && idx < db.orders.length) {
+        ordIndex = idx;
+      }
+    }
+    const ord = ordIndex >= 0 ? db.orders[ordIndex] : undefined;
     if (!ord) throwErr('ההזמנה לא נמצאה', 404);
 
     if (method === 'PATCH') {
@@ -1967,11 +2033,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         ord.paid_amount = 0;
         ord.delivery_fee = 0;
         ord.credit_discount = 0;
-        saveDb(db);
+        saveDb(db, false);
+        await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
         return { ok: true, softDeleted: true } as T;
       }
 
-      // מחיקה סופית מהמערכת (מתוך "הזמנות שנמחקו" בלבד) + שמירת רשומת סטטוס מינימלית ללקוח
+      // מחיקה סופית מהמערכת + שמירת רשומת סטטוס מינימלית ללקוח
       if (
         ord.user_id &&
         ord.order_type !== 'charity' &&
@@ -1979,10 +2046,10 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         ord.status !== 'deleted_by_vendor'
       ) {
         const u = userMap.get(ord.user_id);
-        if (u) u.balance = round2(u.balance + (ord.total_amount - ord.paid_amount));
+        if (u) u.balance = round2(u.balance + ((Number(ord.total_amount) || 0) - (Number(ord.paid_amount) || 0)));
       }
       if (!db.deleted_order_notices) db.deleted_order_notices = [];
-      if (!db.deleted_order_notices.some((n) => n.id === ord.id)) {
+      if (ord.id && !db.deleted_order_notices.some((n) => String(n.id) === String(ord.id))) {
         db.deleted_order_notices.push({
           id: ord.id,
           user_id: ord.user_id,
@@ -1992,13 +2059,16 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
           deleted_at: new Date().toISOString(),
         });
       }
-      db.orders = db.orders.filter((o) => String(o.id) !== String(oidRaw));
-      db.order_items = db.order_items.filter((i) => String(i.order_id) !== String(oidRaw));
+      db.orders = db.orders.filter((o, idx) => o !== ord && idx !== ordIndex && String(o?.id) !== String(oidRaw));
+      db.order_items = db.order_items.filter(
+        (i) => String(i.order_id) !== String(oidRaw) && String(i.order_id) !== String(ord.id)
+      );
       // הסרת תנועות כספיות המשויכות להזמנה שנמחקה כדי שרווח והפסד והדוחות יתעדכנו בזמן אמת
-      const orderTag = `#${oidRaw}`;
+      const orderTag = `#${ord.id ?? oidRaw}`;
       db.transactions = db.transactions.filter((t) => !String(t.notes || '').includes(orderTag));
-      removeImportedOrderBackup(oidRaw, ord.recipient_name, ord.friday_date);
-      saveDb(db);
+      removeImportedOrderBackup(ord.id ?? oidRaw, ord.recipient_name || '', ord.friday_date || '');
+      saveDb(db, false);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
       return { ok: true, permanent: true } as T;
     }
   }
@@ -2070,7 +2140,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         return true;
       });
       db.users = db.users.filter((x) => String(x.id) !== String(uid));
-      saveDb(db);
+      saveDb(db, false);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
       return { ok: true } as T;
     }
     if (action === 'reset-password' && method === 'POST') {

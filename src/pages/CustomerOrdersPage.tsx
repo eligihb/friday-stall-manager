@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
-import { Plus, Minus, Search, ChevronDown, ChevronUp, Users, LayoutGrid, List, ArrowDownWideNarrow, RefreshCw, Zap } from 'lucide-react';
+import { Plus, Minus, Search, ChevronDown, ChevronUp, Users, LayoutGrid, List, ArrowDownWideNarrow, RefreshCw, Zap, Trash2, X } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { ensureInitialCloudHydration } from '../lib/supabaseSync';
 import { filterUsersByNameOrPhone, getPhoneLast4 } from '../lib/whatsappParser';
@@ -52,6 +52,12 @@ export function CustomerOrdersPage() {
   const [refreshingCloud, setRefreshingCloud] = useState(false);
   const [error, setError] = useState('');
   const [saveToast, setSaveToast] = useState('');
+  const [confirmDeleteUser, setConfirmDeleteUser] = useState<User | null>(null);
+  const [deletingUser, setDeletingUser] = useState(false);
+  const [confirmTableDeleteOrder, setConfirmTableDeleteOrder] = useState<Order | null>(null);
+  const [deletingOrder, setDeletingOrder] = useState(false);
+  const [confirmCleanupOpen, setConfirmCleanupOpen] = useState(false);
+  const [cleaningStuck, setCleaningStuck] = useState(false);
 
   // סנכרון מול בחירת יום השישי בכותרת המובייל
   useEffect(() => {
@@ -360,16 +366,76 @@ export function CustomerOrdersPage() {
     await loadData();
   };
 
-  const handleDelete = async (id: number) => {
-    setOrders((prev) => prev.filter((o) => String(o.id) !== String(id)));
-    await apiFetch(`/api/orders/${id}`, { method: 'DELETE' });
-    await loadData();
+  const showToast = (msg: string) => {
+    setSaveToast(msg);
+    window.setTimeout(() => setSaveToast(''), 3800);
   };
 
-  const handlePermanentDelete = async (id: number) => {
-    setOrders((prev) => prev.filter((o) => String(o.id) !== String(id)));
-    await apiFetch(`/api/orders/${id}?permanent=true`, { method: 'DELETE' });
+  const buildOrderDeleteQuery = (ord?: Order, permanent = false) => {
+    const qs = new URLSearchParams();
+    if (permanent) qs.set('permanent', 'true');
+    if (ord?.recipient_name) qs.set('recipient', ord.recipient_name);
+    if (ord?.friday_date) qs.set('friday', ord.friday_date);
+    const s = qs.toString();
+    return s ? `?${s}` : '';
+  };
+
+  const handleDelete = async (id: number, fallbackOrder?: Order) => {
+    const safeId = id !== undefined && id !== null && !Number.isNaN(Number(id)) ? String(id) : '0';
+    setOrders((prev) =>
+      prev.filter((o) => String(o.id) !== safeId && (!fallbackOrder || o !== fallbackOrder))
+    );
+    await apiFetch(`/api/orders/${encodeURIComponent(safeId)}${buildOrderDeleteQuery(fallbackOrder, false)}`, {
+      method: 'DELETE',
+    });
     await loadData();
+    showToast('✓ ההזמנה הועברה להזמנות שנמחקו וסונכרנה לענן');
+  };
+
+  const handlePermanentDelete = async (id: number, fallbackOrder?: Order) => {
+    const safeId = id !== undefined && id !== null && !Number.isNaN(Number(id)) ? String(id) : '0';
+    setOrders((prev) =>
+      prev.filter((o) => String(o.id) !== safeId && (!fallbackOrder || o !== fallbackOrder))
+    );
+    await apiFetch(`/api/orders/${encodeURIComponent(safeId)}${buildOrderDeleteQuery(fallbackOrder, true)}`, {
+      method: 'DELETE',
+    });
+    await loadData();
+    showToast('✓ ההזמנה נמחקה סופית מהמערכת וסונכרנה לענן');
+  };
+
+  const handleDeleteQuickCustomer = async (u: User) => {
+    setDeletingUser(true);
+    try {
+      await apiFetch(`/api/users/${u.id}`, { method: 'DELETE' });
+      setConfirmDeleteUser(null);
+      await loadData();
+      showToast(`✓ הלקוח "${u.name}" הוסר מהרשימה וסונכרן לענן`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה במחיקת הלקוח');
+    } finally {
+      setDeletingUser(false);
+    }
+  };
+
+  const handleCleanupStuckOrders = async () => {
+    setCleaningStuck(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; removedCount: number }>('/api/orders/cleanup-stuck', {
+        method: 'POST',
+      });
+      setConfirmCleanupOpen(false);
+      await loadData();
+      showToast(
+        res.removedCount > 0
+          ? `✓ נוקו ${res.removedCount} הזמנות תקועות/ריקות וסונכרנו לענן`
+          : '✓ לא נמצאו הזמנות תקועות או ריקות'
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה בניקוי הזמנות תקועות');
+    } finally {
+      setCleaningStuck(false);
+    }
   };
 
   const openCustomerLedger = async (userId: number) => {
@@ -530,18 +596,33 @@ export function CustomerOrdersPage() {
             />
           </div>
           {quickVisibleCustomers.map((u) => (
-            <button
+            <div
               key={u.id}
-              type="button"
-              onClick={() => openCreateModal(u)}
-              className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-[#FFF7ED] border border-[#E8D5BE] text-xs font-bold text-slate-800 inline-flex items-center gap-1 active:scale-[0.98]"
+              className="inline-flex items-center rounded-xl bg-white border border-[#E8D5BE] overflow-hidden"
             >
-              <Plus className="w-3 h-3 text-[#C85A17] shrink-0" />
-              <span>{u.name}</span>
-              {getPhoneLast4(u.phone) && (
-                <span className="text-[10px] text-slate-400 tabular-nums">#{getPhoneLast4(u.phone)}</span>
-              )}
-            </button>
+              <button
+                type="button"
+                onClick={() => openCreateModal(u)}
+                className="px-2.5 py-1.5 hover:bg-[#FFF7ED] text-xs font-bold text-slate-800 inline-flex items-center gap-1 active:scale-[0.98]"
+              >
+                <Plus className="w-3 h-3 text-[#C85A17] shrink-0" />
+                <span>{u.name}</span>
+                {getPhoneLast4(u.phone) && (
+                  <span className="text-[10px] text-slate-400 tabular-nums">#{getPhoneLast4(u.phone)}</span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setConfirmDeleteUser(u);
+                }}
+                className="px-1.5 py-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 border-r border-[#F3E9DC] transition-colors"
+                title={`מחק את ${u.name} מהרשימה`}
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
           ))}
           {!quickCustSearch.trim() && recentCustomers.length > 5 && (
             <button
@@ -604,7 +685,7 @@ export function CustomerOrdersPage() {
           ))}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             disabled={refreshingCloud}
@@ -614,6 +695,16 @@ export function CustomerOrdersPage() {
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshingCloud ? 'animate-spin' : ''}`} />
             <span>{refreshingCloud ? 'מרענן מהענן...' : '🔄 רענן הזמנות מהענן'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={cleaningStuck}
+            onClick={() => setConfirmCleanupOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-xs font-extrabold text-amber-950 transition-colors disabled:opacity-60"
+            title="מזהה ומסיר הזמנות פגומות ללא פריטים או ללא תאריך תקין"
+          >
+            <span>🧹 נקה הזמנות תקועות/ריקות</span>
           </button>
 
           <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white border border-[#E8D5BE]">
@@ -733,6 +824,7 @@ export function CustomerOrdersPage() {
                     <th className="py-3 px-3">פריטים וכמויות</th>
                     <th className="py-3 px-3">סה״כ</th>
                     <th className="py-3 px-3">תשלום</th>
+                    <th className="py-3 px-3 text-center">מחיקה</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F3E9DC]">
@@ -797,6 +889,20 @@ export function CustomerOrdersPage() {
                             </button>
                           )}
                         </td>
+                        <td className="py-2.5 px-3 text-center">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmTableDeleteOrder(o);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold transition-colors"
+                            title="מחק הזמנה"
+                          >
+                            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                            <span>מחק</span>
+                          </button>
+                        </td>
                       </tr>
                     );
                   })}
@@ -817,7 +923,7 @@ export function CustomerOrdersPage() {
                     <td className="py-3 px-3 text-sm text-[#C85A17]">
                       {formatILS(consolidatedSummary.totalAmount)}
                     </td>
-                    <td className="py-3 px-3 text-emerald-700">
+                    <td className="py-3 px-3 text-emerald-700" colSpan={2}>
                       שולם: {formatILS(consolidatedSummary.totalPaid)}
                     </td>
                   </tr>
@@ -1054,13 +1160,30 @@ export function CustomerOrdersPage() {
             </span>
           </div>
 
-          <button
-            type="submit"
-            disabled={saving}
-            className="w-full min-h-[50px] rounded-2xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-60 text-white font-extrabold text-base"
-          >
-            {saving ? 'שומר...' : 'שמור הזמנה'}
-          </button>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <button
+              type="submit"
+              disabled={saving}
+              className="flex-1 min-h-[50px] rounded-2xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-60 text-white font-extrabold text-base"
+            >
+              {saving ? 'שומר...' : 'שמור הזמנה'}
+            </button>
+            {editingOrder && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => {
+                  const target = editingOrder;
+                  setModalOpen(false);
+                  setConfirmTableDeleteOrder(target);
+                }}
+                className="min-h-[50px] px-4 rounded-2xl bg-red-50 hover:bg-red-100 border border-red-300 text-red-700 font-extrabold text-sm inline-flex items-center justify-center gap-1.5"
+              >
+                <Trash2 className="w-4 h-4 shrink-0" />
+                <span>מחק הזמנה</span>
+              </button>
+            )}
+          </div>
         </form>
       </BottomSheet>
 
@@ -1130,6 +1253,152 @@ export function CustomerOrdersPage() {
         onClose={() => setQuickAdminOpen(false)}
         onOrderSaved={() => void loadData()}
       />
+
+      {/* מודאל מחיקת לקוח מכפתור הקיצור בראש המסך */}
+      {confirmDeleteUser && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+          onClick={() => !deletingUser && setConfirmDeleteUser(null)}
+        >
+          <div
+            className="max-w-xs w-full bg-white rounded-3xl border border-red-200 shadow-card p-5 space-y-3.5 text-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-12 h-12 rounded-full bg-red-100 text-red-600 flex items-center justify-center mx-auto">
+              <Trash2 className="w-6 h-6" />
+            </div>
+            <h3 className="font-serif text-lg font-extrabold text-slate-900">
+              למחוק את {confirmDeleteUser.name}?
+            </h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              הלקוח והזמנותיו התקועות יוסרו מהרשימה ויסונכרנו מיד ל-Supabase.
+            </p>
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                disabled={deletingUser}
+                onClick={() => setConfirmDeleteUser(null)}
+                className="py-2.5 rounded-xl border border-[#E8D5BE] bg-[#FAF6F0] text-slate-700 font-bold text-xs"
+              >
+                ביטול
+              </button>
+              <button
+                type="button"
+                disabled={deletingUser}
+                onClick={() => handleDeleteQuickCustomer(confirmDeleteUser)}
+                className="py-2.5 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white font-extrabold text-xs"
+              >
+                {deletingUser ? 'מוחק...' : 'מחק לקוח'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* מודאל מחיקת הזמנה מהטבלה המרוכזת או מחלונית העריכה */}
+      {confirmTableDeleteOrder && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+          onClick={() => !deletingOrder && setConfirmTableDeleteOrder(null)}
+        >
+          <div
+            className="max-w-xs w-full bg-white rounded-3xl border border-red-200 shadow-card p-5 space-y-3.5 text-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-12 h-12 rounded-full bg-red-100 text-red-600 flex items-center justify-center mx-auto">
+              <Trash2 className="w-6 h-6" />
+            </div>
+            <h3 className="font-serif text-lg font-extrabold text-slate-900">
+              מחיקת הזמנה #{confirmTableDeleteOrder.id}
+            </h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              הזמנה של <strong>{confirmTableDeleteOrder.recipient_name || 'לקוח'}</strong>. ניתן להעביר לסל המחזור או למחוק סופית מהמערכת.
+            </p>
+            <div className="space-y-2 pt-1">
+              {confirmTableDeleteOrder.status !== 'deleted_by_vendor' && (
+                <button
+                  type="button"
+                  disabled={deletingOrder}
+                  onClick={async () => {
+                    setDeletingOrder(true);
+                    try {
+                      await handleDelete(confirmTableDeleteOrder.id, confirmTableDeleteOrder);
+                      setConfirmTableDeleteOrder(null);
+                    } finally {
+                      setDeletingOrder(false);
+                    }
+                  }}
+                  className="w-full py-2.5 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white font-extrabold text-xs"
+                >
+                  {deletingOrder ? 'מוחק...' : '🗑️ מחק הזמנה (העבר לנמחקו)'}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={deletingOrder}
+                onClick={async () => {
+                  setDeletingOrder(true);
+                  try {
+                    await handlePermanentDelete(confirmTableDeleteOrder.id, confirmTableDeleteOrder);
+                    setConfirmTableDeleteOrder(null);
+                  } finally {
+                    setDeletingOrder(false);
+                  }
+                }}
+                className="w-full py-2.5 rounded-xl bg-red-900 hover:bg-red-950 disabled:opacity-60 text-white font-extrabold text-xs"
+              >
+                {deletingOrder ? 'מוחק סופית...' : '❌ מחק סופית מהמערכת'}
+              </button>
+              <button
+                type="button"
+                disabled={deletingOrder}
+                onClick={() => setConfirmTableDeleteOrder(null)}
+                className="w-full py-2 rounded-xl border border-[#E8D5BE] bg-[#FAF6F0] text-slate-700 font-bold text-xs"
+              >
+                ביטול
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* מודאל ניקוי הזמנות תקועות/ריקות */}
+      {confirmCleanupOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+          onClick={() => !cleaningStuck && setConfirmCleanupOpen(false)}
+        >
+          <div
+            className="max-w-xs w-full bg-white rounded-3xl border border-amber-300 shadow-card p-5 space-y-3.5 text-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="font-serif text-lg font-extrabold text-slate-900">
+              🧹 ניקוי הזמנות תקועות/ריקות
+            </h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              הפעולה תאתר ותסיר הזמנות פגומות ללא פריטים, ללא שם לקוח או ללא תאריך תקין, ותשמור מיד את המצב הנקי ל-Supabase.
+            </p>
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                disabled={cleaningStuck}
+                onClick={() => setConfirmCleanupOpen(false)}
+                className="py-2.5 rounded-xl border border-[#E8D5BE] bg-[#FAF6F0] text-slate-700 font-bold text-xs"
+              >
+                ביטול
+              </button>
+              <button
+                type="button"
+                disabled={cleaningStuck}
+                onClick={handleCleanupStuckOrders}
+                className="py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-extrabold text-xs"
+              >
+                {cleaningStuck ? 'מנקה...' : 'נקה עכשיו'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

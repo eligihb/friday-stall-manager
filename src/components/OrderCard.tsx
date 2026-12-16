@@ -43,8 +43,8 @@ interface OrderCardProps {
   onQuickPay?: (order: Order) => void;
   onOpenInvoice?: (order: Order) => void;
   onEdit?: (order: Order) => void;
-  onDelete?: (orderId: number) => void;
-  onPermanentDelete?: (orderId: number) => void;
+  onDelete?: (orderId: number, order?: Order) => void | Promise<void>;
+  onPermanentDelete?: (orderId: number, order?: Order) => void | Promise<void>;
   onOpenLedger?: (userId: number) => void;
 }
 
@@ -711,17 +711,22 @@ export function OrderCard({
                 <Edit3 className="w-4 h-4" />
               </button>
             )}
-            {!isInactiveOrder && (
+            {(onDelete || onPermanentDelete) && (
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  setConfirmCancelOpen(true);
+                  if (order.status === 'deleted_by_vendor' && onPermanentDelete) {
+                    setConfirmPermanentDeleteOpen(true);
+                  } else {
+                    setConfirmDeleteOpen(true);
+                  }
                 }}
-                className="p-2 rounded-lg hover:bg-red-50 hover:text-red-600 text-slate-500"
-                title="בטל הזמנה"
+                className="inline-flex items-center gap-1 py-1.5 px-2.5 rounded-lg bg-red-50/70 hover:bg-red-100 text-red-700 font-bold transition-colors"
+                title="מחק הזמנה"
               >
-                <Trash2 className="w-4 h-4" />
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                <span>מחק הזמנה</span>
               </button>
             )}
           </div>
@@ -773,8 +778,8 @@ export function OrderCard({
         </div>
       )}
 
-      {/* חלונית אישור מחיקת הזמנה לצמיתות (זמינה רק מתוך הזמנה שכבר בוטלה) */}
-      {confirmDeleteOpen && onDelete && (
+      {/* חלונית אישור מחיקת הזמנה (זמינה תמיד מכל סטטוס) */}
+      {confirmDeleteOpen && (onDelete || onPermanentDelete) && (
         <div
           className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
           onClick={(e) => {
@@ -790,35 +795,68 @@ export function OrderCard({
               <Trash2 className="w-6 h-6" />
             </div>
             <h3 className="font-serif text-lg font-extrabold text-slate-900">
-              להעביר את הזמנה #{order.id} להזמנות שנמחקו?
+              מחיקת הזמנה #{order.id}
             </h3>
-            <p className="text-xs text-slate-600">
-              הזמנה של <strong>{order.recipient_name}</strong> תוסתר מרשימת ההזמנות הרגילות ותועבר לסל המחזור (״🗑️ הזמנות שנמחקו״), משם ניתן לשחזר או למחוק סופית.
+            <p className="text-xs text-slate-600 leading-relaxed">
+              הזמנה של <strong>{order.recipient_name || 'לקוח'}</strong> ({formatILS(effectiveTotal)}). ניתן להעביר לסל המחזור או למחוק לצמיתות מהמערכת.
             </p>
-            <div className="grid grid-cols-2 gap-2 pt-1">
+            <div className="space-y-2 pt-1">
+              {onDelete && order.status !== 'deleted_by_vendor' && (
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={async () => {
+                    setDeleting(true);
+                    try {
+                      await onDelete(order.id, order);
+                    } finally {
+                      setDeleting(false);
+                      setConfirmDeleteOpen(false);
+                    }
+                  }}
+                  className="w-full py-2.5 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white font-extrabold text-xs"
+                >
+                  {deleting ? 'מוחק...' : '🗑️ מחק הזמנה (העבר לנמחקו)'}
+                </button>
+              )}
+              {onPermanentDelete && (
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={async () => {
+                    setDeleting(true);
+                    try {
+                      await onPermanentDelete(order.id, order);
+                    } finally {
+                      setDeleting(false);
+                      setConfirmDeleteOpen(false);
+                    }
+                  }}
+                  className="w-full py-2.5 rounded-xl bg-red-900 hover:bg-red-950 disabled:opacity-60 text-white font-extrabold text-xs"
+                >
+                  {deleting ? 'מוחק סופית...' : '❌ מחק סופית מהמערכת'}
+                </button>
+              )}
+              {!isInactiveOrder && (
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => {
+                    onCycleStatus(order, 'cancelled');
+                    setConfirmDeleteOpen(false);
+                  }}
+                  className="w-full py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 font-bold text-xs"
+                >
+                  סמן כמבוטלת (השאר באפור)
+                </button>
+              )}
               <button
                 type="button"
                 disabled={deleting}
                 onClick={() => setConfirmDeleteOpen(false)}
-                className="py-2.5 rounded-xl border border-[#E8D5BE] bg-[#FAF6F0] text-slate-700 font-bold text-xs"
+                className="w-full py-2 rounded-xl border border-[#E8D5BE] bg-[#FAF6F0] text-slate-700 font-bold text-xs"
               >
                 ביטול
-              </button>
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={async () => {
-                  setDeleting(true);
-                  try {
-                    await onDelete(order.id);
-                  } finally {
-                    setDeleting(false);
-                    setConfirmDeleteOpen(false);
-                  }
-                }}
-                className="py-2.5 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white font-extrabold text-xs"
-              >
-                {deleting ? 'מעביר...' : 'העבר לנמחקו'}
               </button>
             </div>
           </div>
@@ -862,7 +900,7 @@ export function OrderCard({
                 onClick={async () => {
                   setDeleting(true);
                   try {
-                    await onPermanentDelete(order.id);
+                    await onPermanentDelete(order.id, order);
                   } finally {
                     setDeleting(false);
                     setConfirmPermanentDeleteOpen(false);
