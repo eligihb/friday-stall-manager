@@ -80,6 +80,7 @@ export interface Order {
   id: number;
   user_id: number | null;
   user_name?: string | null;
+  user_phone?: string | null;
   subsidized_entity_id?: number | null;
   recipient_name: string;
   friday_date: string;

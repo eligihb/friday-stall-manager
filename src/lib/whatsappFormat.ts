@@ -231,7 +231,10 @@ export function formatPublicApprovalWhatsApp(payload: {
     .replace(/\{שם_עסק\}/g, payload.business_name)
     .replace(/\{מספר\}/g, String(payload.id))
     .replace(/\{שם\}/g, payload.recipient_name)
-    .replace(/\{טלפון\}/g, payload.phone)
+    .replace(
+      payload.phone.trim() ? /\{טלפון\}/g : /[^\n]*\{טלפון\}[^\n]*\n?/g,
+      payload.phone.trim() ? payload.phone.trim() : ''
+    )
     .replace(/\{תאריך\}/g, formatFridayLabel(payload.friday_date))
     .replace(/\{פריטים\}/g, itemsText)
     .replace(/\{סהכ\}/g, formatILS(payload.total_amount))

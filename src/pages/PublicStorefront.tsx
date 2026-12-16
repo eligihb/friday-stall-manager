@@ -17,7 +17,7 @@ import {
   formatFridayLabel,
   formatILS,
   formatShortFriday,
-  getNextFridayISO,
+  getActiveWeekRange,
   getUpcomingFridays,
 } from '../lib/format';
 import { getFridayPricingStatus } from '../lib/pricingCutoff';
@@ -63,7 +63,7 @@ export function PublicStorefront({ onOpenStaffLogin }: PublicStorefrontProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const [fridayDate, setFridayDate] = useState(getNextFridayISO());
+  const [fridayDate, setFridayDate] = useState(() => getActiveWeekRange().fridayDate);
   const [cart, setCart] = useState<Record<number, number>>({});
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [stockMap] = useState(() => loadStockMap());
@@ -169,8 +169,8 @@ export function PublicStorefront({ onOpenStaffLogin }: PublicStorefrontProps) {
 
     const cleanName = customerName.trim();
     const cleanPhone = customerPhone.trim();
-    if (!cleanName || !cleanPhone) {
-      setError('יש להזין שם מלא ומספר טלפון');
+    if (!cleanName) {
+      setError('יש להזין שם מלא');
       return;
     }
 
@@ -555,11 +555,10 @@ export function PublicStorefront({ onOpenStaffLogin }: PublicStorefrontProps) {
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">מספר טלפון (וואטסאפ)</label>
+              <label className="block text-xs font-bold text-slate-700 mb-1">מספר טלפון (אופציונלי)</label>
               <input
                 type="tel"
                 inputMode="tel"
-                required
                 dir="ltr"
                 value={customerPhone}
                 onChange={(e) => setCustomerPhone(e.target.value)}

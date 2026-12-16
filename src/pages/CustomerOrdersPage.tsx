@@ -8,7 +8,7 @@ import {
   formatFridayLabel,
   formatHebrewDate,
   formatILS,
-  getNextFridayISO,
+  getActiveWeekRange,
   ORDER_STATUS_LABELS,
   PAYMENT_METHOD_LABELS,
 } from '../lib/format';
@@ -51,6 +51,7 @@ export function CustomerOrdersPage() {
   const [loading, setLoading] = useState(true);
   const [refreshingCloud, setRefreshingCloud] = useState(false);
   const [error, setError] = useState('');
+  const [saveToast, setSaveToast] = useState('');
 
   // סנכרון מול בחירת יום השישי בכותרת המובייל
   useEffect(() => {
@@ -60,7 +61,7 @@ export function CustomerOrdersPage() {
   // חלונית Bottom Sheet יצירה / עריכה
   const [modalOpen, setModalOpen] = useState(false);
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
-  const [formFriday, setFormFriday] = useState(getNextFridayISO());
+  const [formFriday, setFormFriday] = useState(() => getActiveWeekRange().fridayDate);
   const [selectedUserId, setSelectedUserId] = useState('');
   const [userSearch, setUserSearch] = useState('');
   const [recipientName, setRecipientName] = useState('');
@@ -185,7 +186,8 @@ export function CustomerOrdersPage() {
 
   const openCreateModal = (presetUser?: User) => {
     setEditingOrder(null);
-    setFormFriday(fridayDate || getNextFridayISO());
+    setError('');
+    setFormFriday(fridayDate || getActiveWeekRange().fridayDate);
     setSelectedUserId(presetUser ? String(presetUser.id) : '');
     setUserSearch('');
     setRecipientName(presetUser ? presetUser.name : '');
@@ -207,7 +209,8 @@ export function CustomerOrdersPage() {
 
   const openEditModal = (o: Order) => {
     setEditingOrder(o);
-    setFormFriday(o.friday_date);
+    setError('');
+    setFormFriday(o.friday_date || fridayDate || getActiveWeekRange().fridayDate);
     setSelectedUserId(o.user_id ? String(o.user_id) : '');
     setUserSearch('');
     setRecipientName(o.recipient_name);
@@ -260,6 +263,10 @@ export function CustomerOrdersPage() {
 
   const handleSaveOrder = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!recipientName.trim()) {
+      setError('יש להזין שם לקוח');
+      return;
+    }
     const items = Object.entries(quantities)
       .filter(([, q]) => q > 0)
       .map(([product_id, quantity]) => ({ product_id: Number(product_id), quantity }));
@@ -269,6 +276,8 @@ export function CustomerOrdersPage() {
       return;
     }
 
+    const safeFriday = formFriday || fridayDate || getActiveWeekRange().fridayDate;
+    const wasEditing = Boolean(editingOrder);
     setSaving(true);
     setError('');
     try {
@@ -282,7 +291,7 @@ export function CustomerOrdersPage() {
         await apiFetch(`/api/orders/${editingOrder.id}`, {
           method: 'PUT',
           body: JSON.stringify({
-            friday_date: formFriday,
+            friday_date: safeFriday,
             recipient_name: recipientName.trim(),
             delivery_fee: Number(deliveryFee) || 0,
             ...discPayload,
@@ -295,7 +304,7 @@ export function CustomerOrdersPage() {
         await apiFetch('/api/orders', {
           method: 'POST',
           body: JSON.stringify({
-            friday_date: formFriday,
+            friday_date: safeFriday,
             order_type: 'customer',
             price_tier: 'preorder_price',
             user_id: selectedUserId ? Number(selectedUserId) : null,
@@ -311,6 +320,8 @@ export function CustomerOrdersPage() {
       }
       setModalOpen(false);
       await loadData();
+      setSaveToast(wasEditing ? '✓ ההזמנה עודכנה' : '✓ ההזמנה נשמרה');
+      window.setTimeout(() => setSaveToast(''), 3500);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה בשמירת ההזמנה');
     } finally {
@@ -495,6 +506,15 @@ export function CustomerOrdersPage() {
           <span>הזמנה מהירה (מנהל) — שמור והמשך ללקוח הבא</span>
         </button>
       </div>
+
+      {saveToast && (
+        <div className="px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-extrabold flex items-center justify-between shadow-sm">
+          <span>{saveToast}</span>
+          <button type="button" onClick={() => setSaveToast('')} className="text-xs opacity-80 hover:opacity-100">
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* שורת צ'יפים קומפקטית ודקה ל-5 לקוחות אחרונים */}
       {users.length > 0 && (
@@ -816,7 +836,12 @@ export function CustomerOrdersPage() {
         subtitle="מחירון הזמנה מוקדמת (preorder_price)"
         maxWidthClass="md:max-w-2xl"
       >
-        <form onSubmit={handleSaveOrder} className="space-y-4">
+        <form onSubmit={handleSaveOrder} noValidate className="space-y-4">
+          {error && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-300 text-red-800 text-xs font-bold">
+              {error}
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-600 mb-1">תאריך שישי</label>
@@ -935,7 +960,7 @@ export function CustomerOrdersPage() {
                 type="number"
                 inputMode="decimal"
                 min="0"
-                step="0.5"
+                step="any"
                 dir="ltr"
                 value={deliveryFee}
                 onChange={(e) => setDeliveryFee(e.target.value)}
@@ -957,7 +982,7 @@ export function CustomerOrdersPage() {
                 type="number"
                 inputMode="decimal"
                 min="0"
-                step="0.5"
+                step="any"
                 dir="ltr"
                 value={discountValue}
                 onChange={(e) => setDiscountValue(e.target.value)}
@@ -972,7 +997,7 @@ export function CustomerOrdersPage() {
                     type="number"
                     inputMode="decimal"
                     min="0"
-                    step="0.5"
+                    step="any"
                     dir="ltr"
                     value={paidAmount}
                     onChange={(e) => setPaidAmount(e.target.value)}
@@ -1032,9 +1057,9 @@ export function CustomerOrdersPage() {
           <button
             type="submit"
             disabled={saving}
-            className="w-full min-h-[50px] rounded-2xl bg-[#C85A17] hover:bg-[#A9440F] text-white font-extrabold text-base"
+            className="w-full min-h-[50px] rounded-2xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-60 text-white font-extrabold text-base"
           >
-            {saving ? 'שומר...' : editingOrder ? 'עדכן הזמנה' : 'שמור הזמנה'}
+            {saving ? 'שומר...' : 'שמור הזמנה'}
           </button>
         </form>
       </BottomSheet>

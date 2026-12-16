@@ -18,7 +18,7 @@ import {
   ShoppingCart,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { formatFridayLabel, formatILS, getNextFridayISO, ORDER_STATUS_LABELS } from '../lib/format';
+import { formatFridayLabel, formatILS, getActiveWeekRange, ORDER_STATUS_LABELS } from '../lib/format';
 import { isProductInStock, loadStockMap } from '../lib/stockState';
 import {
   DEFAULT_ADMIN_WHATSAPP,
@@ -139,7 +139,7 @@ export function DigitalMenuPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const [fridayDate] = useState(getNextFridayISO());
+  const [fridayDate] = useState(() => getActiveWeekRange().fridayDate);
   const preorderOpen = useMemo(
     () => isCustomerPreorderActive(fridayDate, storefrontCfg.customerPriceMode),
     [fridayDate, storefrontCfg.customerPriceMode]
@@ -1735,11 +1735,10 @@ export function DigitalMenuPage() {
             />
             <input
               type="tel"
-              required
               inputMode="tel"
               value={customerPhone}
               onChange={(e) => setCustomerPhone(e.target.value)}
-              placeholder="טלפון נייד *"
+              placeholder="טלפון נייד (אופציונלי)"
               className="px-3.5 py-2.5 rounded-xl border border-[#E8D5BE] bg-white text-sm tabular-nums"
             />
           </div>

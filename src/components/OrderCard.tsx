@@ -213,8 +213,16 @@ export function OrderCard({
     return 'bg-sky-100 text-sky-800';
   };
 
+  const resolvedPhone = (() => {
+    const direct = String(order.user_phone || '').trim();
+    if (direct.replace(/\D/g, '').length >= 7) return direct;
+    const match = String(order.notes || '').match(/טלפון:\s*([0-9+\-\s]{7,})/);
+    return match ? match[1].trim() : '';
+  })();
+  const hasPhone = resolvedPhone.replace(/\D/g, '').length >= 7;
+
   const waText = formatOrderWhatsApp(order, bizSettings);
-  const waUrl = buildWhatsAppShareUrl(waText);
+  const waUrl = hasPhone ? buildWhatsAppShareUrl(waText, resolvedPhone) : '';
 
   const handleCopy = async () => {
     await navigator.clipboard.writeText(waText);
@@ -643,16 +651,18 @@ export function OrderCard({
             </button>
           )}
 
-          <a
-            href={waUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="min-h-[44px] px-3 rounded-xl bg-[#25D366]/15 hover:bg-[#25D366]/25 border border-[#25D366]/40 text-emerald-900 text-xs font-extrabold flex items-center justify-center gap-1 shrink-0 active:scale-[0.98]"
-            title="שלח בוואטסאפ"
-          >
-            <Share2 className="w-4 h-4 text-[#128C7E] shrink-0" />
-            <span className="hidden sm:inline">וואטסאפ</span>
-          </a>
+          {hasPhone && (
+            <a
+              href={waUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[44px] px-3 rounded-xl bg-[#25D366]/15 hover:bg-[#25D366]/25 border border-[#25D366]/40 text-emerald-900 text-xs font-extrabold flex items-center justify-center gap-1 shrink-0 active:scale-[0.98]"
+              title="שלח בוואטסאפ ללקוח"
+            >
+              <Share2 className="w-4 h-4 text-[#128C7E] shrink-0" />
+              <span className="hidden sm:inline">וואטסאפ</span>
+            </a>
+          )}
         </div>
         )}
 

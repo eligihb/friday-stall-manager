@@ -12,7 +12,7 @@ import type {
   User,
   UserRole,
 } from '../types';
-import { getNextFridayISO, isBeforeFridayCancelCutoff } from './format';
+import { getActiveWeekRange, getNextFridayISO, isBeforeFridayCancelCutoff } from './format';
 import { getFridayPricingStatus } from './pricingCutoff';
 import { loadImportedOrdersBackup, removeImportedOrderBackup } from './orderLinkCodec';
 import { loadAllCashRegisters } from './cashRegisterStore';
@@ -598,9 +598,9 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     const externalId = Number(body.id || 0);
     const recipient_name = String(body.recipient_name || body.n || '').trim() || 'לקוח';
     const phone = String(body.phone || body.p || '').trim();
-    const friday_date = String(body.friday_date || body.f || getNextFridayISO()).slice(0, 10);
+    const friday_date = String(body.friday_date || body.f || getActiveWeekRange().fridayDate).slice(0, 10);
     const notesRaw = String(body.notes || body.nt || '').trim();
-    const targetStatus = (body.status === 'received' ? 'received' : 'awaiting_approval') as OrderStatus;
+    const targetStatus = (body.status === 'received' ? 'received' : 'pending') as OrderStatus;
     const rawItems = (Array.isArray(body.items) ? body.items : []) as Array<{
       product_id?: number;
       pid?: number;
@@ -1015,7 +1015,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     await ensureInitialCloudHydration(true).catch(() => false);
     db = loadDb();
 
-    const friday_date = String(body.friday_date || getNextFridayISO()).slice(0, 10);
+    const friday_date = String(body.friday_date || getActiveWeekRange().fridayDate).slice(0, 10);
     const recipient_name = String(body.recipient_name || '').trim();
     const phone = String(body.phone || '').trim();
     const incomingUserId = Number(body.user_id || body.customer_id || 0);
@@ -1025,10 +1025,10 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       quantity: number;
     }>;
     const validItems = rawItems.filter((i) => i.product_id && i.quantity > 0);
-    if (!recipient_name || !phone) throwErr('יש להזין שם מלא ומספר טלפון', 400);
+    if (!recipient_name) throwErr('יש להזין שם מלא', 400);
     if (!validItems.length) throwErr('יש לבחור לפחות מוצר אחד להזמנה', 400);
 
-    // מניעת כפילויות לפי מספר טלפון מנורמל (9 ספרות אחרונות) או user_id קיים
+    // מניעת כפילויות לפי מספר טלפון מנורמל (9 ספרות אחרונות), user_id קיים או שם זהה כשאין טלפון
     const normTail = (p: string) => {
       const d = p.replace(/\D/g, '');
       return d.length >= 9 ? d.slice(-9) : d;
@@ -1039,6 +1039,11 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       (incomingUserId ? db.users.find((u) => u.id === incomingUserId && u.role !== 'admin') : null) ||
       (phoneTail.length >= 7
         ? db.users.find((u) => u.role !== 'admin' && normTail(u.phone || '') === phoneTail)
+        : null) ||
+      (!phone
+        ? db.users.find(
+            (u) => u.role !== 'admin' && u.name.trim().toLowerCase() === recipient_name.toLowerCase()
+          )
         : null) ||
       null;
 
@@ -1136,8 +1141,9 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         clientReplacedTotal > 0 ? round2(clientReplacedTotal) : round2(replacedCalcTotal);
 
       existingToReplace.total_amount = nextTotal;
-      existingToReplace.status = 'awaiting_approval';
-      existingToReplace.notes = [`טלפון: ${phone}`, payPrefNote, notesRaw]
+      existingToReplace.status = 'pending';
+      existingToReplace.order_type = existingToReplace.order_type || 'customer';
+      existingToReplace.notes = [phone ? `טלפון: ${phone}` : '', payPrefNote, notesRaw]
         .filter(Boolean)
         .join(' | ');
       matchedCustomer.balance = round2(
@@ -1235,7 +1241,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         clientMergedTotal > 0 ? round2(clientMergedTotal) : round2(oldTotal + addedCalcTotal);
 
       existingToMerge.total_amount = nextTotal;
-      existingToMerge.status = 'awaiting_approval';
+      existingToMerge.status = 'pending';
+      existingToMerge.order_type = existingToMerge.order_type || 'customer';
       const additionNote = [payPrefNote, notesRaw ? `תוספת: ${notesRaw}` : '']
         .filter(Boolean)
         .join(' | ');
@@ -1305,7 +1312,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
 
     const clientTotal = Number(body.total_amount ?? 0);
     total_amount = clientTotal > 0 ? round2(clientTotal) : round2(total_amount);
-    const combinedNotes = [`טלפון: ${phone}`, payPrefNote, notesRaw].filter(Boolean).join(' | ');
+    const combinedNotes = [phone ? `טלפון: ${phone}` : '', payPrefNote, notesRaw].filter(Boolean).join(' | ');
     db.orders.push({
       id: orderId,
       user_id: matchedCustomer.id,
@@ -1316,7 +1323,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       credit_discount: 0,
       total_amount,
       paid_amount: 0,
-      status: 'awaiting_approval',
+      status: 'pending',
       notes: combinedNotes,
       created_at: new Date().toISOString().slice(0, 10),
     });
@@ -1602,8 +1609,11 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         : undefined;
     return {
       ...o,
+      order_type: o.order_type || 'customer',
+      friday_date: o.friday_date || getActiveWeekRange().fridayDate,
       total_amount: effectiveTotal,
       user_name: o.user_id ? userMap.get(o.user_id)?.name || null : null,
+      user_phone: o.user_id ? userMap.get(o.user_id)?.phone || null : null,
       items,
       ...(me.role === 'admin' ? { estimated_cost } : {}),
     };
@@ -1616,9 +1626,17 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     } else if (q.get('user_id')) {
       list = list.filter((o) => o.user_id === Number(q.get('user_id')));
     }
-    if (q.get('friday_date')) list = list.filter((o) => o.friday_date === q.get('friday_date'));
+    const targetFriday = q.get('friday_date');
+    if (targetFriday) {
+      const activeFriday = getActiveWeekRange().fridayDate;
+      list = list.filter((o) =>
+        targetFriday === activeFriday
+          ? !o.friday_date || o.friday_date === targetFriday
+          : o.friday_date === targetFriday
+      );
+    }
     if (q.get('order_type') && me.role === 'admin') {
-      list = list.filter((o) => o.order_type === q.get('order_type'));
+      list = list.filter((o) => (o.order_type || 'customer') === q.get('order_type'));
     }
     const statusParam = q.get('status');
     const includeDeleted = q.get('include_deleted') === 'true';
@@ -1628,12 +1646,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       // הסתרת הזמנות שבסל המחזור ("הזמנות שנמחקו") מרשימת ההזמנות הרגילות
       list = list.filter((o) => o.status !== 'deleted_by_vendor');
     }
-    list.sort((a, b) => b.friday_date.localeCompare(a.friday_date) || b.id - a.id);
+    list.sort((a, b) => (b.friday_date || '').localeCompare(a.friday_date || '') || b.id - a.id);
     return { orders: list.map(hydrateOrder) } as T;
   }
 
   if (path === '/api/orders' && method === 'POST') {
-    const friday_date = String(body.friday_date || getNextFridayISO()).slice(0, 10);
+    const friday_date = String(body.friday_date || getActiveWeekRange().fridayDate).slice(0, 10);
     const itemsInput = (Array.isArray(body.items) ? body.items : []) as Array<{ product_id: number; quantity: number }>;
     const validItems = itemsInput.filter((i) => i.product_id && i.quantity > 0);
     if (!validItems.length) throwErr('יש לבחור לפחות מוצר אחד', 400);
@@ -1923,7 +1941,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         const u = userMap.get(ord.user_id);
         if (u) u.balance = round2(u.balance - diff);
       }
-      saveDb(db);
+      saveDb(db, false);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
       return { ok: true, total_amount: ord.total_amount } as T;
     }
 
