@@ -849,7 +849,7 @@ export function DigitalMenuPage() {
 
   const handleSendOrder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (cartRows.length === 0) return;
+    if (submitting || cartRows.length === 0) return;
     setSubmitting(true);
     setError('');
     try {
@@ -1804,6 +1804,19 @@ export function DigitalMenuPage() {
                   />
                 )}
 
+                {error && (
+                  <div className="p-3 rounded-2xl bg-red-50 border border-red-300 text-red-800 text-xs font-bold space-y-2">
+                    <div>{error}</div>
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="px-3.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold"
+                    >
+                      נסה שוב
+                    </button>
+                  </div>
+                )}
+
                 <button
                   type="submit"
                   disabled={submitting || cartRows.length === 0 || !effectiveCanSubmit}
@@ -1816,7 +1829,7 @@ export function DigitalMenuPage() {
                   <Send className="w-4 h-4 shrink-0" />
                   <span>
                     {submitting
-                      ? 'שומר...'
+                      ? '⏳ שומר הזמנה בענן...'
                       : !effectiveCanSubmit
                       ? 'יש ללחוץ לתשלום מראש לפני שליחת ההזמנה'
                       : isEditing

@@ -1,0 +1,19 @@
+name: Supabase Keep-Alive
+
+on:
+  schedule:
+    - cron: '0 9 */3 * *'
+  workflow_dispatch:
+
+jobs:
+  ping-supabase:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase stall_sync REST API
+        run: |
+          curl -f -sS \
+            -H "apikey: sb_publishable_ILWfBQ4CFCrVWtWGUYFHCA_gyx116n8" \
+            -H "Authorization: Bearer sb_publishable_ILWfBQ4CFCrVWtWGUYFHCA_gyx116n8" \
+            "https://qaahbvzytmxpuwrswxyr.supabase.co/rest/v1/stall_sync?id=eq.main_stall&select=id,updated_at"
+          echo ""
+          echo "Supabase keep-alive ping succeeded."

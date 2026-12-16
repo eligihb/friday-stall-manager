@@ -589,11 +589,11 @@ export function CustomerOrdersPage() {
             type="button"
             disabled={refreshingCloud}
             onClick={handleQuickCloudRefresh}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-[#FFF7ED] border border-[#E8D5BE] text-xs font-extrabold text-[#8A330B] transition-colors disabled:opacity-60"
-            title="רענון מהיר מהענן"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-xs font-extrabold text-emerald-900 transition-colors disabled:opacity-60"
+            title="משוך הזמנות עדכניות מ-Supabase ללא Cache"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshingCloud ? 'animate-spin' : ''}`} />
-            <span>{refreshingCloud ? 'מרענן...' : 'רענון'}</span>
+            <span>{refreshingCloud ? 'מרענן מהענן...' : '🔄 רענן הזמנות מהענן'}</span>
           </button>
 
           <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white border border-[#E8D5BE]">

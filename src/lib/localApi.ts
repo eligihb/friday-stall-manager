@@ -1144,7 +1144,10 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         (matchedCustomer.balance || 0) - (nextTotal - oldTotal)
       );
       saveDb(db, false);
-      await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+      const pushed = await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+      if (!pushed) {
+        throwErr('לא הצלחנו לשמור את ההזמנה בענן. בדקו את החיבור לאינטרנט ולחצו על "נסה שוב".', 503);
+      }
 
       return {
         id: existingToReplace.id,
@@ -1241,7 +1244,10 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       }
       matchedCustomer.balance = round2((matchedCustomer.balance || 0) - Math.max(0, nextTotal - oldTotal));
       saveDb(db, false);
-      await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+      const pushed = await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+      if (!pushed) {
+        throwErr('לא הצלחנו לשמור את ההזמנה בענן. בדקו את החיבור לאינטרנט ולחצו על "נסה שוב".', 503);
+      }
 
       return {
         id: existingToMerge.id,
@@ -1316,7 +1322,10 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     });
     matchedCustomer.balance = round2((matchedCustomer.balance || 0) - total_amount);
     saveDb(db, false);
-    await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+    const pushed = await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+    if (!pushed) {
+      throwErr('לא הצלחנו לשמור את ההזמנה בענן. בדקו את החיבור לאינטרנט ולחצו על "נסה שוב".', 503);
+    }
 
     return {
       id: orderId,

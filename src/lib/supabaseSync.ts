@@ -158,7 +158,12 @@ async function fetchRemoteStallSyncRow(): Promise<{
 
   const res = await fetch(endpoint, {
     method: 'GET',
-    headers: getSupabaseHeaders(key),
+    cache: 'no-store',
+    headers: {
+      ...getSupabaseHeaders(key),
+      'Cache-Control': 'no-cache, no-store, must-revalidate',
+      Pragma: 'no-cache',
+    },
   });
 
   if (!res.ok) {
@@ -188,6 +193,7 @@ async function upsertRemoteStallSyncRow(
 
   const res = await fetch(endpoint, {
     method: 'POST',
+    cache: 'no-store',
     headers: getSupabaseHeaders(key),
     body: JSON.stringify({
       id: STALL_SYNC_ROW_ID,

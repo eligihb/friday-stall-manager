@@ -579,13 +579,26 @@ export function PublicStorefront({ onOpenStaffLogin }: PublicStorefrontProps) {
               />
             </div>
 
+            {error && (
+              <div className="p-3 rounded-2xl bg-red-50 border border-red-300 text-red-800 text-xs font-bold space-y-2">
+                <div>{error}</div>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="px-3.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold"
+                >
+                  נסה שוב
+                </button>
+              </div>
+            )}
+
             <button
               type="submit"
               disabled={submitting}
               className="w-full min-h-[56px] rounded-2xl bg-[#25D366] hover:bg-[#1EB958] disabled:opacity-60 text-white font-extrabold text-base shadow-md flex items-center justify-center gap-2"
             >
               <Send className="w-5 h-5" />
-              <span>{submitting ? 'שולח הזמנה...' : 'שלח הזמנה לאישור בוואטסאפ'}</span>
+              <span>{submitting ? '⏳ שומר הזמנה בענן...' : 'שלח הזמנה לאישור בוואטסאפ'}</span>
             </button>
           </form>
         )}
