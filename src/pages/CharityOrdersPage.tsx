@@ -119,7 +119,17 @@ export function CharityOrdersPage() {
     loadRecurringTemplates()
   );
   const [showRecurringList, setShowRecurringList] = useState(false);
-  const [freeTextModalOpen, setFreeTextModalOpen] = useState(false);
+  const [freeTextModalOpen, setFreeTextModalOpen] = useState(() => {
+    try {
+      if (sessionStorage.getItem('fsm_open_charity_paste') === '1') {
+        sessionStorage.removeItem('fsm_open_charity_paste');
+        return true;
+      }
+    } catch {
+      // ignore
+    }
+    return false;
+  });
   const [freeTextInput, setFreeTextInput] = useState('');
   const [importingFreeText, setImportingFreeText] = useState(false);
 

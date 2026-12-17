@@ -1,11 +1,31 @@
 export type UserRole = 'admin' | 'staff' | 'supplier' | 'customer';
 
+export interface UserPermissions {
+  viewOrders: boolean;
+  createEditOrders: boolean;
+  deleteOrders: boolean;
+  accessSubsidized: boolean;
+  bakeryPlanning: boolean;
+  cashAndWaste: boolean;
+  viewProfitLoss: boolean;
+  editBusinessSettings: boolean;
+  manageUsers: boolean;
+}
+
+export interface UserAuditRef {
+  id: number;
+  name: string;
+  role: string;
+}
+
 export interface User {
   id: number;
   name: string;
   phone: string;
   email: string;
   role: UserRole;
+  roleLabel?: string;
+  permissions?: UserPermissions;
   balance: number;
   notes: string;
   is_active?: boolean;
@@ -111,6 +131,10 @@ export interface Order {
   last_edited_by_customer_at?: string | null;
   previous_items?: OrderItemSnapshot[] | null;
   previous_total?: number | null;
+  /** מעקב יצירה/עדכון (גלוי למנהל ראשי בלבד) */
+  created_by?: UserAuditRef | null;
+  updated_by?: UserAuditRef | null;
+  updated_at?: string | null;
 }
 
 export interface OrderItemSnapshot {

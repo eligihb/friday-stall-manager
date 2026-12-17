@@ -1,380 +1,291 @@
-import React, { useEffect, useState, useMemo, useCallback } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  ClipboardList,
-  ChefHat,
-  TrendingUp,
-  Users,
-  ShieldAlert,
-  CheckCircle2,
-  Trash2,
-  Share2,
-  Link2,
-  Check,
   Zap,
+  ChefHat,
+  ClipboardPaste,
+  Coins,
+  RefreshCw,
+  History,
+  CheckCircle2,
+  Clock,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { formatFridayLabel, formatILS, isOrderInActiveWeek } from '../lib/format';
-import {
-  buildDigitalMenuUrl,
-  buildWhatsAppShareUrl,
-  formatDigitalMenuWhatsApp,
-} from '../lib/whatsappFormat';
+import { computeEffectiveOrderTotal, formatFridayLabel, formatILS } from '../lib/format';
+import { ensureInitialCloudHydration } from '../lib/supabaseSync';
+import { formatAuditTimestamp, loadActivityLog, type ActivityLogEntry } from '../lib/activityLog';
 import { useFriday } from '../context/FridayContext';
+import { useAuth } from '../context/AuthContext';
 import { FridaySelector } from '../components/FridaySelector';
 import { QuickAdminOrderModal } from '../components/QuickAdminOrderModal';
 import type { AdminTab } from '../components/Layout';
-import type { AdminProduct, BusinessSettings, FridayInventoryItem, Order, User } from '../types';
+import type { Order } from '../types';
 
 interface AdminDashboardProps {
   onNavigate: (tab: AdminTab) => void;
 }
 
 export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
-  const { fridayDate, setFridayDate, activeWeekRange, refreshTick } = useFriday();
+  const { user } = useAuth();
+  const isOwner = user?.role === 'admin';
+  const { fridayDate, setFridayDate, refreshTick } = useFriday();
+
   const [orders, setOrders] = useState<Order[]>([]);
-  const [awaitingOrders, setAwaitingOrders] = useState<Order[]>([]);
-  const [users, setUsers] = useState<User[]>([]);
-  const [products, setProducts] = useState<AdminProduct[]>([]);
-  const [bizSettings, setBizSettings] = useState<BusinessSettings | undefined>(undefined);
-  const [copiedMenuLink, setCopiedMenuLink] = useState(false);
+  const [recentLogs, setRecentLogs] = useState<ActivityLogEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [quickAdminOpen, setQuickAdminOpen] = useState(false);
-  const [inventory, setInventory] = useState<FridayInventoryItem[]>([]);
 
-  const loadAll = useCallback(async () => {
-    const [ordRes, awaitRes, usrRes, invRes, prodRes, setRes] = await Promise.all([
-      apiFetch<{ orders: Order[] }>(`/api/orders?friday_date=${fridayDate}`),
-      apiFetch<{ orders: Order[] }>('/api/orders?status=awaiting_approval'),
-      apiFetch<{ users: User[] }>('/api/users'),
-      apiFetch<{ items: FridayInventoryItem[] }>(`/api/inventory?friday_date=${fridayDate}`),
-      apiFetch<{ products: AdminProduct[] }>('/api/products'),
-      apiFetch<{ settings: BusinessSettings }>('/api/settings'),
-    ]);
-    setOrders(
-      ordRes.orders.filter(
-        (o) => o.status !== 'awaiting_approval' && o.status !== 'cancelled'
-      )
-    );
-    setAwaitingOrders(
-      awaitRes.orders.filter(
-        (o) => o.friday_date === fridayDate || isOrderInActiveWeek(o, activeWeekRange)
-      )
-    );
-    setUsers(usrRes.users);
-    setInventory(invRes.items);
-    setProducts(prodRes.products);
-    setBizSettings(setRes.settings);
-  }, [fridayDate, activeWeekRange]);
-
-  const menuShareUrl = useMemo(() => {
-    const text = formatDigitalMenuWhatsApp(products, bizSettings);
-    return buildWhatsAppShareUrl(text);
-  }, [products, bizSettings]);
-
-  const handleCopyMenuLink = async () => {
-    await navigator.clipboard.writeText(buildDigitalMenuUrl());
-    setCopiedMenuLink(true);
-    setTimeout(() => setCopiedMenuLink(false), 1800);
-  };
-
-  const [confirmRejectId, setConfirmRejectId] = useState<number | null>(null);
-
-  const handleApproveOrder = async (orderId: number) => {
-    await apiFetch(`/api/orders/${orderId}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status: 'pending' }),
-    });
-    await loadAll();
-  };
-
-  const handleRejectOrder = async (orderId: number) => {
-    setAwaitingOrders((prev) => prev.filter((o) => String(o.id) !== String(orderId)));
-    setConfirmRejectId(null);
-    await apiFetch(`/api/orders/${orderId}`, { method: 'DELETE' });
-    await loadAll();
-  };
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await apiFetch<{ orders: Order[] }>(
+        `/api/orders?friday_date=${encodeURIComponent(fridayDate)}`
+      );
+      setOrders(
+        (res.orders || []).filter(
+          (o) => o.status !== 'cancelled' && o.status !== 'deleted_by_vendor'
+        )
+      );
+      if (isOwner) {
+        setRecentLogs(loadActivityLog().slice(0, 5));
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [fridayDate, isOwner]);
 
   useEffect(() => {
-    loadAll();
-  }, [loadAll, refreshTick]);
+    void loadData();
+  }, [loadData, refreshTick]);
 
-  const kpis = useMemo(() => {
-    const activeOrders = orders.length;
-    const totalUnitsToPrepare = inventory.reduce(
-      (sum, it) => sum + it.ordered_total + it.extra_stall_qty,
-      0
-    );
-    const ordersRevenue = orders.reduce((s, o) => s + o.total_amount, 0);
-    const stallPotential = inventory.reduce(
-      (sum, it) => sum + it.extra_stall_qty * it.customer_price,
-      0
-    );
-    const expectedFridayRevenue = ordersRevenue + stallPotential;
-    const totalOpenDebt = users
-      .filter((u) => u.balance < 0)
-      .reduce((s, u) => s + Math.abs(u.balance), 0);
-    const totalProductionCost = inventory.reduce(
-      (sum, it) => sum + (it.ordered_total + it.extra_stall_qty) * it.cost_price,
-      0
-    );
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await ensureInitialCloudHydration(true).catch(() => false);
+      await loadData();
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
+  const metrics = useMemo(() => {
+    const totalOrders = orders.length;
+    const pendingOrders = orders.filter(
+      (o) => o.status === 'pending' || o.status === 'awaiting_approval'
+    ).length;
+    const handledOrders = Math.max(0, totalOrders - pendingOrders);
+    const expectedRevenue = orders
+      .filter((o) => o.order_type !== 'charity')
+      .reduce((s, o) => s + computeEffectiveOrderTotal(o), 0);
+    const progressPct = totalOrders > 0 ? Math.round((handledOrders / totalOrders) * 100) : 0;
     return {
-      activeOrders,
-      totalUnitsToPrepare,
-      ordersRevenue,
-      expectedFridayRevenue,
-      totalOpenDebt,
-      totalProductionCost,
-      debtorsCount: users.filter((u) => u.balance < 0).length,
+      totalOrders,
+      pendingOrders,
+      handledOrders,
+      expectedRevenue,
+      progressPct,
     };
-  }, [orders, inventory, users]);
+  }, [orders]);
+
+  const openCharityPaste = () => {
+    try {
+      sessionStorage.setItem('fsm_open_charity_paste', '1');
+    } catch {
+      // ignore
+    }
+    onNavigate('charity-orders');
+  };
 
   return (
-    <div className="space-y-5 sm:space-y-6">
-      {/* כותרת ובורר יום שישי לדסקטופ */}
-      <div className="hidden md:flex md:items-center md:justify-between gap-4">
+    <div className="max-w-3xl mx-auto space-y-4">
+      {/* 1. כותרת קומפקטית + בורר שבוע + רענון */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="font-serif text-3xl font-bold text-slateink-800">מסך ראשי</h2>
-          <p className="text-sm text-slate-600 mt-1">
-            תמונת מצב מהירה ליום שישי הנבחר — הזמנות, יחידות למאפייה, הכנסות וחובות פתוחים.
-          </p>
+          <h1 className="text-lg font-extrabold text-slate-900">מסך ראשי</h1>
+          <p className="text-xs text-slate-500">{formatFridayLabel(fridayDate)}</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setQuickAdminOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#2B1B12] hover:bg-[#3f281b] text-amber-50 font-extrabold text-xs"
+            disabled={refreshing}
+            onClick={handleRefresh}
+            className="p-2 rounded-xl bg-white border border-[#E8D5BE] hover:bg-[#FAF6F0] text-slate-600 disabled:opacity-50"
+            title="רענן מהענן"
           >
-            <Zap className="w-4 h-4 text-amber-300" />
-            <span>הזמנה מהירה (מנהל)</span>
+            <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
           </button>
-          <a
-            href={menuShareUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#25D366] hover:bg-[#1EB958] text-white font-extrabold text-xs shadow-sm"
-          >
-            <Share2 className="w-4 h-4" />
-            <span>שתף תפריט בוואטסאפ</span>
-          </a>
-          <button
-            type="button"
-            onClick={() => onNavigate('flyer')}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#FFF7ED] border border-[#C85A17]/40 hover:bg-[#FFEDD5] text-[#8A330B] font-extrabold text-xs shadow-sm"
-          >
-            <span>פלייר מחירון</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleCopyMenuLink}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white border border-[#E8D5BE] hover:border-[#C85A17] text-[#8A330B] font-extrabold text-xs shadow-sm"
-          >
-            {copiedMenuLink ? <Check className="w-4 h-4 text-emerald-600" /> : <Link2 className="w-4 h-4" />}
-            <span>{copiedMenuLink ? 'הקישור הועתק!' : 'העתק קישור תפריט'}</span>
-          </button>
-          <FridaySelector value={fridayDate} onChange={setFridayDate} label="תאריך שישי:" />
+          <FridaySelector value={fridayDate} onChange={setFridayDate} />
         </div>
       </div>
 
-      {/* כפתורי שיתוף תפריט והזמנה מהירה במובייל */}
-      <div className="md:hidden space-y-2">
-        <button
-          type="button"
-          onClick={() => setQuickAdminOpen(true)}
-          className="w-full py-2.5 px-4 rounded-xl bg-[#2B1B12] hover:bg-[#3f281b] text-amber-50 font-extrabold text-xs flex items-center justify-center gap-1.5"
-        >
-          <Zap className="w-4 h-4 text-amber-300" />
-          <span>הזמנה מהירה (מנהל)</span>
-        </button>
-        <div className="grid grid-cols-3 gap-2">
-        <a
-          href={menuShareUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="py-2.5 px-2 rounded-xl bg-[#25D366] text-white font-extrabold text-[11px] flex items-center justify-center gap-1 shadow-sm"
-        >
-          <Share2 className="w-3.5 h-3.5 shrink-0" />
-          <span>שתף בוואטסאפ</span>
-        </a>
-        <button
-          type="button"
-          onClick={() => onNavigate('flyer')}
-          className="py-2.5 px-2 rounded-xl bg-[#FFF7ED] border border-[#C85A17]/40 text-[#8A330B] font-extrabold text-[11px] flex items-center justify-center gap-1 shadow-sm"
-        >
-          <span>פלייר מחירון</span>
-        </button>
-        <button
-          type="button"
-          onClick={handleCopyMenuLink}
-          className="py-2.5 px-2 rounded-xl bg-white border border-[#E8D5BE] text-[#8A330B] font-extrabold text-[11px] flex items-center justify-center gap-1 shadow-sm"
-        >
-          {copiedMenuLink ? <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" /> : <Link2 className="w-3.5 h-3.5 shrink-0" />}
-          <span>{copiedMenuLink ? 'הועתק!' : 'קישור תפריט'}</span>
-        </button>
-        </div>
-      </div>
-
-      {/* הזמנות ממתינות לאישור */}
-      {awaitingOrders.length > 0 && (
-        <div className="bg-[#FFF8F0] rounded-2xl border border-[#C85A17]/45 p-4 sm:p-5 space-y-3.5">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-2xl bg-[#C85A17] text-white flex items-center justify-center shadow-sm shrink-0">
-              <ShieldAlert className="w-5 h-5" />
-            </div>
-            <div>
-              <h3 className="font-serif text-xl sm:text-2xl font-bold text-[#6D280B] leading-tight">
-                הזמנות ממתינות לאישור ({awaitingOrders.length})
-              </h3>
-              <p className="text-xs text-amber-950/80">
-                הזמנות אלו התקבלו מהתפריט הציבורי ואינן נספרות עד לאישור.
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {awaitingOrders.map((ord) => (
-              <div
-                key={ord.id}
-                className="bg-white rounded-2xl border border-[#E8D5BE] p-4 shadow-soft flex flex-col justify-between gap-3"
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="font-extrabold text-base text-slate-900">{ord.recipient_name}</div>
-                      <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                        #{ord.id} · {formatFridayLabel(ord.friday_date)}
-                      </div>
-                    </div>
-                    <div className="font-extrabold text-lg text-[#C85A17] tabular-nums">
-                      {formatILS(ord.total_amount)}
-                    </div>
-                  </div>
-                </div>
-                <div className="grid grid-cols-12 gap-2 pt-2 border-t border-[#F3E9DC]">
-                  <button
-                    type="button"
-                    onClick={() => handleApproveOrder(ord.id)}
-                    className="col-span-8 min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm flex items-center justify-center gap-1.5 shadow-sm"
-                  >
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>אשר הזמנה</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmRejectId(ord.id)}
-                    className="col-span-4 min-h-[44px] rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 font-extrabold text-xs flex items-center justify-center gap-1"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                    <span>מחק</span>
-                  </button>
-                </div>
-                {confirmRejectId === ord.id && (
-                  <div className="p-2.5 rounded-xl bg-red-50 border border-red-300 flex items-center justify-between gap-2 text-xs">
-                    <span className="font-extrabold text-red-900">למחוק לצמיתות את הזמנה #{ord.id}?</span>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setConfirmRejectId(null)}
-                        className="px-2.5 py-1 rounded-lg bg-white border border-red-200 font-bold text-slate-600"
-                      >
-                        ביטול
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleRejectOrder(ord.id)}
-                        className="px-2.5 py-1 rounded-lg bg-red-600 text-white font-extrabold"
-                      >
-                        מחק הזמנה
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* כרטיסי KPI נקיים בלבד */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 tabular-nums">
+      {/* 3 מדדים לשבוע הפעיל בשורה אחת נקייה */}
+      <div className="grid grid-cols-3 gap-2.5 tabular-nums">
         <button
           type="button"
           onClick={() => onNavigate('customer-orders')}
-          className="text-right bg-white rounded-2xl p-3.5 sm:p-5 border border-[#E8D5BE]/80 hover:border-[#C85A17]/50 shadow-soft transition-colors"
+          className="bg-white rounded-2xl border border-[#E8D5BE] px-3.5 py-3 text-right hover:border-[#C85A17] transition-colors"
         >
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-[11px] sm:text-xs font-bold text-slate-500">הזמנות פעילות</span>
-            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-[#FFF7ED] text-[#C85A17] flex items-center justify-center shrink-0">
-              <ClipboardList className="w-4 h-4" />
-            </div>
-          </div>
-          <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-2">
-            {kpis.activeOrders}
-          </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">
-            {orders.filter((o) => o.status === 'delivered').length} נמסרו ·{' '}
-            {orders.filter((o) => o.status === 'ready').length} מוכנות
-          </div>
-        </button>
-
-        <div
-          onClick={() => onNavigate('order-planning')}
-          className="bg-white rounded-2xl p-3.5 sm:p-5 border border-[#E8D5BE]/80 hover:border-[#C85A17]/50 shadow-soft cursor-pointer transition-colors"
-        >
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-[11px] sm:text-xs font-bold text-slate-500">יחידות לרכש מאפייה</span>
-            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
-              <ChefHat className="w-4 h-4" />
-            </div>
-          </div>
-          <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-2">
-            {kpis.totalUnitsToPrepare.toLocaleString('he-IL')}
-          </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">
-            מזומן למאפייה: {formatILS(kpis.totalProductionCost)}
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => onNavigate('reports')}
-          className="text-right bg-white rounded-2xl p-3.5 sm:p-5 border border-[#E8D5BE]/80 hover:border-emerald-300 shadow-soft transition-colors"
-        >
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-[11px] sm:text-xs font-bold text-slate-500">הכנסה צפויה</span>
-            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
-              <TrendingUp className="w-4 h-4" />
-            </div>
-          </div>
-          <div className="text-xl sm:text-3xl font-extrabold text-emerald-700 mt-2">
-            {formatILS(kpis.expectedFridayRevenue)}
-          </div>
-          <div className="text-[11px] text-slate-500 mt-0.5 truncate">
-            הזמנות: {formatILS(kpis.ordersRevenue)}
+          <div className="text-[11px] font-bold text-slate-500">סה״כ הזמנות</div>
+          <div className="text-xl font-extrabold text-slate-900 mt-0.5">
+            {loading ? '—' : metrics.totalOrders}
           </div>
         </button>
 
         <button
           type="button"
-          onClick={() => onNavigate('supplier-orders')}
-          className="text-right bg-white rounded-2xl p-3.5 sm:p-5 border border-[#E8D5BE]/80 hover:border-red-300 shadow-soft transition-colors"
+          onClick={() => onNavigate('customer-orders')}
+          className="bg-white rounded-2xl border border-[#E8D5BE] px-3.5 py-3 text-right hover:border-[#C85A17] transition-colors"
         >
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-[11px] sm:text-xs font-bold text-slate-500">חוב פתוח</span>
-            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-red-50 text-red-600 flex items-center justify-center shrink-0">
-              <Users className="w-4 h-4" />
-            </div>
+          <div className="text-[11px] font-bold text-slate-500">ממתינות לאישור</div>
+          <div
+            className={`text-xl font-extrabold mt-0.5 ${
+              metrics.pendingOrders > 0 ? 'text-[#C85A17]' : 'text-emerald-700'
+            }`}
+          >
+            {loading ? '—' : metrics.pendingOrders}
           </div>
-          <div className="text-xl sm:text-3xl font-extrabold text-red-700 mt-2">
-            {formatILS(kpis.totalOpenDebt)}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('finance')}
+          className="bg-white rounded-2xl border border-[#E8D5BE] px-3.5 py-3 text-right hover:border-[#C85A17] transition-colors"
+        >
+          <div className="text-[11px] font-bold text-slate-500">פדיון צפוי</div>
+          <div className="text-lg sm:text-xl font-extrabold text-emerald-700 mt-0.5 truncate">
+            {loading ? '—' : formatILS(metrics.expectedRevenue)}
           </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">{kpis.debtorsCount} חשבונות ←</div>
         </button>
       </div>
+
+      {/* 2. גריד פעולות מהירות (4 כפתורים מקושרים ליום העבודה) */}
+      <div className="grid grid-cols-2 gap-2.5">
+        <button
+          type="button"
+          onClick={() => setQuickAdminOpen(true)}
+          className="bg-white hover:bg-[#FFFBF5] rounded-2xl border border-[#E8D5BE] p-3.5 flex items-center gap-3 text-right transition-colors active:scale-[0.99]"
+        >
+          <div className="w-10 h-10 rounded-xl bg-[#C85A17] text-white flex items-center justify-center shrink-0">
+            <Zap className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="font-extrabold text-sm text-slate-900">הזמנה מהירה</div>
+            <div className="text-[11px] text-slate-500 truncate">הזנה רצופה ללקוחות</div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('order-planning')}
+          className="bg-white hover:bg-[#FFFBF5] rounded-2xl border border-[#E8D5BE] p-3.5 flex items-center gap-3 text-right transition-colors active:scale-[0.99]"
+        >
+          <div className="w-10 h-10 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] text-[#8A330B] flex items-center justify-center shrink-0">
+            <ChefHat className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="font-extrabold text-sm text-slate-900">הזמנה למאפייה</div>
+            <div className="text-[11px] text-slate-500 truncate">תכנון כמויות ורכש</div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={openCharityPaste}
+          className="bg-white hover:bg-[#FFFBF5] rounded-2xl border border-[#E8D5BE] p-3.5 flex items-center gap-3 text-right transition-colors active:scale-[0.99]"
+        >
+          <div className="w-10 h-10 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] text-purple-800 flex items-center justify-center shrink-0">
+            <ClipboardPaste className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="font-extrabold text-sm text-slate-900">ייבוא רשימת כולל</div>
+            <div className="text-[11px] text-slate-500 truncate">הדבקת טקסט חופשי</div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('cash-waste')}
+          className="bg-white hover:bg-[#FFFBF5] rounded-2xl border border-[#E8D5BE] p-3.5 flex items-center gap-3 text-right transition-colors active:scale-[0.99]"
+        >
+          <div className="w-10 h-10 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] text-emerald-800 flex items-center justify-center shrink-0">
+            <Coins className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="font-extrabold text-sm text-slate-900">תפעול יום שישי</div>
+            <div className="text-[11px] text-slate-500 truncate">קופה, תקבולים ופחת</div>
+          </div>
+        </button>
+      </div>
+
+      {/* 3. סיכום קצר "מצב דוכן היום" */}
+      <div className="bg-white rounded-2xl border border-[#E8D5BE] p-4 space-y-2.5">
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <span className="font-extrabold text-slate-900">מצב דוכן היום</span>
+          <span className="font-bold text-slate-600 tabular-nums">
+            טופלו {metrics.handledOrders} מתוך {metrics.totalOrders} ({metrics.progressPct}%)
+          </span>
+        </div>
+        <div className="w-full h-2.5 rounded-full bg-[#F3E9DC] overflow-hidden">
+          <div
+            className="h-full rounded-full bg-emerald-600 transition-all duration-300"
+            style={{ width: `${metrics.progressPct}%` }}
+          />
+        </div>
+        <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
+          <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
+            <CheckCircle2 className="w-3.5 h-3.5" />
+            <span>אושרו / בטיפול: {metrics.handledOrders}</span>
+          </span>
+          <span className="inline-flex items-center gap-1 text-[#8A330B] font-semibold">
+            <Clock className="w-3.5 h-3.5" />
+            <span>ממתינות: {metrics.pendingOrders}</span>
+          </span>
+        </div>
+      </div>
+
+      {/* 4. פעילות אחרונה — למנהל ראשי (owner) בלבד */}
+      {isOwner && (
+        <div className="bg-white rounded-2xl border border-[#E8D5BE] overflow-hidden">
+          <div className="px-4 py-2.5 bg-[#FAF6F0] border-b border-[#E8D5BE] flex items-center justify-between text-xs font-extrabold text-slate-800">
+            <span className="inline-flex items-center gap-1.5">
+              <History className="w-3.5 h-3.5 text-[#C85A17]" />
+              <span>פעילות אחרונה</span>
+            </span>
+            <span className="text-[10px] text-slate-500 font-semibold">גלוי למנהל ראשי בלבד</span>
+          </div>
+          {recentLogs.length === 0 ? (
+            <div className="p-4 text-center text-xs text-slate-400">
+              אין פעילות רשומה עדיין.
+            </div>
+          ) : (
+            <div className="divide-y divide-[#F1E6D8]">
+              {recentLogs.map((log) => (
+                <div
+                  key={log.id}
+                  className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0 truncate">
+                    <strong className="text-slate-900">{log.actorName}</strong>
+                    <span className="text-slate-400 mx-1.5">·</span>
+                    <span className="font-semibold text-slate-700">{log.action}</span>
+                    {log.targetLabel && (
+                      <span className="text-slate-500"> ({log.targetLabel})</span>
+                    )}
+                  </div>
+                  <span className="text-[10px] text-slate-400 tabular-nums shrink-0">
+                    {formatAuditTimestamp(log.timestamp)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       <QuickAdminOrderModal
         open={quickAdminOpen}
         onClose={() => setQuickAdminOpen(false)}
-        onOrderSaved={() => void loadAll()}
+        onOrderSaved={() => void loadData()}
       />
     </div>
   );

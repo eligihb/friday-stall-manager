@@ -25,6 +25,8 @@ import {
 import { buildCustomerPortalUrl, buildWhatsAppShareUrl, formatOrderWhatsApp } from '../lib/whatsappFormat';
 import { getOrderPaymentMeta } from '../lib/paymentMeta';
 import { useContactDrawer } from '../context/ContactDrawerContext';
+import { useAuth } from '../context/AuthContext';
+import { formatAuditTimestamp } from '../lib/activityLog';
 import { getPaymentVisualState } from './SupplierInvoiceSheet';
 import type { BusinessSettings, Order, OrderStatus, OrderType } from '../types';
 
@@ -61,6 +63,9 @@ export function OrderCard({
   onOpenLedger,
 }: OrderCardProps) {
   const { openContactById } = useContactDrawer();
+  const { user: currentUser } = useAuth();
+  const isOwner = currentUser?.role === 'admin';
+  const [showAuditPopup, setShowAuditPopup] = useState(false);
   const [copied, setCopied] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [approvedNotice, setApprovedNotice] = useState(false);
@@ -290,7 +295,38 @@ export function OrderCard({
                   לחץ לאישור מהיר
                 </span>
               )}
+              {isOwner && (order.created_by || order.updated_by) && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShowAuditPopup((v) => !v);
+                  }}
+                  className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-600 text-[10px] font-bold"
+                  title="היסטוריית יצירה/עדכון (גלוי למנהל ראשי בלבד)"
+                >
+                  {(order.updated_by?.name || order.created_by?.name || '').slice(0, 12)}
+                </button>
+              )}
             </div>
+            {isOwner && showAuditPopup && (order.created_by || order.updated_by) && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="mt-1 px-2.5 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-[10px] text-slate-700 space-y-0.5"
+              >
+                {order.created_by && (
+                  <div>
+                    נוצר ע״י <strong>{order.created_by.name}</strong> ({order.created_at})
+                  </div>
+                )}
+                {order.updated_by && (
+                  <div>
+                    עודכן ע״י <strong>{order.updated_by.name}</strong>{' '}
+                    {order.updated_at ? `(${formatAuditTimestamp(order.updated_at)})` : ''}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* סכום + תגית תשלום לחיצה הפותחת חלונית אישור תשלום */}

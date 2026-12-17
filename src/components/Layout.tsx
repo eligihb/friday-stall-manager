@@ -628,98 +628,74 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
         )}
       </div>
 
-      {/* חלונית "עוד / תפריט" נפתחת מלמטה */}
+      {/* חלונית "תפריט ניהול" — גריד אייקונים קומפקטי 3×3 ללא גלילה במובייל */}
       <BottomSheet
         open={moreOpen}
         onClose={() => setMoreOpen(false)}
         title="תפריט ניהול"
-        subtitle={`${user.name} · ${ROLE_LABELS[user.role]} · גרסה ${APP_VERSION}`}
+        subtitle={`${user.name} · ${ROLE_LABELS[user.role]} · ${APP_VERSION}`}
         maxWidthClass="md:max-w-md"
       >
-        <div className="space-y-2.5">
-          {[
-            {
-              tab: 'products' as AdminTab,
-              title: 'מחירון מוצרים',
-              desc: 'עריכת 4 מדרגות מחיר, מרווחי רווח והפעלה',
-              icon: Tag,
-              color: 'bg-amber-50 text-amber-800',
-            },
-            {
-              tab: 'charity-orders' as AdminTab,
-              title: 'הזמנות מסובסדות',
-              desc: 'הכולל ומשפחות, תשלומים חודשיים ופער סבסוד',
-              icon: HeartHandshake,
-              color: 'bg-purple-50 text-purple-800',
-            },
-            {
-              tab: 'supplier-orders' as AdminTab,
-              title: 'כרטסת ספקים וחובות',
-              desc: 'הזמנות סיטונאיות, זכויות וחוב מצטבר',
-              icon: Store,
-              color: 'bg-orange-50 text-[#8A330B]',
-            },
-            {
-              tab: 'flyer' as AdminTab,
-              title: 'פלייר מחירון לשיתוף',
-              desc: 'פוסטר מחירון מעוצב למסך נייד ושיתוף ישיר לוואטסאפ',
-              icon: ImageIcon,
-              color: 'bg-amber-50 text-amber-800',
-            },
-            {
-              tab: 'cash-waste' as AdminTab,
-              title: 'קופה ופחת',
-              desc: 'סופר שטרות ומטבעות לפתיחה וסגירת קופה + ניהול פחת גמיש',
-              icon: Coins,
-              color: 'bg-amber-100 text-[#8A330B]',
-            },
-            {
-              tab: 'finance' as AdminTab,
-              title: 'כספים (מכירות, השוואות והוצאות)',
-              desc: 'סיכום רווח נקי, השוואת תקופות, גרף מכירות והזנת הוצאות',
-              icon: Repeat,
-              color: 'bg-emerald-50 text-emerald-800',
-            },
-            {
-              tab: 'reports' as AdminTab,
-              title: 'דוחות רווח והפסד (P&L)',
-              desc: 'התאמת קופה, חייבים וזכאים וייצוא CSV',
-              icon: BarChart3,
-              color: 'bg-sky-50 text-sky-800',
-            },
-            {
-              tab: 'settings' as AdminTab,
-              title: 'הגדרות וניהול משתמשים',
-              desc: 'פרטי העסק, חתימת וואטסאפ ואיפוס סיסמאות',
-              icon: Settings,
-              color: 'bg-slate-100 text-slate-800',
-            },
-          ].map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.tab}
-                type="button"
-                onClick={() => navigateAndCloseMore(item.tab)}
-                className="w-full min-h-[60px] p-3.5 rounded-2xl border border-[#E8D5BE] bg-[#FDFBF7] hover:bg-[#FFF7ED] flex items-center justify-between gap-3 text-right active:scale-[0.99] transition-transform"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${item.color}`}>
-                    <Icon className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="font-bold text-sm text-slate-900">{item.title}</div>
-                    <div className="text-xs text-slate-500 truncate">{item.desc}</div>
-                  </div>
-                </div>
-                <ChevronLeft className="w-4 h-4 text-slate-400 shrink-0" />
-              </button>
-            );
-          })}
+        <div className="space-y-3">
+          {(
+            [
+              {
+                group: 'תפעול',
+                items: [
+                  { tab: 'order-planning' as AdminTab, label: 'מאפייה', icon: ChefHat },
+                  { tab: 'cash-waste' as AdminTab, label: 'קופה ופחת', icon: Coins },
+                  { tab: 'charity-orders' as AdminTab, label: 'מסובסדות', icon: HeartHandshake },
+                ],
+              },
+              {
+                group: 'ספקים ומוצרים',
+                items: [
+                  { tab: 'supplier-orders' as AdminTab, label: 'ספקים וחובות', icon: Store },
+                  { tab: 'flyer' as AdminTab, label: 'פלייר מחירון', icon: ImageIcon },
+                  { tab: 'products' as AdminTab, label: 'מחירון מוצרים', icon: Tag },
+                ],
+              },
+              {
+                group: 'כספים וניהול',
+                items: [
+                  { tab: 'finance' as AdminTab, label: 'כספים', icon: Wallet },
+                  { tab: 'reports' as AdminTab, label: 'רווח והפסד', icon: BarChart3 },
+                  { tab: 'settings' as AdminTab, label: 'הגדרות', icon: Settings },
+                ],
+              },
+            ] as const
+          ).map((section) => (
+            <div key={section.group} className="space-y-1.5">
+              <div className="text-[11px] font-bold text-slate-400 px-1">{section.group}</div>
+              <div className="grid grid-cols-3 gap-2">
+                {section.items.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeTab === item.tab;
+                  return (
+                    <button
+                      key={item.tab}
+                      type="button"
+                      onClick={() => navigateAndCloseMore(item.tab)}
+                      className={`py-2.5 px-2 rounded-xl border flex flex-col items-center justify-center gap-1.5 text-center transition-colors active:scale-95 ${
+                        isActive
+                          ? 'bg-[#FFF7ED] border-[#C85A17] text-[#C85A17]'
+                          : 'bg-[#FDFBF7] border-[#E8D5BE] text-slate-800 hover:bg-[#FAF6F0]'
+                      }`}
+                    >
+                      <Icon className="w-5 h-5 shrink-0" />
+                      <span className="text-[11px] font-extrabold leading-tight truncate max-w-full">
+                        {item.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
 
-          <div className="pt-3 border-t border-[#F3E9DC] flex items-center justify-between gap-3">
-            <span className="text-xs font-bold text-slate-400 tabular-nums">
-              {APP_BRAND_NAME} · גרסה {APP_VERSION}
+          <div className="pt-2 border-t border-[#F3E9DC] flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold text-slate-400 tabular-nums">
+              {user.name} · {ROLE_LABELS[user.role]}
             </span>
             <button
               type="button"
@@ -727,9 +703,9 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
                 setMoreOpen(false);
                 logout();
               }}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-bold text-xs"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 font-bold text-xs"
             >
-              <LogOut className="w-4 h-4" />
+              <LogOut className="w-3.5 h-3.5" />
               <span>התנתקות</span>
             </button>
           </div>

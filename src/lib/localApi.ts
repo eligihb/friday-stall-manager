@@ -17,6 +17,7 @@ import { getFridayPricingStatus } from './pricingCutoff';
 import { loadImportedOrdersBackup, removeImportedOrderBackup } from './orderLinkCodec';
 import { loadAllCashRegisters } from './cashRegisterStore';
 import { getDefaultWastePercentage } from './stallOpsStore';
+import { appendActivityLog } from './activityLog';
 import {
   ensureInitialCloudHydration,
   pushLocalStateToCloud,
@@ -1588,6 +1589,13 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       default_delivery_fee: Math.max(0, Number(body.default_delivery_fee || 0)),
       whatsapp_footer: String(body.whatsapp_footer ?? '').trim(),
     };
+    appendActivityLog({
+      actorId: me.id,
+      actorName: me.name,
+      actorRole: me.role,
+      action: 'עדכון הגדרות עסק',
+      targetLabel: db.settings.business_name,
+    }, false);
     saveDb(db);
     return { settings: db.settings } as T;
   }
@@ -1790,6 +1798,9 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       user_phone: o.user_id ? userMap.get(o.user_id)?.phone || null : null,
       items,
       ...(isOperator ? { estimated_cost } : {}),
+      ...(me.role === 'admin'
+        ? { created_by: o.created_by || null, updated_by: o.updated_by || null, updated_at: o.updated_at || null }
+        : { created_by: null, updated_by: null, updated_at: null }),
     };
   };
 
@@ -1940,7 +1951,18 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       status: 'pending',
       notes: String(body.notes || '').trim(),
       created_at: new Date().toISOString().slice(0, 10),
+      created_by: { id: me.id, name: me.name, role: me.role },
+      updated_by: { id: me.id, name: me.name, role: me.role },
+      updated_at: new Date().toISOString(),
     });
+    appendActivityLog({
+      actorId: me.id,
+      actorName: me.name,
+      actorRole: me.role,
+      action: 'יצירת הזמנה',
+      targetLabel: `הזמנה #${orderId} — ${recipient_name}`,
+      details: order_type === 'charity' ? 'מסובסד' : `₪${total_amount}`,
+    }, false);
 
     if (user_id && order_type !== 'charity') {
       const u = userMap.get(user_id);
@@ -2119,6 +2141,16 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
           }
         }
       }
+      ord.updated_by = { id: me.id, name: me.name, role: me.role };
+      ord.updated_at = new Date().toISOString();
+      appendActivityLog({
+        actorId: me.id,
+        actorName: me.name,
+        actorRole: me.role,
+        action: body.paid_amount !== undefined ? 'עדכון תשלום' : 'עדכון סטטוס הזמנה',
+        targetLabel: `הזמנה #${ord.id} — ${ord.recipient_name}`,
+        details: body.status ? `סטטוס: ${body.status}` : undefined,
+      }, false);
       saveDb(db);
       return { ok: true } as T;
     }
@@ -2185,6 +2217,16 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         const u = userMap.get(ord.user_id);
         if (u) u.balance = round2(u.balance - diff);
       }
+      ord.updated_by = { id: me.id, name: me.name, role: me.role };
+      ord.updated_at = new Date().toISOString();
+      appendActivityLog({
+        actorId: me.id,
+        actorName: me.name,
+        actorRole: me.role,
+        action: 'עריכת הזמנה',
+        targetLabel: `הזמנה #${ord.id} — ${ord.recipient_name}`,
+        details: `₪${ord.total_amount}`,
+      }, false);
       saveDb(db, false);
       await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
       return { ok: true, total_amount: ord.total_amount } as T;
@@ -2306,6 +2348,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       email,
       password: initialPassword,
       role: requestedRole,
+      ...(body.roleLabel ? { roleLabel: String(body.roleLabel).trim() } : {}),
+      ...(body.permissions && typeof body.permissions === 'object' ? { permissions: body.permissions } : {}),
       ...(isCustomer ? {} : { mustChangePassword: true }),
       balance: Number(body.balance || 0),
       discount_percent: Math.max(0, Math.min(100, Number(body.discount_percent || 0))),
@@ -2314,6 +2358,13 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       created_at: new Date().toISOString().slice(0, 10),
     };
     db.users.push(user);
+    appendActivityLog({
+      actorId: me.id,
+      actorName: me.name,
+      actorRole: me.role,
+      action: isCustomer ? 'הוספת לקוח' : 'יצירת משתמש קבוע',
+      targetLabel: user.name,
+    }, false);
     saveDb(db, false);
     if (!isCustomer) {
       await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
@@ -2403,10 +2454,19 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       if (body.phone !== undefined) u.phone = String(body.phone).trim();
       if (body.email !== undefined && String(body.email).trim()) u.email = String(body.email).trim().toLowerCase();
       if (body.role) u.role = body.role;
+      if (body.roleLabel !== undefined) u.roleLabel = String(body.roleLabel).trim();
+      if (body.permissions !== undefined && typeof body.permissions === 'object') u.permissions = body.permissions;
       if (body.balance !== undefined) u.balance = Number(body.balance);
       if (body.discount_percent !== undefined) u.discount_percent = Math.max(0, Math.min(100, Number(body.discount_percent)));
       if (body.custom_prices !== undefined && typeof body.custom_prices === 'object') u.custom_prices = body.custom_prices;
       if (body.notes !== undefined) u.notes = String(body.notes).trim();
+      appendActivityLog({
+        actorId: me.id,
+        actorName: me.name,
+        actorRole: me.role,
+        action: 'עדכון משתמש/הרשאות',
+        targetLabel: u.name,
+      }, false);
       saveDb(db, false);
       await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
       return { ok: true } as T;
