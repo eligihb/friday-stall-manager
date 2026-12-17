@@ -12,14 +12,28 @@ import {
   PackagePlus,
   Package,
   Search,
+  ClipboardPaste,
+  RefreshCw,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import {
   formatHebrewDate,
   formatILS,
-  getNextFridayISO,
+  getActiveWeekRange,
   PAYMENT_METHOD_LABELS,
 } from '../lib/format';
+import {
+  loadRecurringTemplates,
+  saveRecurringTemplates,
+  type RecurringSubsidizedTemplate,
+} from '../lib/subsidizedRecurring';
+import {
+  matchProductFromText,
+  parseFreeTextSubsidizedList,
+} from '../lib/freeTextSubsidizedParser';
+import { pushLocalStateToCloud } from '../lib/supabaseSync';
 import { useFriday } from '../context/FridayContext';
 import { FridaySelector } from '../components/FridaySelector';
 import { OrderCard } from '../components/OrderCard';
@@ -93,12 +107,21 @@ export function CharityOrdersPage() {
   // חלונית יצירה / עריכת חבילה לשישי
   const [orderModalOpen, setOrderModalOpen] = useState(false);
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
-  const [formFriday, setFormFriday] = useState(getNextFridayISO());
+  const [formFriday, setFormFriday] = useState(() => getActiveWeekRange().fridayDate);
   const [selectedEntityId, setSelectedEntityId] = useState<string>('');
   const [recipientName, setRecipientName] = useState('');
   const [notes, setNotes] = useState('');
   const [quantities, setQuantities] = useState<Record<number, number>>({});
   const [savingOrder, setSavingOrder] = useState(false);
+
+  // תבניות קבועות (מתחדשות שבועית) + חלון הדבקת רשימה חופשית
+  const [recurringTemplates, setRecurringTemplates] = useState<RecurringSubsidizedTemplate[]>(() =>
+    loadRecurringTemplates()
+  );
+  const [showRecurringList, setShowRecurringList] = useState(false);
+  const [freeTextModalOpen, setFreeTextModalOpen] = useState(false);
+  const [freeTextInput, setFreeTextInput] = useState('');
+  const [importingFreeText, setImportingFreeText] = useState(false);
 
   // תבניות מארז מסובסד ומאגר שמות מקבלים קבוע (סבב)
   const [bundleTemplates, setBundleTemplates] = useState<CharityBundleTemplate[]>(() => loadBundleTemplates());
@@ -158,6 +181,173 @@ export function CharityOrdersPage() {
     loadData();
   }, [loadData, refreshTick]);
 
+  // חידוש אוטומטי שבועי של הזמנות קבועות פעילות (שרפי 1 - מעיין, שרפי 2 - בן שלמה וכו') לשבוע הפעיל
+  useEffect(() => {
+    if (loading || !fridayDate || products.length === 0 || !overview) return;
+    const activeFriday = getActiveWeekRange().fridayDate;
+    if (fridayDate !== activeFriday) return;
+    const seededKey = `fsm_recurring_seeded_${fridayDate}`;
+    try {
+      if (localStorage.getItem(seededKey) === '1') return;
+    } catch {
+      return;
+    }
+
+    const activeTemplatesWithItems = recurringTemplates.filter(
+      (t) => t.isRecurring && t.isActive && t.defaultItems.length > 0
+    );
+    if (activeTemplatesWithItems.length === 0) return;
+
+    const existingNames = new Set(
+      orders
+        .filter((o) => o.status !== 'cancelled' && o.status !== 'deleted_by_vendor')
+        .map((o) => o.recipient_name.trim().toLowerCase())
+    );
+    const missing = activeTemplatesWithItems.filter(
+      (t) => !existingNames.has(t.recipientName.trim().toLowerCase())
+    );
+    if (missing.length === 0) {
+      try {
+        localStorage.setItem(seededKey, '1');
+      } catch {}
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      try {
+        try {
+          localStorage.setItem(seededKey, '1');
+        } catch {}
+        let createdAny = false;
+        for (const tpl of missing) {
+          const items: Array<{ product_id: number; quantity: number }> = [];
+          for (const di of tpl.defaultItems) {
+            const matchedProd = matchProductFromText(di.productName, products);
+            if (matchedProd && di.quantity > 0) {
+              items.push({ product_id: matchedProd.id, quantity: di.quantity });
+            }
+          }
+          if (items.length === 0) continue;
+          const matchedEntity =
+            overview.entities.find((e) => e.name.includes(tpl.payerName)) ||
+            overview.entities[0] ||
+            null;
+          await apiFetch('/api/orders', {
+            method: 'POST',
+            body: JSON.stringify({
+              friday_date: fridayDate,
+              order_type: 'charity',
+              subsidized_entity_id: matchedEntity ? matchedEntity.id : null,
+              recipient_name: tpl.recipientName,
+              notes: `הזמנה קבועה (${tpl.payerName} · חיוב חודשי)`,
+              items,
+            }),
+          });
+          createdAny = true;
+        }
+        if (createdAny && !cancelled) {
+          await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+          await loadData();
+        }
+      } catch {
+        // ignore auto-seed errors
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [loading, fridayDate, products, overview, orders, recurringTemplates, loadData]);
+
+  const parsedFreeTextOrders = useMemo(
+    () => parseFreeTextSubsidizedList(freeTextInput, products, recurringTemplates),
+    [freeTextInput, products, recurringTemplates]
+  );
+
+  const toggleRecurringTemplateActive = (id: string) => {
+    const next = recurringTemplates.map((t) =>
+      t.id === id ? { ...t, isActive: !t.isActive } : t
+    );
+    setRecurringTemplates(next);
+    saveRecurringTemplates(next, true);
+  };
+
+  const handleImportFreeText = async () => {
+    const validEntries = parsedFreeTextOrders.filter((e) => e.items.length > 0);
+    if (validEntries.length === 0) {
+      setError('לא זוהו פריטים תקינים בטקסט שהודבק');
+      return;
+    }
+    const targetFriday = fridayDate || getActiveWeekRange().fridayDate;
+    setImportingFreeText(true);
+    setError('');
+    try {
+      let updatedCount = 0;
+      let createdCount = 0;
+
+      for (const entry of validEntries) {
+        const itemsPayload = entry.items.map((it) => ({
+          product_id: it.productId,
+          quantity: it.quantity,
+        }));
+        const existingOrd = orders.find(
+          (o) =>
+            o.status !== 'cancelled' &&
+            o.status !== 'deleted_by_vendor' &&
+            o.recipient_name.trim().toLowerCase() === entry.recipientName.trim().toLowerCase()
+        );
+
+        if (existingOrd) {
+          await apiFetch(`/api/orders/${existingOrd.id}`, {
+            method: 'PUT',
+            body: JSON.stringify({
+              friday_date: targetFriday,
+              recipient_name: entry.recipientName,
+              notes: existingOrd.notes || `עודכן מייבוא רשימה (${entry.payerName})`,
+              items: itemsPayload,
+            }),
+          });
+          updatedCount += 1;
+        } else {
+          const matchedEntity =
+            overview?.entities.find((e) => e.name.includes(entry.payerName)) ||
+            overview?.entities.find((e) => e.name.includes('כולל')) ||
+            overview?.entities[0] ||
+            null;
+          await apiFetch('/api/orders', {
+            method: 'POST',
+            body: JSON.stringify({
+              friday_date: targetFriday,
+              order_type: 'charity',
+              subsidized_entity_id: matchedEntity ? matchedEntity.id : null,
+              recipient_name: entry.recipientName,
+              notes: `יובא מרשימה חופשית (${entry.payerName})`,
+              items: itemsPayload,
+            }),
+          });
+          createdCount += 1;
+        }
+      }
+
+      const pushed = await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+      if (!pushed) {
+        throw new Error('ההזמנות נשמרו מקומית אך השמירה ל-Supabase נכשלה. נסה שוב.');
+      }
+
+      setFreeTextModalOpen(false);
+      setFreeTextInput('');
+      await loadData();
+      showToast(
+        `✓ יובאו ונשמרו בענן: ${createdCount} חדשות, ${updatedCount} עודכנו`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה בייבוא הרשימה החופשית');
+    } finally {
+      setImportingFreeText(false);
+    }
+  };
+
   const fridayStats = useMemo(() => {
     const packages = orders.length;
     const totalUnits = orders.reduce(
@@ -174,7 +364,7 @@ export function CharityOrdersPage() {
 
   const openCreateOrder = (presetEntity?: SubsidizedEntity) => {
     setEditingOrder(null);
-    setFormFriday(fridayDate || getNextFridayISO());
+    setFormFriday(fridayDate || getActiveWeekRange().fridayDate);
     const targetEnt = presetEntity || overview?.entities[0] || null;
     setSelectedEntityId(targetEnt ? String(targetEnt.id) : '');
     setRecipientName(targetEnt ? targetEnt.name : '');
@@ -465,8 +655,16 @@ export function CharityOrdersPage() {
         <div className="flex flex-wrap items-center justify-between md:justify-end gap-2">
           <button
             type="button"
+            onClick={() => setFreeTextModalOpen(true)}
+            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[46px] md:min-h-[42px] rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white font-extrabold text-xs sm:text-sm shadow-sm"
+          >
+            <ClipboardPaste className="w-4 h-4 shrink-0" />
+            <span>📋 הדבק רשימה חופשית</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setBundleModalOpen(true)}
-            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[48px] md:min-h-[42px] rounded-xl bg-purple-50 border border-purple-300 hover:bg-purple-100 text-purple-900 font-bold text-xs sm:text-sm"
+            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[46px] md:min-h-[42px] rounded-xl bg-purple-50 border border-purple-300 hover:bg-purple-100 text-purple-900 font-bold text-xs sm:text-sm"
           >
             <Package className="w-4 h-4 text-purple-700" />
             <span>הגדר מארז</span>
@@ -474,7 +672,7 @@ export function CharityOrdersPage() {
           <button
             type="button"
             onClick={openCreateEntity}
-            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[48px] md:min-h-[42px] rounded-xl bg-white border border-[#E8D5BE] hover:border-purple-400 text-slate-800 font-bold text-xs sm:text-sm"
+            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[46px] md:min-h-[42px] rounded-xl bg-white border border-[#E8D5BE] hover:border-purple-400 text-slate-800 font-bold text-xs sm:text-sm"
           >
             <Building2 className="w-4 h-4 text-purple-700" />
             <span>הוסף גוף</span>
@@ -482,12 +680,75 @@ export function CharityOrdersPage() {
           <button
             type="button"
             onClick={() => openCreateOrder()}
-            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-4 min-h-[48px] md:min-h-[42px] rounded-xl bg-purple-700 hover:bg-purple-800 text-white font-bold text-xs sm:text-sm shadow-sm"
+            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-4 min-h-[46px] md:min-h-[42px] rounded-xl bg-purple-700 hover:bg-purple-800 text-white font-bold text-xs sm:text-sm shadow-sm"
           >
             <Plus className="w-4 h-4" />
             <span>הוסף חבילה לשישי</span>
           </button>
         </div>
+      </div>
+
+      {/* תבניות הזמנות קבועות (מתחדשות שבועית אוטומטית — שרפי 1, שרפי 2 ו-10 אברכי הכולל) */}
+      <div className="bg-white rounded-2xl border border-[#E8D5BE] overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setShowRecurringList((v) => !v)}
+          className="w-full px-4 py-3 flex items-center justify-between gap-2 hover:bg-[#FFFBF5] text-right transition-colors"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <RefreshCw className="w-4 h-4 text-purple-700 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-sm font-extrabold text-slate-900">
+                הזמנות קבועות ({recurringTemplates.filter((t) => t.isActive).length}/{recurringTemplates.length} פעילות)
+              </div>
+              <div className="text-xs text-slate-500 truncate">
+                שרפי 1 - מעיין, שרפי 2 - בן שלמה ו-10 אברכי הכולל (חיוב חודשי)
+              </div>
+            </div>
+          </div>
+          {showRecurringList ? (
+            <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+          ) : (
+            <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+          )}
+        </button>
+
+        {showRecurringList && (
+          <div className="border-t border-[#F1E6D8] divide-y divide-[#F1E6D8]">
+            {recurringTemplates.map((tpl) => (
+              <div
+                key={tpl.id}
+                className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-bold text-slate-900">{tpl.recipientName}</span>
+                    <span className="px-2 py-0.5 rounded-md bg-purple-50 text-purple-800 font-bold text-[10px]">
+                      משלם: {tpl.payerName}
+                    </span>
+                    <span className="text-[10px] text-slate-500">חיוב חודשי</span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    {tpl.defaultItems.length > 0
+                      ? tpl.defaultItems.map((it) => `${it.quantity} × ${it.productName}`).join(' · ')
+                      : 'תבנית בסיסית — הכמויות מתעדכנות בהדבקת רשימה שבועית'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => toggleRecurringTemplateActive(tpl.id)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border shrink-0 ${
+                    tpl.isActive
+                      ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                      : 'bg-slate-100 border-slate-300 text-slate-500'
+                  }`}
+                >
+                  {tpl.isActive ? 'פעיל' : 'מושהה'}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {toast && (
@@ -1158,6 +1419,108 @@ export function CharityOrdersPage() {
               שמור תבנית מארז
             </button>
           </form>
+        </div>
+      </BottomSheet>
+      {/* חלון הדבקת רשימת הזמנות חופשית + תצוגה מקדימה */}
+      <BottomSheet
+        open={freeTextModalOpen}
+        onClose={() => !importingFreeText && setFreeTextModalOpen(false)}
+        title="📋 הדבק רשימת הזמנות חופשית"
+        subtitle="מתעלם אוטומטית ממחירים, סה״כ ו-ש״ח ומזהה שמות ומוצרים מהמחירון"
+        maxWidthClass="md:max-w-2xl"
+      >
+        <div className="space-y-3.5">
+          <div>
+            <label className="block text-xs font-bold text-slate-600 mb-1">
+              הדבק כאן את הרשימה (שם בשורה ומתחתיו כמויות ומוצרים)
+            </label>
+            <textarea
+              rows={7}
+              value={freeTextInput}
+              onChange={(e) => setFreeTextInput(e.target.value)}
+              placeholder={`דוגמה:\nיוסף חיים שרעבי\n5 סלוף 25\n4 גחנונים 36\nסה"כ 61 שח\n\nשרפי 2 - בן שלמה\n2 שלישיות זעתר 20\n1 פרנה קטנה 5`}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm font-mono focus:bg-white focus:border-[#C85A17] focus:outline-none"
+            />
+          </div>
+
+          {/* תצוגה מקדימה של מה שזוהה */}
+          {freeTextInput.trim() && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs font-extrabold text-slate-700">
+                <span>תצוגה מקדימה ({parsedFreeTextOrders.filter((e) => e.items.length > 0).length} הזמנות זוהו)</span>
+                <span className="text-slate-500">לשישי: {fridayDate}</span>
+              </div>
+
+              {parsedFreeTextOrders.length === 0 ? (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold">
+                  לא זוהו פריטים מהמחירון בטקסט שהודבק. בדוק ששם המוצר והכמות מופיעים באותה שורה.
+                </div>
+              ) : (
+                <div className="max-h-60 overflow-y-auto border border-[#E8D5BE] rounded-xl divide-y divide-[#F1E6D8]">
+                  {parsedFreeTextOrders.map((entry, idx) => (
+                    <div key={`${entry.recipientName}-${idx}`} className="p-3 bg-white space-y-1">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-extrabold text-sm text-slate-900">
+                            {entry.recipientName}
+                          </span>
+                          {entry.isMatched && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold">
+                              זוהה אוטומטית
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[11px] font-bold text-purple-800 bg-purple-50 px-2 py-0.5 rounded-md">
+                          משלם: {entry.payerName}
+                        </span>
+                      </div>
+
+                      {entry.items.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-0.5">
+                          {entry.items.map((it) => (
+                            <span
+                              key={it.productId}
+                              className="px-2 py-0.5 rounded-lg bg-[#FAF6F0] border border-[#E8D5BE] text-xs font-bold text-slate-800 tabular-nums"
+                            >
+                              {it.quantity} × {it.productName}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {entry.unrecognizedLines.length > 0 && (
+                        <div className="text-[11px] text-amber-800 bg-amber-50 px-2 py-1 rounded-lg">
+                          שורות שלא זוהו: {entry.unrecognizedLines.join(' | ')}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              disabled={importingFreeText}
+              onClick={() => setFreeTextModalOpen(false)}
+              className="px-4 py-2 rounded-xl border border-[#E8D5BE] text-xs font-bold text-slate-700"
+            >
+              ביטול
+            </button>
+            <button
+              type="button"
+              disabled={
+                importingFreeText ||
+                parsedFreeTextOrders.filter((e) => e.items.length > 0).length === 0
+              }
+              onClick={handleImportFreeText}
+              className="px-5 py-2.5 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-50 text-white text-xs font-extrabold"
+            >
+              {importingFreeText ? 'שומר בענן...' : 'עדכן ושמור בענן'}
+            </button>
+          </div>
         </div>
       </BottomSheet>
     </div>

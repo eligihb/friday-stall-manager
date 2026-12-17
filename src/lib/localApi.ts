@@ -98,6 +98,7 @@ interface LocalDb {
   waste_logs?: StoredWasteLog[];
   deleted_order_notices?: DeletedOrderNotice[];
   demoPurgedV191?: boolean;
+  catalogUpdatedV228?: boolean;
   settings: BusinessSettings;
 }
 
@@ -120,18 +121,18 @@ function createInitialDb(): LocalDb {
     { id: 1, name: 'לחוח', cost_price: 2.5, supplier_price: 3.7, preorder_price: 4.0, customer_price: 5.0, is_active: true },
     { id: 2, name: 'סאלוף', cost_price: 2.5, supplier_price: 3.7, preorder_price: 4.0, customer_price: 5.0, is_active: true },
     { id: 3, name: 'לאפה', cost_price: 2.5, supplier_price: 3.5, preorder_price: 4.0, customer_price: 5.0, is_active: true },
-    { id: 4, name: 'קובנה', cost_price: 20.0, supplier_price: 29.0, preorder_price: 30.0, customer_price: 35.0, is_active: true },
-    { id: 5, name: 'כובנית', cost_price: 18.0, supplier_price: 28.0, preorder_price: 30.0, customer_price: 30.0, is_active: true },
+    { id: 4, name: 'קובנה', cost_price: 20.0, supplier_price: 23.0, preorder_price: 30.0, customer_price: 35.0, is_active: true },
+    { id: 5, name: 'קובנית', cost_price: 18.0, supplier_price: 18.0, preorder_price: 30.0, customer_price: 30.0, is_active: true },
     { id: 6, name: 'זלביה', cost_price: 7.0, supplier_price: 9.5, preorder_price: 10.0, customer_price: 12.0, is_active: true },
-    { id: 7, name: 'פיתה זעתר', cost_price: 2.2, supplier_price: 3.33, preorder_price: 3.5, customer_price: 5.0, is_active: true },
-    { id: 8, name: "פיתה פלאפל 10 יח'", cost_price: 10.0, supplier_price: 14.0, preorder_price: 16.0, customer_price: 18.0, is_active: true },
-    { id: 9, name: "ג'חנון", cost_price: 5.0, supplier_price: 7.0, preorder_price: 8.0, customer_price: 9.0, is_active: true },
-    { id: 10, name: 'פרנה', cost_price: 2.3, supplier_price: 3.5, preorder_price: 4.0, customer_price: 5.0, is_active: true },
-    { id: 11, name: 'פרנה גדולה', cost_price: 5.0, supplier_price: 9.0, preorder_price: 10.0, customer_price: 12.0, is_active: true },
+    { id: 7, name: 'פיתה זעתר', cost_price: 2.2, supplier_price: 3.33, preorder_price: 10.0, customer_price: 1.6, is_active: true },
+    { id: 8, name: "פיתה פלאפל 10 יח'", cost_price: 10.0, supplier_price: 14.0, preorder_price: 18.0, customer_price: 18.0, is_active: true },
+    { id: 9, name: "ג'חנון", cost_price: 5.0, supplier_price: 7.0, preorder_price: 9.0, customer_price: 9.0, is_active: true },
+    { id: 10, name: 'פרנה', cost_price: 2.3, supplier_price: 2.3, preorder_price: 5.0, customer_price: 5.0, is_active: true },
+    { id: 11, name: 'פרנה גדולה', cost_price: 5.0, supplier_price: 9.0, preorder_price: 12.0, customer_price: 12.0, is_active: true },
     { id: 12, name: 'פרנה שום', cost_price: 3.0, supplier_price: 5.0, preorder_price: 6.0, customer_price: 7.0, is_active: true },
-    { id: 13, name: 'סחוג', cost_price: 8.0, supplier_price: 11.5, preorder_price: 13.0, customer_price: 15.0, is_active: true },
-    { id: 14, name: "חילבה 250 ג'", cost_price: 5.0, supplier_price: 8.0, preorder_price: 10.0, customer_price: 12.0, is_active: true },
-    { id: 15, name: "חילבה 500 ג'", cost_price: 8.0, supplier_price: 14.0, preorder_price: 16.0, customer_price: 20.0, is_active: true },
+    { id: 13, name: 'סחוג', cost_price: 8.0, supplier_price: 13.5, preorder_price: 15.0, customer_price: 15.0, is_active: true },
+    { id: 14, name: "חילבה 250 ג'", cost_price: 5.0, supplier_price: 8.0, preorder_price: 12.0, customer_price: 12.0, is_active: true },
+    { id: 15, name: "חילבה 500 ג'", cost_price: 8.0, supplier_price: 8.0, preorder_price: 20.0, customer_price: 20.0, is_active: true },
     { id: 16, name: 'מארז זלביה', cost_price: 7.0, supplier_price: 9.5, preorder_price: 12.0, customer_price: 12.0, is_active: true },
     { id: 17, name: 'מארז לחם שום', cost_price: 6.5, supplier_price: 9.5, preorder_price: 12.0, customer_price: 12.0, is_active: true },
     { id: 18, name: 'מארז פיתה זעתר', cost_price: 6.6, supplier_price: 9.99, preorder_price: 12.0, customer_price: 12.0, is_active: true },
@@ -169,9 +170,8 @@ function createInitialDb(): LocalDb {
       created_at: today,
     })),
     subsidized_entities: [
-      { id: 1, name: 'הכולל', phone: '', notes: 'חלוקה שבועית קבועה ותשלום חודשי במזומן', is_active: true },
-      { id: 2, name: 'משפחה 1', phone: '', notes: 'חבילת שישי מסובסדת', is_active: true },
-      { id: 3, name: 'משפחה 2', phone: '', notes: 'חבילת שישי מסובסדת', is_active: true },
+      { id: 1, name: 'כולל', phone: '', notes: 'חלוקה שבועית קבועה (10 אברכים) ותשלום חודשי', is_active: true },
+      { id: 2, name: 'יאיר שרפי', phone: '', notes: 'משפחת מעיין (שרפי 1) ומשפחת בן שלמה (שרפי 2) — תשלום חודשי', is_active: true },
     ],
     subsidized_payments: [],
     waste_logs: [],
@@ -181,6 +181,7 @@ function createInitialDb(): LocalDb {
     fixed_expenses: [],
     friday_inventory: [],
     demoPurgedV191: true,
+    catalogUpdatedV228: true,
     settings: {
       business_name: 'דוכן שישי תימני',
       admin_whatsapp_phone: '0542452100',
@@ -563,6 +564,116 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     db.nextIds.subsidized_payments = 1;
     db.nextIds.users = Math.max(1, db.users.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0) + 1);
     db.demoPurgedV191 = true;
+    dbMutated = true;
+  }
+
+  // מיגרציה חד-פעמית v2.28.0: עדכון מחירון מלא + הוספת גוף משלם "יאיר שרפי" ו"כולל"
+  if (!db.catalogUpdatedV228) {
+    const updatedCatalog: Array<{
+      name: string;
+      aliases?: string[];
+      cost_price: number;
+      supplier_price: number;
+      customer_price: number;
+      preorder_price: number;
+    }> = [
+      { name: 'לחוח', cost_price: 2.5, supplier_price: 3.7, customer_price: 5.0, preorder_price: 4.0 },
+      { name: 'סאלוף', cost_price: 2.5, supplier_price: 3.7, customer_price: 5.0, preorder_price: 4.0 },
+      { name: 'לאפה', cost_price: 2.5, supplier_price: 3.5, customer_price: 5.0, preorder_price: 4.0 },
+      { name: 'קובנה', cost_price: 20.0, supplier_price: 23.0, customer_price: 35.0, preorder_price: 30.0 },
+      { name: 'קובנית', aliases: ['כובנית'], cost_price: 18.0, supplier_price: 18.0, customer_price: 30.0, preorder_price: 30.0 },
+      { name: 'זלביה', cost_price: 7.0, supplier_price: 9.5, customer_price: 12.0, preorder_price: 10.0 },
+      { name: 'פיתה זעתר', aliases: ['שלישיית זעתר', 'זעתר'], cost_price: 2.2, supplier_price: 3.33, customer_price: 1.6, preorder_price: 10.0 },
+      { name: "פיתה פלאפל 10 יח'", cost_price: 10.0, supplier_price: 14.0, customer_price: 18.0, preorder_price: 18.0 },
+      { name: "ג'חנון", aliases: ['גחנון'], cost_price: 5.0, supplier_price: 7.0, customer_price: 9.0, preorder_price: 9.0 },
+      { name: 'פרנה', aliases: ['פרנה קטנה'], cost_price: 2.3, supplier_price: 2.3, customer_price: 5.0, preorder_price: 5.0 },
+      { name: 'סחוג', cost_price: 8.0, supplier_price: 13.5, customer_price: 15.0, preorder_price: 15.0 },
+      { name: "חילבה 250 ג'", cost_price: 5.0, supplier_price: 8.0, customer_price: 12.0, preorder_price: 12.0 },
+      { name: "חילבה 500 ג'", cost_price: 8.0, supplier_price: 8.0, customer_price: 20.0, preorder_price: 20.0 },
+      { name: 'פרנה גדולה', cost_price: 5.0, supplier_price: 9.0, customer_price: 12.0, preorder_price: 12.0 },
+    ];
+    const todayStr = new Date().toISOString().slice(0, 10);
+    for (const item of updatedCatalog) {
+      const matchNames = [item.name, ...(item.aliases || [])];
+      let prod = db.products.find((p) => matchNames.includes(p.name.trim()));
+      if (prod) {
+        prod.name = item.name;
+        prod.cost_price = item.cost_price;
+        prod.supplier_price = item.supplier_price;
+        prod.customer_price = item.customer_price;
+        prod.preorder_price = item.preorder_price;
+        prod.is_active = true;
+      } else {
+        const nextId = Math.max(
+          Number(db.nextIds.products) || 1,
+          db.products.reduce((m, p) => Math.max(m, Number(p.id) || 0), 0) + 1
+        );
+        db.nextIds.products = nextId + 1;
+        prod = {
+          id: nextId,
+          name: item.name,
+          cost_price: item.cost_price,
+          supplier_price: item.supplier_price,
+          customer_price: item.customer_price,
+          preorder_price: item.preorder_price,
+          is_active: true,
+        };
+        db.products.push(prod);
+      }
+      if (!db.product_price_history) db.product_price_history = [];
+      const latestHist = db.product_price_history.find(
+        (h) => h.product_id === prod!.id && h.effective_date === todayStr
+      );
+      if (latestHist) {
+        latestHist.cost_price = item.cost_price;
+        latestHist.supplier_price = item.supplier_price;
+        latestHist.customer_price = item.customer_price;
+        latestHist.preorder_price = item.preorder_price;
+      } else {
+        db.product_price_history.push({
+          id: db.nextIds.price_history!++,
+          product_id: prod.id,
+          effective_date: todayStr,
+          cost_price: item.cost_price,
+          supplier_price: item.supplier_price,
+          customer_price: item.customer_price,
+          preorder_price: item.preorder_price,
+          created_at: todayStr,
+        });
+      }
+    }
+
+    if (!db.subsidized_entities) db.subsidized_entities = [];
+    if (!db.subsidized_entities.some((e) => e.name.includes('יאיר שרפי'))) {
+      const nextEntId = Math.max(
+        Number(db.nextIds.subsidized_entities) || 1,
+        db.subsidized_entities.reduce((m, e) => Math.max(m, Number(e.id) || 0), 0) + 1
+      );
+      db.nextIds.subsidized_entities = nextEntId + 1;
+      db.subsidized_entities.push({
+        id: nextEntId,
+        name: 'יאיר שרפי',
+        phone: '',
+        notes: 'משפחת מעיין (שרפי 1) ומשפחת בן שלמה (שרפי 2) — תשלום חודשי',
+        is_active: true,
+      });
+    }
+    if (!db.subsidized_entities.some((e) => e.name.includes('כולל'))) {
+      const nextEntId = Math.max(
+        Number(db.nextIds.subsidized_entities) || 1,
+        db.subsidized_entities.reduce((m, e) => Math.max(m, Number(e.id) || 0), 0) + 1
+      );
+      db.nextIds.subsidized_entities = nextEntId + 1;
+      db.subsidized_entities.push({
+        id: nextEntId,
+        name: 'כולל',
+        phone: '',
+        notes: 'חלוקה שבועית קבועה (10 אברכים) ותשלום חודשי',
+        is_active: true,
+      });
+    }
+
+    db.catalogUpdatedV228 = true;
     dbMutated = true;
   }
 
