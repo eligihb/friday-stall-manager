@@ -24,6 +24,7 @@ export interface FridayStallOpsRecord {
   /** שלב 3: תקבולים דיגיטליים */
   digitalBit: number;
   digitalPaybox: number;
+  digitalTransfer: number;
   digitalOther: number;
   digitalOtherNote: string;
   /** שלב 4: כמות שנותרה בסוף היום לכל מוצר */
@@ -118,6 +119,7 @@ export function createEmptyFridayOps(fridayDate: string): FridayStallOpsRecord {
     plannedPreorderQty: {},
     digitalBit: 0,
     digitalPaybox: 0,
+    digitalTransfer: 0,
     digitalOther: 0,
     digitalOtherNote: '',
     leftoverQty: {},

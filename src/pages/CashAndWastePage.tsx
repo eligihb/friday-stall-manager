@@ -10,12 +10,13 @@ import {
   Trash2,
   CheckCircle2,
   RotateCcw,
+  Lock,
+  BarChart3,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatFridayLabel, formatILS } from '../lib/format';
 import { buildWhatsAppShareUrl } from '../lib/whatsappFormat';
 import { useFriday } from '../context/FridayContext';
-import { FridaySelector } from '../components/FridaySelector';
 import { BottomSheet } from '../components/BottomSheet';
 import {
   ISRAELI_DENOMINATIONS,
@@ -40,14 +41,14 @@ import {
   type StallSupplierKey,
 } from '../lib/stallOpsStore';
 import { pushLocalStateToCloud } from '../lib/supabaseSync';
-import type { AdminProduct, Order, SubsidizedOverviewResponse } from '../types';
+import type { AdminProduct, Order } from '../types';
 
 const STEPS = [
-  { id: 1, short: 'הזמנה לספקים' },
-  { id: 2, short: 'פתיחת קופה' },
-  { id: 3, short: 'סגירה ותקבולים' },
-  { id: 4, short: 'מלאי ופחת' },
-  { id: 5, short: 'סיכום רווח' },
+  { id: 1, short: 'הזמנה' },
+  { id: 2, short: 'פתיחה' },
+  { id: 3, short: 'סגירה' },
+  { id: 4, short: 'פחת' },
+  { id: 5, short: 'סיכום' },
 ] as const;
 
 type StepId = 1 | 2 | 3 | 4 | 5;
@@ -57,25 +58,25 @@ function round2(n: number): number {
 }
 
 export function CashAndWastePage() {
-  const { fridayDate: globalFriday, refreshTick } = useFriday();
-  const [fridayDate, setFridayDate] = useState(globalFriday);
+  const { fridayDate, refreshTick } = useFriday();
   const [step, setStep] = useState<StepId>(1);
+  const [selectedSupplier, setSelectedSupplier] = useState<StallSupplierKey>('bakery');
+  const [profitModalOpen, setProfitModalOpen] = useState(false);
 
   const [products, setProducts] = useState<AdminProduct[]>([]);
   const [weekOrders, setWeekOrders] = useState<Order[]>([]);
-  const [subsidizedOverview, setSubsidizedOverview] = useState<SubsidizedOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [savingCloud, setSavingCloud] = useState(false);
   const [toast, setToast] = useState('');
   const [error, setError] = useState('');
 
   // מצב תפעולי של יום השישי הנוכחי + קופה + ספקים + הוצאות מתחדשות
-  const [ops, setOps] = useState<FridayStallOpsRecord>(() => loadFridayOps(globalFriday));
+  const [ops, setOps] = useState<FridayStallOpsRecord>(() => loadFridayOps(fridayDate));
   const [prevOps, setPrevOps] = useState<FridayStallOpsRecord | null>(() =>
-    getPreviousFridayOps(globalFriday)
+    getPreviousFridayOps(fridayDate)
   );
   const [register, setRegister] = useState<FridayCashRegisterEntry>(() =>
-    loadFridayCashRegister(globalFriday)
+    loadFridayCashRegister(fridayDate)
   );
   const [suppliers, setSuppliers] = useState<Record<StallSupplierKey, StallSupplierContact>>(
     () => loadStallOpsState().suppliers
@@ -84,7 +85,7 @@ export function CashAndWastePage() {
     loadRecurringWeeklyExpenses()
   );
 
-  // מודאל עריכת פרטי ספק (מאפייה / פיצוחי גיאת)
+  // מודאל עריכת פרטי ספק
   const [editSupplierModal, setEditSupplierModal] = useState<StallSupplierKey | null>(null);
   const [supplierForm, setSupplierForm] = useState({ name: '', phone: '', notes: '' });
 
@@ -100,10 +101,6 @@ export function CashAndWastePage() {
   };
 
   useEffect(() => {
-    setFridayDate(globalFriday);
-  }, [globalFriday]);
-
-  useEffect(() => {
     setOps(loadFridayOps(fridayDate));
     setPrevOps(getPreviousFridayOps(fridayDate));
     setRegister(loadFridayCashRegister(fridayDate));
@@ -114,10 +111,9 @@ export function CashAndWastePage() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [prodRes, ordRes, subRes] = await Promise.all([
+      const [prodRes, ordRes] = await Promise.all([
         apiFetch<{ products: AdminProduct[] }>('/api/products'),
         apiFetch<{ orders: Order[] }>(`/api/orders?friday_date=${encodeURIComponent(fridayDate)}`),
-        apiFetch<SubsidizedOverviewResponse>('/api/subsidized').catch(() => null),
       ]);
       setProducts(prodRes.products.filter((p) => p.is_active));
       setWeekOrders(
@@ -125,7 +121,6 @@ export function CashAndWastePage() {
           (o) => o.status !== 'cancelled' && o.status !== 'deleted_by_vendor'
         )
       );
-      setSubsidizedOverview(subRes);
       setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה בטעינת נתוני הדוכן');
@@ -138,7 +133,7 @@ export function CashAndWastePage() {
     void loadData();
   }, [loadData, refreshTick]);
 
-  // --- חישובי שלב 1: פירוט הזמנות מסובסדות + שישי + מנוע לומד משישי קודם ---
+  // --- חישובי שלב 1: טבלת הזמנה קומפקטית לפי נמען (מאפייה / פיצוחי גיאת) ---
   const step1Rows = useMemo(() => {
     const charityQtyByProd = new Map<number, number>();
     const fridayQtyByProd = new Map<number, number>();
@@ -155,25 +150,15 @@ export function CashAndWastePage() {
       const fridayQty = fridayQtyByProd.get(p.id) || 0;
       const closedTotal = recurringQty + fridayQty;
 
-      // נתוני למידה משישי קודם
-      let prevExtraOrdered: number | null = null;
-      let prevExtraSold: number | null = null;
-      let prevLeftover: number | null = null;
+      const prevOrderedQty = prevOps ? Math.max(0, Number(prevOps.supplierOrderedQty[p.id] ?? 0)) : 0;
       let recommendedExtra = 0;
-
       if (prevOps) {
-        const pOrdered = Number(prevOps.supplierOrderedQty[p.id] ?? 0);
         const pPlanned = Number(prevOps.plannedPreorderQty[p.id] ?? 0);
         const pLeft = Number(prevOps.leftoverQty[p.id] ?? 0);
-        if (pOrdered > 0 || pLeft > 0) {
-          prevExtraOrdered = Math.max(0, pOrdered - pPlanned);
-          prevLeftover = pLeft;
-          prevExtraSold = Math.max(0, prevExtraOrdered - pLeft);
-          if (pLeft === 0 && prevExtraOrdered > 0) {
-            recommendedExtra = Math.ceil(prevExtraOrdered * 1.15);
-          } else {
-            recommendedExtra = Math.max(0, Math.round(prevExtraSold));
-          }
+        if (prevOrderedQty > 0 || pLeft > 0) {
+          const prevExtra = Math.max(0, prevOrderedQty - pPlanned);
+          const prevSold = Math.max(0, prevExtra - pLeft);
+          recommendedExtra = pLeft === 0 && prevExtra > 0 ? Math.ceil(prevExtra * 1.15) : Math.round(prevSold);
         }
       }
 
@@ -183,20 +168,71 @@ export function CashAndWastePage() {
           ? ops.supplierOrderedQty[p.id]
           : recommendedTotal;
 
+      const diffUnits = finalOrderedQty - prevOrderedQty;
+      const diffPct =
+        prevOrderedQty > 0 ? Math.round((diffUnits / prevOrderedQty) * 100) : null;
+
       return {
         product: p,
         supplierKey: getProductSupplierKey(p.name),
         recurringQty,
         fridayQty,
         closedTotal,
-        prevExtraOrdered,
-        prevExtraSold,
-        prevLeftover,
+        prevOrderedQty,
         recommendedTotal,
         finalOrderedQty,
+        diffUnits,
+        diffPct,
       };
     });
   }, [products, weekOrders, prevOps, ops.supplierOrderedQty]);
+
+  const activeSupplierRows = useMemo(
+    () => step1Rows.filter((r) => r.supplierKey === selectedSupplier),
+    [step1Rows, selectedSupplier]
+  );
+
+  const activeSupplierFooter = useMemo(() => {
+    const totalUnits = activeSupplierRows.reduce((s, r) => s + r.finalOrderedQty, 0);
+    const prevTotalUnits = activeSupplierRows.reduce((s, r) => s + r.prevOrderedQty, 0);
+    const totalCost = round2(
+      activeSupplierRows.reduce((s, r) => s + r.finalOrderedQty * r.product.cost_price, 0)
+    );
+    const totalDiffPct =
+      prevTotalUnits > 0 ? Math.round(((totalUnits - prevTotalUnits) / prevTotalUnits) * 100) : null;
+    return { totalUnits, prevTotalUnits, totalCost, totalDiffPct };
+  }, [activeSupplierRows]);
+
+  // --- ניתוח רווחים באחוזים (ProfitBreakdownModal) ---
+  const profitBreakdown = useMemo(() => {
+    const selected = activeSupplierRows
+      .filter((r) => r.finalOrderedQty > 0)
+      .map((r) => {
+        const qty = r.finalOrderedQty;
+        const unitCost = r.product.cost_price;
+        const unitSell = r.product.customer_price;
+        const rowCost = round2(qty * unitCost);
+        const rowRevenue = round2(qty * unitSell);
+        const rowProfit = round2(rowRevenue - rowCost);
+        const rowProfitPct = rowRevenue > 0 ? Math.round((rowProfit / rowRevenue) * 100) : 0;
+        return {
+          product: r.product,
+          qty,
+          unitCost,
+          unitSell,
+          rowCost,
+          rowRevenue,
+          rowProfit,
+          rowProfitPct,
+        };
+      });
+
+    const totalCost = round2(selected.reduce((s, x) => s + x.rowCost, 0));
+    const totalRevenue = round2(selected.reduce((s, x) => s + x.rowRevenue, 0));
+    const totalProfit = round2(totalRevenue - totalCost);
+    const avgProfitPct = totalRevenue > 0 ? Math.round((totalProfit / totalRevenue) * 100) : 0;
+    return { rows: selected, totalCost, totalRevenue, totalProfit, avgProfitPct };
+  }, [activeSupplierRows]);
 
   const updateSupplierOrderedQty = (productId: number, closedTotal: number, nextVal: number) => {
     const safe = Math.max(0, Math.round(nextVal));
@@ -211,7 +247,6 @@ export function CashAndWastePage() {
   const handleSendSupplierWhatsApp = (supplierKey: StallSupplierKey) => {
     const sup = suppliers[supplierKey];
     const rows = step1Rows.filter((r) => r.supplierKey === supplierKey && r.finalOrderedQty > 0);
-    // שמירת הכמויות המתוכננות לפני שליחה כדי שהמנוע הלומד ישתמש בהן בשבוע הבא
     const nextOrdered = { ...ops.supplierOrderedQty };
     const nextPlanned = { ...ops.plannedPreorderQty };
     for (const r of step1Rows) {
@@ -284,6 +319,14 @@ export function CashAndWastePage() {
     setRegister(saveFridayCashRegister(nextReg));
   };
 
+  const clearManualAndUnlock = (mode: 'opening' | 'closing') => {
+    const nextReg: FridayCashRegisterEntry =
+      mode === 'opening'
+        ? { ...register, openingManualTotal: null }
+        : { ...register, closingManualTotal: null };
+    setRegister(saveFridayCashRegister(nextReg));
+  };
+
   const resetCashCounts = (mode: 'opening' | 'closing') => {
     const nextReg: FridayCashRegisterEntry =
       mode === 'opening'
@@ -293,7 +336,7 @@ export function CashAndWastePage() {
   };
 
   const updateDigitalField = (
-    field: 'digitalBit' | 'digitalPaybox' | 'digitalOther' | 'digitalOtherNote',
+    field: 'digitalBit' | 'digitalPaybox' | 'digitalTransfer' | 'digitalOther' | 'digitalOtherNote',
     val: string
   ) => {
     const next: FridayStallOpsRecord = {
@@ -306,10 +349,11 @@ export function CashAndWastePage() {
   const digitalTotal = round2(
     (Number(ops.digitalBit) || 0) +
       (Number(ops.digitalPaybox) || 0) +
+      (Number(ops.digitalTransfer) || 0) +
       (Number(ops.digitalOther) || 0)
   );
   const netCashRevenue = round2(register.netCashRevenue);
-  const stallRevenueCombined = round2(netCashRevenue + digitalTotal);
+  const dailyTotalRevenue = round2(netCashRevenue + digitalTotal);
 
   // --- חישובי שלב 4: מלאי שנשאר ופחת חכם לפי מוצר ---
   const updateLeftoverQty = (productId: number, nextVal: number) => {
@@ -335,7 +379,6 @@ export function CashAndWastePage() {
   const wasteSummary = useMemo(() => {
     let weightedWasteCost = 0;
     let savedNextWeekValue = 0;
-    let totalLeftoverUnits = 0;
 
     const rows = products.map((p) => {
       const wastePct =
@@ -348,7 +391,6 @@ export function CashAndWastePage() {
       const savedValue = round2(grossLeftoverCost - wasteCost);
       weightedWasteCost += wasteCost;
       savedNextWeekValue += savedValue;
-      totalLeftoverUnits += leftover;
       return {
         product: p,
         wastePct,
@@ -363,7 +405,6 @@ export function CashAndWastePage() {
       rows,
       weightedWasteCost: round2(weightedWasteCost),
       savedNextWeekValue: round2(savedNextWeekValue),
-      totalLeftoverUnits,
     };
   }, [products, ops.leftoverQty]);
 
@@ -421,13 +462,11 @@ export function CashAndWastePage() {
   };
 
   const pnlSummary = useMemo(() => {
-    // סבסודים/הזמנות מיוחדות לשישי (עלות החבילות המסובסדות או תקבול)
     const charityOrders = weekOrders.filter((o) => o.order_type === 'charity');
     const subsidizedRevenueEstimate = round2(
       charityOrders.reduce((s, o) => s + (Number(o.estimated_cost) || 0), 0)
     );
 
-    // עלות סחורה שנמכרה = (הוזמן לספק או הזמנות סגורות) פחות כמות שנותרה בסוף היום
     let soldCogs = 0;
     for (const r of step1Rows) {
       const ordered = Math.max(r.finalOrderedQty, r.closedTotal);
@@ -446,7 +485,7 @@ export function CashAndWastePage() {
       ops.oneTimeExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0)
     );
 
-    const totalRevenue = round2(stallRevenueCombined + subsidizedRevenueEstimate);
+    const totalRevenue = round2(dailyTotalRevenue + subsidizedRevenueEstimate);
     const totalExpenses = round2(
       soldCogs + wasteSummary.weightedWasteCost + activeRecurringTotal + oneTimeTotal
     );
@@ -467,7 +506,7 @@ export function CashAndWastePage() {
     ops.leftoverQty,
     ops.oneTimeExpenses,
     recurringExpenses,
-    stallRevenueCombined,
+    dailyTotalRevenue,
     wasteSummary.weightedWasteCost,
   ]);
 
@@ -475,7 +514,6 @@ export function CashAndWastePage() {
     setSavingCloud(true);
     setError('');
     try {
-      // שמירת כמויות שלב 1 מתוכננות כדי שהשבוע הבא ילמד מהן
       const nextOrdered = { ...ops.supplierOrderedQty };
       const nextPlanned = { ...ops.plannedPreorderQty };
       for (const r of step1Rows) {
@@ -509,23 +547,101 @@ export function CashAndWastePage() {
     }
   };
 
-  // --- רכיב סופר שטרות ומטבעות קומפקטי (לשלב 2 ו-3) ---
-  const renderCashCounter = (mode: 'opening' | 'closing') => {
+  // --- רכיב בלוקים מעוצב לשטרות ומטבעות + נעילה חכמה ברישום ידני (שלבים 2 ו-3) ---
+  const renderCashBlocksCounter = (mode: 'opening' | 'closing') => {
     const counts = mode === 'opening' ? register.openingCounts : register.closingCounts;
     const manualVal = mode === 'opening' ? register.openingManualTotal : register.closingManualTotal;
+    const isManualLocked = manualVal !== null;
     const total = mode === 'opening' ? register.openingTotal : register.closingTotal;
     const countedSum = computeCountsTotal(counts);
 
+    const bills = ISRAELI_DENOMINATIONS.filter((d) => d.kind === 'bill');
+    const coins = ISRAELI_DENOMINATIONS.filter((d) => d.kind === 'coin');
+
+    const renderTile = (d: (typeof ISRAELI_DENOMINATIONS)[number]) => {
+      const key = String(d.value);
+      const count = Number(counts[key]) || 0;
+      const subtotal = round2(count * d.value);
+      return (
+        <div
+          key={key}
+          className={`relative rounded-xl border p-2 transition-all select-none ${
+            isManualLocked
+              ? 'opacity-45 bg-slate-100 border-slate-200 pointer-events-none'
+              : count > 0
+              ? 'bg-[#FFF7ED] border-[#C85A17]'
+              : 'bg-white border-[#E8D5BE] hover:border-[#C85A17]/60'
+          }`}
+        >
+          {count > 0 && !isManualLocked && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                updateCashCount(mode, key, Math.max(0, count - 1));
+              }}
+              className="absolute top-1 left-1 w-5 h-5 rounded-md bg-white border border-[#E8D5BE] hover:bg-red-50 hover:text-red-600 text-slate-600 flex items-center justify-center"
+              title="הפחת 1"
+            >
+              <Minus className="w-3 h-3" />
+            </button>
+          )}
+
+          <button
+            type="button"
+            disabled={isManualLocked}
+            onClick={() => updateCashCount(mode, key, count + 1)}
+            className="w-full text-center pt-1 pb-0.5 active:scale-95 transition-transform"
+          >
+            <div
+              className={`text-xs sm:text-sm font-extrabold tabular-nums ${
+                d.kind === 'bill' ? 'text-slate-900' : 'text-slate-700'
+              }`}
+            >
+              ₪{d.value}
+            </div>
+            <div className="mt-1 flex items-center justify-center gap-1">
+              <span
+                className={`px-1.5 py-0.5 rounded-md text-[11px] font-extrabold tabular-nums ${
+                  count > 0 ? 'bg-[#C85A17] text-white' : 'bg-[#FAF6F0] text-slate-500'
+                }`}
+              >
+                ×{count}
+              </span>
+            </div>
+            <div className="text-[10px] font-bold text-slate-500 tabular-nums mt-0.5">
+              {subtotal > 0 ? formatILS(subtotal) : '₪0'}
+            </div>
+          </button>
+        </div>
+      );
+    };
+
     return (
       <div className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 bg-[#FAF6F0] rounded-xl px-3.5 py-2.5 border border-[#E8D5BE]">
-          <div className="tabular-nums">
-            <span className="text-xs font-bold text-slate-600 ml-2">
-              {mode === 'opening' ? 'סה״כ פתיחת קופה:' : 'סה״כ סגירת קופה:'}
-            </span>
-            <span className="text-lg font-extrabold text-[#C85A17]">{formatILS(total)}</span>
+        {/* שורת סה"כ + רישום ידני עם נעילה אוטומטית */}
+        <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="tabular-nums">
+              <span className="text-xs font-bold text-slate-500 ml-1.5">
+                {mode === 'opening' ? 'סה״כ פתיחה:' : 'סה״כ סגירה:'}
+              </span>
+              <span className="text-lg font-extrabold text-[#C85A17]">{formatILS(total)}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => resetCashCounts(mode)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#E8D5BE] bg-[#FAF6F0] hover:bg-[#F3E9DC] text-[11px] font-bold text-slate-600"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>אפס</span>
+            </button>
           </div>
-          <div className="flex items-center gap-2">
+
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#F1E6D8]">
+            <label className="text-xs font-bold text-slate-700 shrink-0">
+              רישום ידני של סה״כ (₪):
+            </label>
             <input
               type="number"
               inputMode="decimal"
@@ -535,79 +651,38 @@ export function CashAndWastePage() {
               placeholder={String(countedSum)}
               value={manualVal === null ? '' : String(manualVal)}
               onChange={(e) => updateCashManualTotal(mode, e.target.value)}
-              className="w-24 px-2.5 py-1 rounded-lg border border-[#E8D5BE] bg-white text-left text-xs font-bold tabular-nums"
-              title="סכום ישיר (אופציונלי)"
+              className="w-28 px-2.5 py-1.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] focus:bg-white focus:border-[#C85A17] focus:outline-none text-left text-xs font-extrabold tabular-nums"
             />
-            <button
-              type="button"
-              onClick={() => resetCashCounts(mode)}
-              className="p-1.5 rounded-lg border border-[#E8D5BE] bg-white hover:bg-slate-50 text-slate-500"
-              title="אפס ספירה"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-            </button>
+            {isManualLocked && (
+              <button
+                type="button"
+                onClick={() => clearManualAndUnlock(mode)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-[11px] font-bold hover:bg-amber-100"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>אפס ועבור לספירת שטרות</span>
+              </button>
+            )}
           </div>
+
+          {isManualLocked && (
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-600 bg-slate-100 px-2.5 py-1 rounded-lg">
+              <Lock className="w-3 h-3 text-slate-500" />
+              <span>בלוקי השטרות והמטבעות נעולים בזמן רישום סכום ידני</span>
+            </div>
+          )}
         </div>
 
-        <div className="bg-white rounded-2xl border border-[#E8D5BE] divide-y divide-[#F1E6D8]">
-          {ISRAELI_DENOMINATIONS.map((d) => {
-            const key = String(d.value);
-            const count = Number(counts[key]) || 0;
-            const rowSum = round2(count * d.value);
-            return (
-              <div
-                key={key}
-                className="px-3 py-2 flex items-center justify-between gap-2"
-              >
-                <button
-                  type="button"
-                  onClick={() => updateCashCount(mode, key, count + 1)}
-                  className="inline-flex items-center gap-2 text-right active:scale-95 transition-transform"
-                  title="לחץ להוספת יחידה"
-                >
-                  <span
-                    className={`min-w-[54px] text-center px-2 py-1 rounded-lg text-xs font-extrabold tabular-nums border ${
-                      d.kind === 'bill'
-                        ? 'bg-[#1E242B] text-white border-slate-700'
-                        : 'bg-[#FAF6F0] text-slate-900 border-[#D9C5AD]'
-                    }`}
-                  >
-                    {d.label}
-                  </span>
-                  <span className="text-xs font-bold text-slate-500 tabular-nums">
-                    {rowSum > 0 ? formatILS(rowSum) : '₪0'}
-                  </span>
-                </button>
+        {/* גריד שטרות */}
+        <div className="space-y-1.5">
+          <div className="text-[11px] font-bold text-slate-500 px-1">שטרות (לחיצה מוסיפה +1)</div>
+          <div className="grid grid-cols-4 gap-2">{bills.map(renderTile)}</div>
+        </div>
 
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => updateCashCount(mode, key, Math.max(0, count - 1))}
-                    className="w-8 h-8 rounded-lg bg-[#FAF6F0] border border-[#E8D5BE] flex items-center justify-center active:scale-95"
-                  >
-                    <Minus className="w-3.5 h-3.5" />
-                  </button>
-                  <input
-                    type="number"
-                    inputMode="numeric"
-                    min="0"
-                    dir="ltr"
-                    value={count === 0 ? '' : String(count)}
-                    placeholder="0"
-                    onChange={(e) => updateCashCount(mode, key, Number(e.target.value) || 0)}
-                    className="w-12 h-8 text-center rounded-lg border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-extrabold tabular-nums"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => updateCashCount(mode, key, count + 1)}
-                    className="w-8 h-8 rounded-lg bg-[#C85A17] text-white flex items-center justify-center active:scale-95"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            );
-          })}
+        {/* גריד מטבעות */}
+        <div className="space-y-1.5">
+          <div className="text-[11px] font-bold text-slate-500 px-1">מטבעות</div>
+          <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">{coins.map(renderTile)}</div>
         </div>
       </div>
     );
@@ -615,17 +690,8 @@ export function CashAndWastePage() {
 
   return (
     <div className="max-w-3xl mx-auto space-y-3 pb-6">
-      {/* כותרת עליונה + בורר יום שישי */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="text-lg font-extrabold text-slate-900">פתיחת וסגירת דוכן</h1>
-          <p className="text-xs text-slate-500">{formatFridayLabel(fridayDate)}</p>
-        </div>
-        <FridaySelector value={fridayDate} onChange={setFridayDate} />
-      </div>
-
-      {/* פס שלבים קומפקטי (Stepper: 1 -> 2 -> 3 -> 4 -> 5) */}
-      <div className="bg-white rounded-2xl border border-[#E8D5BE] p-1.5 grid grid-cols-5 gap-1">
+      {/* פס שלבים קומפקטי ונקי (מילה אחת לכל שלב — ללא חיתוך במובייל, ללא בחירת תאריך כפולה) */}
+      <div className="bg-white rounded-2xl border border-[#E8D5BE] p-1 grid grid-cols-5 gap-1">
         {STEPS.map((s) => {
           const active = step === s.id;
           const done = step > s.id;
@@ -634,7 +700,7 @@ export function CashAndWastePage() {
               key={s.id}
               type="button"
               onClick={() => setStep(s.id)}
-              className={`px-1.5 py-2 rounded-xl text-center transition-colors ${
+              className={`py-2 px-1 rounded-xl text-center transition-colors ${
                 active
                   ? 'bg-[#C85A17] text-white'
                   : done
@@ -642,10 +708,8 @@ export function CashAndWastePage() {
                   : 'text-slate-600 hover:bg-[#FAF6F0]'
               }`}
             >
-              <div className="text-[11px] font-extrabold tabular-nums">{s.id}</div>
-              <div className="text-[10px] sm:text-xs font-bold leading-tight truncate mt-0.5">
-                {s.short}
-              </div>
+              <div className="text-[10px] font-extrabold tabular-nums leading-none">{s.id}</div>
+              <div className="text-xs font-bold leading-tight mt-0.5">{s.short}</div>
             </button>
           );
         })}
@@ -666,141 +730,202 @@ export function CashAndWastePage() {
         </div>
       )}
 
-      {/* ==================== שלב 1: תכנון והזמנה לספקים (מנוע לומד) ==================== */}
+      {/* ==================== שלב 1: בניית הזמנה למאפייה / ספק ==================== */}
       {step === 1 && (
         <div className="space-y-3">
-          {/* כפתורי שליחה לספקים עם עריכת פרטים */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {(['bakery', 'giat'] as const).map((supKey) => {
-              const sup = suppliers[supKey];
-              const totalUnits = step1Rows
-                .filter((r) => r.supplierKey === supKey)
-                .reduce((s, r) => s + r.finalOrderedQty, 0);
-              return (
-                <div
+          {/* בורר נמען (מאפייה / פיצוחי גיאת) — ללא ערבוב */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex items-center bg-[#FAF6F0] p-1 rounded-xl border border-[#E8D5BE]">
+              {(['bakery', 'giat'] as const).map((supKey) => (
+                <button
                   key={supKey}
-                  className="flex items-center gap-1.5 bg-white rounded-xl border border-[#E8D5BE] p-1.5"
+                  type="button"
+                  onClick={() => setSelectedSupplier(supKey)}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition-colors ${
+                    selectedSupplier === supKey
+                      ? 'bg-[#1E242B] text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
                 >
-                  <button
-                    type="button"
-                    onClick={() => handleSendSupplierWhatsApp(supKey)}
-                    className="flex-1 py-2 px-3 rounded-lg bg-[#25D366] hover:bg-[#1EB958] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
-                  >
-                    <Send className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">
-                      שלח הזמנה ל{sup.name} ({totalUnits} יח׳)
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openSupplierEdit(supKey)}
-                    className="p-2 rounded-lg border border-[#E8D5BE] bg-[#FAF6F0] hover:bg-[#F3E9DC] text-slate-600"
-                    title={`ערוך טלפון/פרטי ${sup.name}`}
-                  >
-                    <Edit3 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              );
-            })}
+                  {suppliers[supKey].name}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => openSupplierEdit(selectedSupplier)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#E8D5BE] bg-white hover:bg-[#FAF6F0] text-xs font-bold text-slate-600"
+              title="ערוך טלפון ופרטי נמען"
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+              <span>פרטי {suppliers[selectedSupplier].name}</span>
+            </button>
           </div>
 
+          {/* טבלת מוצרים דקה וקומפקטית (שורה אחת לכל מוצר) */}
           {loading ? (
-            <div className="py-8 text-center text-xs text-slate-500">טוען נתוני הזמנות...</div>
+            <div className="py-8 text-center text-xs text-slate-500">טוען מוצרים...</div>
           ) : (
-            (['bakery', 'giat'] as const).map((supKey) => {
-              const rows = step1Rows.filter((r) => r.supplierKey === supKey);
-              if (rows.length === 0) return null;
-              return (
-                <div key={supKey} className="bg-white rounded-2xl border border-[#E8D5BE] overflow-hidden">
-                  <div className="px-3.5 py-2 bg-[#FAF6F0] border-b border-[#E8D5BE] flex items-center justify-between text-xs font-extrabold text-slate-800">
-                    <span>{suppliers[supKey].name}</span>
-                    <span className="tabular-nums text-[#C85A17]">
-                      סה״כ להזמנה: {rows.reduce((s, r) => s + r.finalOrderedQty, 0)} יח׳
-                    </span>
-                  </div>
-                  <div className="divide-y divide-[#F1E6D8]">
-                    {rows.map((r) => (
-                      <div
-                        key={r.product.id}
-                        className="px-3.5 py-2.5 flex items-center justify-between gap-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-bold text-sm text-slate-900 truncate">
-                            {r.product.name}
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600 mt-0.5 tabular-nums">
-                            <span>מסובסדות: <strong>{r.recurringQty}</strong></span>
-                            <span>·</span>
-                            <span>שישי: <strong>{r.fridayQty}</strong></span>
-                            <span>·</span>
-                            <span className="text-[#8A330B] font-bold">
-                              המלצה: {r.recommendedTotal}
-                            </span>
-                          </div>
-                          <div className="text-[10px] text-slate-500 mt-0.5 tabular-nums">
-                            {r.prevExtraOrdered !== null
-                              ? `שישי קודם (חופשי): הוזמן ${r.prevExtraOrdered} · נמכר ${r.prevExtraSold} · נשאר ${r.prevLeftover}`
-                              : 'אין נתוני שישי קודם עדיין'}
-                          </div>
-                        </div>
+            <div className="bg-white rounded-2xl border border-[#E8D5BE] overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-right text-xs">
+                  <thead className="bg-[#FAF6F0] border-b border-[#E8D5BE] text-[11px] font-bold text-slate-600">
+                    <tr>
+                      <th className="py-2.5 px-3">מוצר</th>
+                      <th className="py-2.5 px-2 text-center">שבוע שעבר</th>
+                      <th className="py-2.5 px-2 text-center">כמות היום</th>
+                      <th className="py-2.5 px-2 text-left">הפרש (%)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F1E6D8]">
+                    {activeSupplierRows.map((r) => {
+                      const diffLabel =
+                        r.diffPct !== null
+                          ? `${r.diffUnits > 0 ? '+' : ''}${r.diffUnits} (${r.diffPct > 0 ? '+' : ''}${r.diffPct}%)`
+                          : r.finalOrderedQty > 0
+                          ? 'חדש'
+                          : '—';
+                      const diffCls =
+                        r.diffPct !== null
+                          ? r.diffUnits > 0
+                            ? 'text-emerald-700 font-extrabold'
+                            : r.diffUnits < 0
+                            ? 'text-red-600 font-extrabold'
+                            : 'text-slate-400'
+                          : 'text-slate-400';
 
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              updateSupplierOrderedQty(
-                                r.product.id,
-                                r.closedTotal,
-                                Math.max(0, r.finalOrderedQty - 1)
-                              )
-                            }
-                            className="w-8 h-8 rounded-lg bg-[#FAF6F0] border border-[#E8D5BE] flex items-center justify-center"
-                          >
-                            <Minus className="w-3.5 h-3.5" />
-                          </button>
-                          <input
-                            type="number"
-                            inputMode="numeric"
-                            min="0"
-                            dir="ltr"
-                            value={r.finalOrderedQty}
-                            onChange={(e) =>
-                              updateSupplierOrderedQty(
-                                r.product.id,
-                                r.closedTotal,
-                                Number(e.target.value) || 0
-                              )
-                            }
-                            className="w-12 h-8 text-center rounded-lg border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-extrabold tabular-nums"
-                          />
-                          <button
-                            type="button"
-                            onClick={() =>
-                              updateSupplierOrderedQty(
-                                r.product.id,
-                                r.closedTotal,
-                                r.finalOrderedQty + 1
-                              )
-                            }
-                            className="w-8 h-8 rounded-lg bg-[#C85A17] text-white flex items-center justify-center"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              );
-            })
+                      return (
+                        <tr key={r.product.id} className="hover:bg-[#FFFBF5]">
+                          <td className="py-2 px-3">
+                            <div className="font-bold text-sm text-slate-900 leading-tight">
+                              {r.product.name}
+                            </div>
+                            {(r.recurringQty > 0 || r.fridayQty > 0) && (
+                              <div className="text-[10px] text-slate-500 tabular-nums">
+                                מוזמן: {r.closedTotal}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2 px-2 text-center font-bold text-slate-500 tabular-nums">
+                            {r.prevOrderedQty > 0 ? r.prevOrderedQty : '—'}
+                          </td>
+                          <td className="py-2 px-2">
+                            <div className="flex items-center justify-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateSupplierOrderedQty(
+                                    r.product.id,
+                                    r.closedTotal,
+                                    Math.max(0, r.finalOrderedQty - 1)
+                                  )
+                                }
+                                className="w-7 h-7 rounded-lg bg-[#FAF6F0] border border-[#E8D5BE] flex items-center justify-center"
+                              >
+                                <Minus className="w-3 h-3" />
+                              </button>
+                              <input
+                                type="number"
+                                inputMode="numeric"
+                                min="0"
+                                dir="ltr"
+                                value={r.finalOrderedQty}
+                                onChange={(e) =>
+                                  updateSupplierOrderedQty(
+                                    r.product.id,
+                                    r.closedTotal,
+                                    Number(e.target.value) || 0
+                                  )
+                                }
+                                className="w-11 h-7 text-center rounded-lg border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-extrabold tabular-nums"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateSupplierOrderedQty(
+                                    r.product.id,
+                                    r.closedTotal,
+                                    r.finalOrderedQty + 1
+                                  )
+                                }
+                                className="w-7 h-7 rounded-lg bg-[#C85A17] text-white flex items-center justify-center"
+                              >
+                                <Plus className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </td>
+                          <td className={`py-2 px-2 text-left tabular-nums text-[11px] whitespace-nowrap ${diffCls}`}>
+                            {diffLabel}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           )}
+
+          {/* סרגל סיכום קבוע בתחתית שלב 1 (Sticky Footer) */}
+          <div className="sticky bottom-16 md:bottom-2 z-20 bg-[#1E242B] text-white rounded-2xl px-3.5 py-2.5 shadow-lg space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+              <div className="flex items-center gap-2.5">
+                <span>
+                  פריטים: <strong className="text-amber-300">{activeSupplierFooter.totalUnits}</strong>
+                </span>
+                <span>·</span>
+                <span>
+                  עלות: <strong className="text-white">{formatILS(activeSupplierFooter.totalCost)}</strong>
+                </span>
+              </div>
+              {activeSupplierFooter.totalDiffPct !== null && (
+                <span
+                  className={`font-extrabold ${
+                    activeSupplierFooter.totalDiffPct >= 0 ? 'text-emerald-400' : 'text-orange-300'
+                  }`}
+                >
+                  {activeSupplierFooter.totalDiffPct >= 0 ? '+' : ''}
+                  {activeSupplierFooter.totalDiffPct}% משבוע שעבר
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setProfitModalOpen(true)}
+                className="py-2 px-2 rounded-xl bg-white/10 hover:bg-white/15 text-amber-200 text-xs font-extrabold inline-flex items-center justify-center gap-1"
+              >
+                <BarChart3 className="w-3.5 h-3.5 shrink-0" />
+                <span>רווחים %</span>
+              </button>
+              <button
+                type="button"
+                disabled={savingCloud}
+                onClick={() => void handleSaveCurrentToCloud('✓ ההזמנה נשמרה בענן כהיסטוריה לשבוע הבא')}
+                className="py-2 px-2 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1"
+              >
+                <Save className="w-3.5 h-3.5 shrink-0" />
+                <span>{savingCloud ? 'שומר...' : 'שמור'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSendSupplierWhatsApp(selectedSupplier)}
+                className="py-2 px-2 rounded-xl bg-[#25D366] hover:bg-[#1EB958] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1"
+              >
+                <Send className="w-3.5 h-3.5 shrink-0" />
+                <span>וואטסאפ</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
       {/* ==================== שלב 2: פתיחת קופה ==================== */}
       {step === 2 && (
         <div className="space-y-3">
-          {renderCashCounter('opening')}
+          {renderCashBlocksCounter('opening')}
           <div className="flex justify-end">
             <button
               type="button"
@@ -809,33 +934,36 @@ export function CashAndWastePage() {
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold"
             >
               <Save className="w-3.5 h-3.5" />
-              <span>{savingCloud ? 'שומר...' : 'שמור פתיחת קופה בענן'}</span>
+              <span>{savingCloud ? 'שומר...' : 'שמור פתיחת קופה'}</span>
             </button>
           </div>
         </div>
       )}
 
-      {/* ==================== שלב 3: תקבולים וסגירת קופה ==================== */}
+      {/* ==================== שלב 3: סגירה ותקבולים ==================== */}
       {step === 3 && (
         <div className="space-y-3">
-          {/* שורת סיכום חיה */}
+          {/* שורת סיכום פדיון יומי */}
           <div className="bg-[#1E242B] text-white rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
             <div>
-              <span className="text-slate-300 ml-1.5">פדיון מזומן נטו (סגירה פחות פתיחה):</span>
+              <span className="text-slate-300 ml-1.5">מזומן נטו (סגירה פחות פתיחה):</span>
               <strong className="text-sm text-emerald-400">{formatILS(netCashRevenue)}</strong>
             </div>
             <div>
-              <span className="text-slate-300 ml-1.5">סה״כ פדיון כולל (מזומן + דיגיטל):</span>
-              <strong className="text-base text-amber-300">{formatILS(stallRevenueCombined)}</strong>
+              <span className="text-slate-300 ml-1.5">סה״כ פדיון יומי:</span>
+              <strong className="text-base text-amber-300">{formatILS(dailyTotalRevenue)}</strong>
             </div>
           </div>
 
-          {/* תקבולים דיגיטליים */}
+          {/* ספירת מזומן בסגירה (בלוקים + נעילה ברישום ידני) */}
+          {renderCashBlocksCounter('closing')}
+
+          {/* תקבולים נוספים: ביט, פייבוקס, העברה בנקאית, אחר */}
           <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3.5 space-y-2.5">
-            <div className="text-xs font-extrabold text-slate-800">תקבולים דיגיטליים</div>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="text-xs font-extrabold text-slate-800">תקבולים נוספים</div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">Bit (₪)</label>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">ביט (Bit)</label>
                 <input
                   type="number"
                   inputMode="decimal"
@@ -849,7 +977,7 @@ export function CashAndWastePage() {
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">PayBox (₪)</label>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">פייבוקס (PayBox)</label>
                 <input
                   type="number"
                   inputMode="decimal"
@@ -859,6 +987,20 @@ export function CashAndWastePage() {
                   value={ops.digitalPaybox || ''}
                   placeholder="0"
                   onChange={(e) => updateDigitalField('digitalPaybox', e.target.value)}
+                  className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm font-bold tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">העברה בנקאית</label>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  min="0"
+                  step="any"
+                  dir="ltr"
+                  value={ops.digitalTransfer || ''}
+                  placeholder="0"
+                  onChange={(e) => updateDigitalField('digitalTransfer', e.target.value)}
                   className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm font-bold tabular-nums"
                 />
               </div>
@@ -881,17 +1023,14 @@ export function CashAndWastePage() {
               type="text"
               value={ops.digitalOtherNote}
               onChange={(e) => updateDigitalField('digitalOtherNote', e.target.value)}
-              placeholder="הערה לתקבול אחר (למשל העברה בנקאית / אשראי)"
+              placeholder="הערה לתקבול אחר (אופציונלי)"
               className="w-full px-3 py-1.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs"
             />
           </div>
-
-          {/* ספירת מזומן בסגירת קופה */}
-          {renderCashCounter('closing')}
         </div>
       )}
 
-      {/* ==================== שלב 4: מלאי שנשאר ופחת חכם לפי מוצר ==================== */}
+      {/* ==================== שלב 4: פחת חכם לפי מוצר ==================== */}
       {step === 4 && (
         <div className="space-y-3">
           <div className="bg-[#FAF6F0] rounded-2xl border border-[#E8D5BE] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
@@ -899,7 +1038,7 @@ export function CashAndWastePage() {
               עלות פחת משוקללת: <strong className="text-red-700">{formatILS(wasteSummary.weightedWasteCost)}</strong>
             </span>
             <span>
-              מלאי נשמר לשבוע הבא: <strong className="text-emerald-700">{formatILS(wasteSummary.savedNextWeekValue)}</strong>
+              מלאי נשמר להמשך: <strong className="text-emerald-700">{formatILS(wasteSummary.savedNextWeekValue)}</strong>
             </span>
           </div>
 
@@ -977,14 +1116,13 @@ export function CashAndWastePage() {
         </div>
       )}
 
-      {/* ==================== שלב 5: סיכום רווח נטו והוצאות קבועות מתחדשות ==================== */}
+      {/* ==================== שלב 5: סיכום רווח נטו והוצאות מתחדשות ==================== */}
       {step === 5 && (
         <div className="space-y-3">
-          {/* סיכום רווח והפסד חד וברור */}
           <div className="bg-white rounded-2xl border border-[#E8D5BE] divide-y divide-[#F1E6D8] overflow-hidden text-sm tabular-nums">
             <div className="px-4 py-2.5 flex items-center justify-between">
               <span className="text-slate-600">
-                פדיון כולל (מזומן נטו + ביט + פייבוקס + אחר{pnlSummary.subsidizedRevenueEstimate > 0 ? ' + סבסודים' : ''})
+                פדיון כולל (מזומן נטו + ביט + פייבוקס + העברה + אחר{pnlSummary.subsidizedRevenueEstimate > 0 ? ' + סבסודים' : ''})
               </span>
               <span className="font-extrabold text-emerald-700">{formatILS(pnlSummary.totalRevenue)}</span>
             </div>
@@ -1016,10 +1154,9 @@ export function CashAndWastePage() {
             </div>
           </div>
 
-          {/* הוצאות קבועות מתחדשות (נמשכות אוטומטית לכל יום שישי) */}
           <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3.5 space-y-2.5">
             <div className="text-xs font-extrabold text-slate-800">
-              הוצאות קבועות מתחדשות (שכירות, דלק, אריזות — נמשכות אוטומטית לכל שישי)
+              הוצאות קבועות מתחדשות (נמשכות אוטומטית לכל שישי)
             </div>
             {recurringExpenses.length > 0 && (
               <div className="divide-y divide-[#F1E6D8] border border-[#F1E6D8] rounded-xl">
@@ -1055,7 +1192,7 @@ export function CashAndWastePage() {
                 type="text"
                 value={newRecurringTitle}
                 onChange={(e) => setNewRecurringTitle(e.target.value)}
-                placeholder="שם הוצאה מתחדשת (למשל דלק)"
+                placeholder="שם הוצאה מתחדשת (דלק, שכירות...)"
                 className="flex-1 px-3 py-1.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs"
               />
               <input
@@ -1078,7 +1215,6 @@ export function CashAndWastePage() {
             </form>
           </div>
 
-          {/* הוצאות חד-פעמיות ליום זה */}
           <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3.5 space-y-2.5">
             <div className="text-xs font-extrabold text-slate-800">הוצאות חד-פעמיות ליום זה</div>
             {ops.oneTimeExpenses.length > 0 && (
@@ -1133,7 +1269,7 @@ export function CashAndWastePage() {
             disabled={savingCloud}
             onClick={() =>
               void handleSaveCurrentToCloud(
-                '✓ סיכום יום השישי נשמר בענן וישמש את המנוע הלומד בשבוע הבא'
+                '✓ סיכום יום השישי נשמר בענן וישמש את שלב 1 בשבוע הבא'
               )
             }
             className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-extrabold inline-flex items-center justify-center gap-2"
@@ -1141,12 +1277,6 @@ export function CashAndWastePage() {
             <CheckCircle2 className="w-4 h-4" />
             <span>{savingCloud ? 'שומר בענן...' : 'שמור סיכום יום שישי בענן'}</span>
           </button>
-
-          {subsidizedOverview && (
-            <div className="text-[11px] text-slate-500 text-center">
-              נתונים אלו נשמרים כהיסטוריה שבועית ב-Supabase ומזינים אוטומטית את המלצות שלב 1 בשבוע הבא.
-            </div>
-          )}
         </div>
       )}
 
@@ -1177,7 +1307,82 @@ export function CashAndWastePage() {
         </button>
       </div>
 
-      {/* מודאל עריכת פרטי ספק (מאפייה / פיצוחי גיאת) */}
+      {/* חלונית ניתוח רווחים באחוזים (ProfitBreakdownModal) */}
+      <BottomSheet
+        open={profitModalOpen}
+        onClose={() => setProfitModalOpen(false)}
+        title={`ניתוח רווחים % — ${suppliers[selectedSupplier].name}`}
+        subtitle={`אחוז רווח ממוצע: ${profitBreakdown.avgProfitPct}%`}
+        maxWidthClass="md:max-w-2xl"
+      >
+        {profitBreakdown.rows.length === 0 ? (
+          <div className="py-8 text-center text-xs text-slate-500">
+            לא נבחרו מוצרים בכמות מעל 0 בהזמנה הנוכחית.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="overflow-x-auto border border-[#E8D5BE] rounded-xl">
+              <table className="w-full text-right text-xs tabular-nums">
+                <thead className="bg-[#FAF6F0] border-b border-[#E8D5BE] text-[11px] font-bold text-slate-600">
+                  <tr>
+                    <th className="py-2 px-2.5">מוצר</th>
+                    <th className="py-2 px-1.5 text-center">כמות</th>
+                    <th className="py-2 px-1.5">עלות יח׳</th>
+                    <th className="py-2 px-1.5">מכירה יח׳</th>
+                    <th className="py-2 px-1.5">רווח (₪)</th>
+                    <th className="py-2 px-2 text-left">רווח (%)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F1E6D8]">
+                  {profitBreakdown.rows.map((row) => (
+                    <tr key={row.product.id}>
+                      <td className="py-2 px-2.5 font-bold text-slate-900">{row.product.name}</td>
+                      <td className="py-2 px-1.5 text-center font-bold">{row.qty}</td>
+                      <td className="py-2 px-1.5 text-slate-600">{formatILS(row.unitCost)}</td>
+                      <td className="py-2 px-1.5 text-slate-800">{formatILS(row.unitSell)}</td>
+                      <td
+                        className={`py-2 px-1.5 font-extrabold ${
+                          row.rowProfit >= 0 ? 'text-emerald-700' : 'text-red-600'
+                        }`}
+                      >
+                        {formatILS(row.rowProfit)}
+                      </td>
+                      <td
+                        className={`py-2 px-2 text-left font-extrabold ${
+                          row.rowProfitPct >= 0 ? 'text-emerald-700' : 'text-red-600'
+                        }`}
+                      >
+                        {row.rowProfitPct}%
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="bg-[#FAF6F0] rounded-xl border border-[#E8D5BE] p-3 grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs tabular-nums">
+              <div>
+                <div className="text-slate-500">סה״כ עלות</div>
+                <div className="font-extrabold text-slate-900 text-sm">{formatILS(profitBreakdown.totalCost)}</div>
+              </div>
+              <div>
+                <div className="text-slate-500">פדיון צפוי</div>
+                <div className="font-extrabold text-slate-900 text-sm">{formatILS(profitBreakdown.totalRevenue)}</div>
+              </div>
+              <div>
+                <div className="text-slate-500">רווח צפוי (₪)</div>
+                <div className="font-extrabold text-emerald-700 text-sm">{formatILS(profitBreakdown.totalProfit)}</div>
+              </div>
+              <div>
+                <div className="text-slate-500">רווח ממוצע (%)</div>
+                <div className="font-extrabold text-[#C85A17] text-sm">{profitBreakdown.avgProfitPct}%</div>
+              </div>
+            </div>
+          </div>
+        )}
+      </BottomSheet>
+
+      {/* מודאל עריכת פרטי ספק */}
       <BottomSheet
         open={Boolean(editSupplierModal)}
         onClose={() => setEditSupplierModal(null)}
