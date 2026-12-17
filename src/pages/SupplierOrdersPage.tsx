@@ -83,6 +83,7 @@ export function SupplierOrdersPage() {
   const [orderDiscountMode, setOrderDiscountMode] = useState<'fixed' | 'percent'>('fixed');
   const [orderCredit, setOrderCredit] = useState('0');
   const [orderIncludeVat, setOrderIncludeVat] = useState(false);
+  const [orderUnpaidLocked, setOrderUnpaidLocked] = useState(true);
   const [orderPaid, setOrderPaid] = useState('0');
   const [orderPayMethod, setOrderPayMethod] = useState<PaymentMethod>('transfer');
   const [orderNotes, setOrderNotes] = useState('');
@@ -214,6 +215,7 @@ export function SupplierOrdersPage() {
       setOrderCredit('0');
     }
     setOrderIncludeVat(false);
+    setOrderUnpaidLocked(true);
     setOrderPaid('0');
     setOrderPayMethod('transfer');
     setOrderNotes('');
@@ -252,6 +254,7 @@ export function SupplierOrdersPage() {
       setOrderCredit('0');
     }
     setOrderIncludeVat(false);
+    setOrderUnpaidLocked(true);
     setOrderPaid('0');
     setOrderPayMethod('transfer');
     setOrderNotes('');
@@ -271,6 +274,7 @@ export function SupplierOrdersPage() {
       setOrderCredit(String(o.credit_discount));
     }
     setOrderIncludeVat(Boolean(o.include_vat));
+    setOrderUnpaidLocked((Number(o.paid_amount) || 0) <= 0);
     setOrderPaid(String(o.paid_amount));
     setOrderNotes(o.notes);
     const qMap: Record<number, number> = {};
@@ -301,6 +305,7 @@ export function SupplierOrdersPage() {
         discount_percent: orderDiscountMode === 'percent' ? Math.min(100, dv) : 0,
         include_vat: orderIncludeVat,
       };
+      const effectivePaid = orderUnpaidLocked ? 0 : Math.max(0, Number(orderPaid) || 0);
       if (editingOrder) {
         await apiFetch(`/api/orders/${editingOrder.id}`, {
           method: 'PUT',
@@ -308,6 +313,8 @@ export function SupplierOrdersPage() {
             friday_date: orderFriday,
             recipient_name: ledger.user.name,
             ...pricingExtras,
+            paid_amount: effectivePaid,
+            payment_method: orderPayMethod,
             notes: orderNotes.trim(),
             items,
           }),
@@ -321,7 +328,7 @@ export function SupplierOrdersPage() {
             user_id: selectedSupplierId,
             recipient_name: ledger.user.name,
             ...pricingExtras,
-            paid_amount: Number(orderPaid) || 0,
+            paid_amount: effectivePaid,
             payment_method: orderPayMethod,
             notes: orderNotes.trim(),
             items,
@@ -647,7 +654,18 @@ export function SupplierOrdersPage() {
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <div className="font-bold text-slate-900">{formatFridayLabel(o.friday_date)}</div>
-                          <div className="text-xs text-slate-400 tabular-nums">הזמנה #{o.id}</div>
+                          <div className="text-xs text-slate-400 tabular-nums flex items-center gap-1.5 mt-0.5">
+                            <span>הזמנה #{o.id}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                                o.source === 'auto'
+                                  ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                  : 'bg-slate-100 text-slate-700 border-slate-300'
+                              }`}
+                            >
+                              {o.source === 'auto' ? 'אוטומטי' : 'ידני'}
+                            </span>
+                          </div>
                         </div>
                         <div className="text-left tabular-nums space-y-1">
                           <div className="font-extrabold text-base text-slate-900">
@@ -753,7 +771,18 @@ export function SupplierOrdersPage() {
                           <tr key={o.id} className="hover:bg-[#FDFBF7]">
                             <td className="py-3 px-4 font-bold text-slate-900 whitespace-nowrap">
                               <div>{formatFridayLabel(o.friday_date)}</div>
-                              <div className="text-[11px] text-slate-400">#{o.id}</div>
+                              <div className="text-[11px] text-slate-400 flex items-center gap-1.5 mt-0.5">
+                                <span>#{o.id}</span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                                    o.source === 'auto'
+                                      ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                      : 'bg-slate-100 text-slate-700 border-slate-300'
+                                  }`}
+                                >
+                                  {o.source === 'auto' ? 'אוטומטי' : 'ידני'}
+                                </span>
+                              </div>
                             </td>
                             <td className="py-3 px-4 text-xs text-slate-700 max-w-xs">
                               {o.items.map((it) => `${it.quantity} ${it.product_name} (${formatILS(it.unit_price_snapshot)})`).join(' · ')}
@@ -977,7 +1006,43 @@ export function SupplierOrdersPage() {
             })}
           </div>
 
-          {!editingOrder && (
+          <div className="p-3 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-extrabold text-slate-700">מצב תשלום בהזמנה</span>
+              <div className="inline-flex p-0.5 rounded-xl bg-white border border-[#E8D5BE] text-xs font-extrabold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOrderUnpaidLocked(true);
+                    setOrderPaid('0');
+                  }}
+                  className={`px-3.5 py-1 rounded-lg transition-colors ${
+                    orderUnpaidLocked
+                      ? 'bg-[#1E242B] text-white'
+                      : 'text-slate-600 hover:bg-[#FAF6F0]'
+                  }`}
+                >
+                  לא שולם
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOrderUnpaidLocked(false);
+                    if (Number(orderPaid) <= 0 && draftTotals.total > 0) {
+                      setOrderPaid(String(draftTotals.total));
+                    }
+                  }}
+                  className={`px-3.5 py-1 rounded-lg transition-colors ${
+                    !orderUnpaidLocked
+                      ? 'bg-emerald-700 text-white'
+                      : 'text-slate-600 hover:bg-[#FAF6F0]'
+                  }`}
+                >
+                  שולם / חלקי
+                </button>
+              </div>
+            </div>
+
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-semibold text-slate-600 mb-1">שולם במעמד ההזמנה (₪)</label>
@@ -987,17 +1052,19 @@ export function SupplierOrdersPage() {
                   min="0"
                   step="0.5"
                   dir="ltr"
-                  value={orderPaid}
+                  disabled={orderUnpaidLocked}
+                  value={orderUnpaidLocked ? '0' : orderPaid}
                   onChange={(e) => setOrderPaid(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8D5BE] text-left tabular-nums font-bold"
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8D5BE] bg-white disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed text-left tabular-nums font-bold"
                 />
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-600 mb-1">אמצעי תשלום</label>
                 <select
+                  disabled={orderUnpaidLocked}
                   value={orderPayMethod}
                   onChange={(e) => setOrderPayMethod(e.target.value as PaymentMethod)}
-                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8D5BE]"
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8D5BE] bg-white disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
                 >
                   {(['transfer', 'cash', 'paybox'] as const).map((pm) => (
                     <option key={pm} value={pm}>
@@ -1007,7 +1074,7 @@ export function SupplierOrdersPage() {
                 </select>
               </div>
             </div>
-          )}
+          </div>
 
           <input
             type="text"

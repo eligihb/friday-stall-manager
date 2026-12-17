@@ -58,6 +58,7 @@ export function QuickAdminOrderModal({
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [quantities, setQuantities] = useState<Record<number, number>>({});
   const [payOption, setPayOption] = useState<QuickPayOption>('unpaid');
+  const [customPaidAmount, setCustomPaidAmount] = useState('');
   const [notes, setNotes] = useState('');
 
   // מצב סבב ההזנה
@@ -136,6 +137,7 @@ export function QuickAdminOrderModal({
     setShowSuggestions(false);
     setQuantities({});
     setPayOption('unpaid');
+    setCustomPaidAmount('');
     setNotes('');
     setError('');
     setTimeout(() => nameInputRef.current?.focus(), 40);
@@ -184,6 +186,11 @@ export function QuickAdminOrderModal({
       }
 
       const isPaid = orderType !== 'charity' && payOption !== 'unpaid';
+      const resolvedPaidAmt = isPaid
+        ? customPaidAmount.trim() !== ''
+          ? Math.max(0, Number(customPaidAmount) || 0)
+          : totals.amount
+        : 0;
       const apiMethod: PaymentMethod =
         payOption === 'bit' || payOption === 'paybox'
           ? 'paybox'
@@ -206,7 +213,7 @@ export function QuickAdminOrderModal({
           price_tier: orderType === 'supplier' ? 'supplier_price' : 'preorder_price',
           user_id: resolvedUserId,
           recipient_name: cleanName,
-          paid_amount: isPaid ? totals.amount : 0,
+          paid_amount: resolvedPaidAmt,
           payment_method: apiMethod,
           notes: combinedNotes,
           items,
@@ -482,27 +489,76 @@ export function QuickAdminOrderModal({
             )}
           </div>
 
-          {/* 4. סטטוס תשלום + הערה */}
+          {/* 4. סטטוס תשלום + כפתור "לא שולם" שנועל אוטומטית את שדות התשלום */}
           {orderType !== 'charity' && (
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">סטטוס תשלום</label>
-              <div className="grid grid-cols-5 gap-1.5">
-                {PAY_OPTIONS.map((opt) => (
+            <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold text-slate-700">סטטוס תשלום</span>
+                <div className="inline-flex p-0.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] text-xs font-extrabold">
                   <button
-                    key={opt.key}
                     type="button"
-                    onClick={() => setPayOption(opt.key)}
-                    className={`py-2 px-1.5 rounded-xl border text-xs font-extrabold transition-colors ${
-                      payOption === opt.key
-                        ? opt.key === 'unpaid'
-                          ? 'bg-slate-800 text-white border-slate-800'
-                          : 'bg-emerald-700 text-white border-emerald-700'
-                        : 'bg-white text-slate-700 border-[#E8D5BE] hover:bg-[#FAF6F0]'
+                    onClick={() => {
+                      setPayOption('unpaid');
+                      setCustomPaidAmount('');
+                    }}
+                    className={`px-3.5 py-1 rounded-lg transition-colors ${
+                      payOption === 'unpaid'
+                        ? 'bg-slate-800 text-white'
+                        : 'text-slate-600 hover:bg-white'
                     }`}
                   >
-                    {opt.label}
+                    לא שולם
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (payOption === 'unpaid') setPayOption('cash');
+                      if (!customPaidAmount && totals.amount > 0) {
+                        setCustomPaidAmount(String(totals.amount));
+                      }
+                    }}
+                    className={`px-3.5 py-1 rounded-lg transition-colors ${
+                      payOption !== 'unpaid'
+                        ? 'bg-emerald-700 text-white'
+                        : 'text-slate-600 hover:bg-white'
+                    }`}
+                  >
+                    שולם / חלקי
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                <div className="sm:col-span-8 grid grid-cols-4 gap-1.5">
+                  {PAY_OPTIONS.filter((opt) => opt.key !== 'unpaid').map((opt) => (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      disabled={payOption === 'unpaid'}
+                      onClick={() => setPayOption(opt.key)}
+                      className={`py-2 px-1.5 rounded-xl border text-xs font-extrabold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                        payOption === opt.key
+                          ? 'bg-emerald-700 text-white border-emerald-700'
+                          : 'bg-[#FDFBF7] text-slate-700 border-[#E8D5BE] hover:bg-[#FAF6F0]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="sm:col-span-4">
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    dir="ltr"
+                    disabled={payOption === 'unpaid'}
+                    value={payOption === 'unpaid' ? '0' : customPaidAmount || (totals.amount > 0 ? String(totals.amount) : '')}
+                    onChange={(e) => setCustomPaidAmount(e.target.value)}
+                    placeholder="סכום ששולם (₪)"
+                    className="w-full h-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed text-left text-xs font-extrabold tabular-nums"
+                  />
+                </div>
               </div>
             </div>
           )}

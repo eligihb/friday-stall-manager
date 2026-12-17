@@ -25,9 +25,12 @@ import {
   PAYMENT_METHOD_LABELS,
 } from '../lib/format';
 import {
+  computeSubsidySettlement,
   loadRecurringTemplates,
+  loadSubsidyPricingConfig,
   saveRecurringTemplates,
   type RecurringSubsidizedTemplate,
+  type SubsidyPricingConfig,
 } from '../lib/subsidizedRecurring';
 import {
   matchProductFromText,
@@ -114,10 +117,16 @@ export function CharityOrdersPage() {
   const [quantities, setQuantities] = useState<Record<number, number>>({});
   const [savingOrder, setSavingOrder] = useState(false);
 
-  // תבניות קבועות (מתחדשות שבועית) + חלון הדבקת רשימה חופשית
+  // תבניות קבועות (מתחדשות שבועית) + תעריף סבסוד + חלון הדבקת רשימה חופשית
   const [recurringTemplates, setRecurringTemplates] = useState<RecurringSubsidizedTemplate[]>(() =>
     loadRecurringTemplates()
   );
+  const [subsidyPricing, setSubsidyPricing] = useState<SubsidyPricingConfig>(() =>
+    loadSubsidyPricingConfig()
+  );
+  const [allCharityOrders, setAllCharityOrders] = useState<Order[]>([]);
+  const [settlementScope, setSettlementScope] = useState<'week' | 'month'>('week');
+  const [seedingRecurring, setSeedingRecurring] = useState(false);
   const [showRecurringList, setShowRecurringList] = useState(false);
   const [freeTextModalOpen, setFreeTextModalOpen] = useState(() => {
     try {
@@ -171,14 +180,18 @@ export function CharityOrdersPage() {
       const qs = new URLSearchParams({ order_type: 'charity' });
       if (fridayDate) qs.set('friday_date', fridayDate);
 
-      const [ordRes, prodRes, subRes] = await Promise.all([
+      const [ordRes, allOrdRes, prodRes, subRes] = await Promise.all([
         apiFetch<{ orders: Order[] }>(`/api/orders?${qs.toString()}`),
+        apiFetch<{ orders: Order[] }>('/api/orders?order_type=charity'),
         apiFetch<{ products: AdminProduct[] }>('/api/products'),
         apiFetch<SubsidizedOverviewResponse>('/api/subsidized'),
       ]);
       setOrders(ordRes.orders);
+      setAllCharityOrders(allOrdRes.orders || []);
       setProducts(prodRes.products.filter((p) => p.is_active));
       setOverview(subRes);
+      setRecurringTemplates(loadRecurringTemplates());
+      setSubsidyPricing(loadSubsidyPricingConfig());
       setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה בטעינת נתוני ההזמנות המסובסדות');
@@ -191,84 +204,129 @@ export function CharityOrdersPage() {
     loadData();
   }, [loadData, refreshTick]);
 
-  // חידוש אוטומטי שבועי של הזמנות קבועות פעילות (שרפי 1 - מעיין, שרפי 2 - בן שלמה וכו') לשבוע הפעיל
+  const seedRecurringOrdersForDate = useCallback(
+    async (targetFriday: string, notifyUser = false) => {
+      if (!targetFriday || products.length === 0 || !overview) return 0;
+      const activeTemplatesWithItems = recurringTemplates.filter(
+        (t) => t.isRecurring && t.isActive && t.defaultItems.length > 0
+      );
+      if (activeTemplatesWithItems.length === 0) {
+        if (notifyUser) showToast('אין תבניות קבועות פעילות עם מוצרים מוגדרים מראש');
+        return 0;
+      }
+
+      const activeForFriday = orders.filter(
+        (o) =>
+          o.friday_date === targetFriday &&
+          o.status !== 'cancelled' &&
+          o.status !== 'deleted_by_vendor'
+      );
+      const existingTplIds = new Set(
+        activeForFriday
+          .map((o) => o.recurring_template_id)
+          .filter((id): id is string => Boolean(id))
+      );
+      const existingNames = new Set(
+        activeForFriday.map((o) => o.recipient_name.trim().toLowerCase())
+      );
+
+      const missing = activeTemplatesWithItems.filter(
+        (t) =>
+          !existingTplIds.has(t.id) &&
+          !existingNames.has(t.recipientName.trim().toLowerCase())
+      );
+
+      if (missing.length === 0) {
+        if (notifyUser) showToast('כל ההזמנות הקבועות כבר נטענו לשבוע זה (ללא כפילויות)');
+        return 0;
+      }
+
+      let createdCount = 0;
+      for (const tpl of missing) {
+        const items: Array<{ product_id: number; quantity: number }> = [];
+        for (const di of tpl.defaultItems) {
+          const matchedProd = matchProductFromText(di.productName, products);
+          if (matchedProd && di.quantity > 0) {
+            items.push({ product_id: matchedProd.id, quantity: di.quantity });
+          }
+        }
+        if (items.length === 0) continue;
+        const matchedEntity =
+          overview.entities.find((e) => e.name.includes(tpl.payerName)) ||
+          overview.entities[0] ||
+          null;
+        await apiFetch('/api/orders', {
+          method: 'POST',
+          body: JSON.stringify({
+            friday_date: targetFriday,
+            order_type: 'charity',
+            source: 'auto',
+            recurring_template_id: tpl.id,
+            subsidized_entity_id: matchedEntity ? matchedEntity.id : null,
+            recipient_name: tpl.recipientName,
+            notes: `הזמנה קבועה (${tpl.payerName} · חיוב חודשי)`,
+            items,
+          }),
+        });
+        createdCount += 1;
+      }
+
+      if (createdCount > 0) {
+        await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+        await loadData();
+        if (notifyUser) showToast(`✓ נטענו ${createdCount} הזמנות קבועות לשבוע זה`);
+      }
+      return createdCount;
+    },
+    [products, overview, recurringTemplates, orders, loadData]
+  );
+
+  // חידוש אוטומטי בכל מעבר לתאריך יום שישי חדש (ללא כפילויות)
   useEffect(() => {
     if (loading || !fridayDate || products.length === 0 || !overview) return;
     const activeFriday = getActiveWeekRange().fridayDate;
-    if (fridayDate !== activeFriday) return;
+    if (fridayDate < activeFriday) return;
     const seededKey = `fsm_recurring_seeded_${fridayDate}`;
     try {
       if (localStorage.getItem(seededKey) === '1') return;
+      localStorage.setItem(seededKey, '1');
     } catch {
       return;
     }
+    void seedRecurringOrdersForDate(fridayDate, false);
+  }, [loading, fridayDate, products.length, overview, seedRecurringOrdersForDate]);
 
-    const activeTemplatesWithItems = recurringTemplates.filter(
-      (t) => t.isRecurring && t.isActive && t.defaultItems.length > 0
-    );
-    if (activeTemplatesWithItems.length === 0) return;
-
-    const existingNames = new Set(
-      orders
-        .filter((o) => o.status !== 'cancelled' && o.status !== 'deleted_by_vendor')
-        .map((o) => o.recipient_name.trim().toLowerCase())
-    );
-    const missing = activeTemplatesWithItems.filter(
-      (t) => !existingNames.has(t.recipientName.trim().toLowerCase())
-    );
-    if (missing.length === 0) {
-      try {
-        localStorage.setItem(seededKey, '1');
-      } catch {}
-      return;
+  const handleLoadRecurringButton = async () => {
+    const targetFri = fridayDate || getActiveWeekRange().fridayDate;
+    setSeedingRecurring(true);
+    try {
+      await seedRecurringOrdersForDate(targetFri, true);
+    } finally {
+      setSeedingRecurring(false);
     }
+  };
 
-    let cancelled = false;
-    (async () => {
-      try {
-        try {
-          localStorage.setItem(seededKey, '1');
-        } catch {}
-        let createdAny = false;
-        for (const tpl of missing) {
-          const items: Array<{ product_id: number; quantity: number }> = [];
-          for (const di of tpl.defaultItems) {
-            const matchedProd = matchProductFromText(di.productName, products);
-            if (matchedProd && di.quantity > 0) {
-              items.push({ product_id: matchedProd.id, quantity: di.quantity });
-            }
-          }
-          if (items.length === 0) continue;
-          const matchedEntity =
-            overview.entities.find((e) => e.name.includes(tpl.payerName)) ||
-            overview.entities[0] ||
-            null;
-          await apiFetch('/api/orders', {
-            method: 'POST',
-            body: JSON.stringify({
-              friday_date: fridayDate,
-              order_type: 'charity',
-              subsidized_entity_id: matchedEntity ? matchedEntity.id : null,
-              recipient_name: tpl.recipientName,
-              notes: `הזמנה קבועה (${tpl.payerName} · חיוב חודשי)`,
-              items,
-            }),
-          });
-          createdAny = true;
-        }
-        if (createdAny && !cancelled) {
-          await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
-          await loadData();
-        }
-      } catch {
-        // ignore auto-seed errors
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [loading, fridayDate, products, overview, orders, recurringTemplates, loadData]);
+  const settlementSummary = useMemo(() => {
+    const refFriday = fridayDate || getActiveWeekRange().fridayDate;
+    const monthPrefix = refFriday.slice(0, 7);
+    if (settlementScope === 'week') {
+      const targetOrders = allCharityOrders.filter(
+        (o) =>
+          o.friday_date === refFriday &&
+          o.status !== 'cancelled' &&
+          o.status !== 'deleted_by_vendor'
+      );
+      return computeSubsidySettlement(targetOrders, products, subsidyPricing, 1);
+    }
+    const monthOrders = allCharityOrders.filter(
+      (o) =>
+        (o.friday_date || '').startsWith(monthPrefix) &&
+        o.status !== 'cancelled' &&
+        o.status !== 'deleted_by_vendor'
+    );
+    const weeks = Math.max(1, new Set(monthOrders.map((o) => o.friday_date)).size);
+    return computeSubsidySettlement(monthOrders, products, subsidyPricing, weeks);
+  }, [settlementScope, fridayDate, allCharityOrders, products, subsidyPricing]);
 
   const parsedFreeTextOrders = useMemo(
     () => parseFreeTextSubsidizedList(freeTextInput, products, recurringTemplates),
@@ -695,6 +753,83 @@ export function CharityOrdersPage() {
             <Plus className="w-4 h-4" />
             <span>הוסף חבילה לשישי</span>
           </button>
+        </div>
+      </div>
+
+      {/* סיכום סבסוד וקיזוז מול אליה (שבוע פעיל / סיכום חודשי) + כפתור טעינת הזמנות קבועות */}
+      <div className="bg-white rounded-2xl border border-[#E8D5BE] p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-sm font-extrabold text-slate-900">
+              סיכום סבסוד וקיזוז — משלם מרוכז: {subsidyPricing.defaultPayerName || 'יאיר שרפי'}
+            </div>
+            <div className="text-xs text-slate-500">
+              10 אברכים + 2 משפחות · קיזוז מול {subsidyPricing.ownerOffsetName || 'אליה'}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="inline-flex p-0.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => setSettlementScope('week')}
+                className={`px-2.5 py-1 rounded-lg ${
+                  settlementScope === 'week' ? 'bg-[#1E242B] text-white' : 'text-slate-600'
+                }`}
+              >
+                שבוע נבחר
+              </button>
+              <button
+                type="button"
+                onClick={() => setSettlementScope('month')}
+                className={`px-2.5 py-1 rounded-lg ${
+                  settlementScope === 'month' ? 'bg-[#1E242B] text-white' : 'text-slate-600'
+                }`}
+              >
+                תקציר חודשי
+              </button>
+            </div>
+
+            <button
+              type="button"
+              disabled={seedingRecurring}
+              onClick={() => void handleLoadRecurringButton()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-700 hover:bg-purple-800 disabled:opacity-60 text-white text-xs font-extrabold"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${seedingRecurring ? 'animate-spin' : ''}`} />
+              <span>{seedingRecurring ? 'טוען...' : 'טען הזמנות קבועות לשבוע זה'}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 tabular-nums">
+          <div className="rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] p-3">
+            <div className="text-[11px] font-bold text-slate-500">סה״כ עלות</div>
+            <div className="text-xl font-extrabold text-slate-900 mt-0.5">
+              {formatILS(settlementSummary.totalCost)}
+            </div>
+            <div className="text-[10px] text-slate-500">{settlementSummary.totalUnits} יח׳ לפי מחיר עלות</div>
+          </div>
+
+          <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 p-3">
+            <div className="text-[11px] font-bold text-emerald-900">
+              סה״כ לחיוב מ{subsidyPricing.defaultPayerName || 'יאיר שרפי'}
+            </div>
+            <div className="text-xl font-extrabold text-emerald-800 mt-0.5">
+              {formatILS(settlementSummary.billedToPayer)}
+            </div>
+            <div className="text-[10px] text-emerald-700">לפי תעריף הסבסוד המוגדר בהגדרות</div>
+          </div>
+
+          <div className="rounded-xl bg-purple-50 border border-purple-300 p-3">
+            <div className="text-[11px] font-extrabold text-purple-900">
+              הפרש סבסוד לקיזוז מול {subsidyPricing.ownerOffsetName || 'אליה'}
+            </div>
+            <div className="text-xl font-extrabold text-purple-900 mt-0.5">
+              {formatILS(settlementSummary.offsetWithOwner)}
+            </div>
+            <div className="text-[10px] text-purple-700">סה״כ עלות פחות סה״כ לחיוב</div>
+          </div>
         </div>
       </div>
 

@@ -107,6 +107,7 @@ export function WhatsAppOrderParser({
   const [discountMode, setDiscountMode] = useState<'fixed' | 'percent'>('fixed');
   const [discountValue, setDiscountValue] = useState('0');
   const [includeVat, setIncludeVat] = useState(false);
+  const [isUnpaidLocked, setIsUnpaidLocked] = useState(true);
   const [paidAmount, setPaidAmount] = useState('0');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('paybox');
   const [notes, setNotes] = useState('');
@@ -384,6 +385,7 @@ export function WhatsAppOrderParser({
       setDeliveryFee('0');
       setDiscountValue('0');
       setIncludeVat(false);
+      setIsUnpaidLocked(true);
       setPaidAmount('0');
       setNotes('');
       setSuccess('ההזמנה נשמרה בהצלחה!');
@@ -409,7 +411,7 @@ export function WhatsAppOrderParser({
         </div>
       )}
 
-      {/* 1. תיבת הדבקת טקסט חופשי מוואטסאפ — מכווצת/נעולה כברירת מחדל */}
+      {/* 1. פענוח הודעת וואטסאפ (מופיע פעם אחת בלבד, מכווץ כברירת מחדל) */}
       <div className="rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] overflow-hidden">
         {!pasteBoxOpen ? (
           <button
@@ -419,7 +421,7 @@ export function WhatsAppOrderParser({
           >
             <span className="inline-flex items-center gap-1.5">
               <Sparkles className="w-4 h-4 text-[#C85A17]" />
-              <span>הדבק טקסט להזמנה (פענוח וואטסאפ)</span>
+              <span>פענוח הודעה מוואטסאפ</span>
             </span>
             <span className="text-[11px] px-2 py-0.5 rounded-lg bg-white border border-[#E8D5BE]">פתח</span>
           </button>
@@ -427,7 +429,7 @@ export function WhatsAppOrderParser({
           <div className="p-3 space-y-2">
             <div className="flex items-center justify-between">
               <label className="text-xs font-extrabold text-slate-700">
-                הדבק טקסט להזמנה (וואטסאפ)
+                פענוח הודעה מוואטסאפ
               </label>
               <button
                 type="button"
@@ -441,7 +443,7 @@ export function WhatsAppOrderParser({
               rows={2}
               value={rawText}
               onChange={(e) => setRawText(e.target.value)}
-              placeholder='לדוגמה: "2 סלוף. לחוך. *וחלבה** גדול, 3 זעתר"'
+              placeholder='לדוגמה: "2 סלוף, לחוח, חילבה גדול, 3 זעתר"'
               className="w-full p-2.5 rounded-xl border border-[#E8D5BE] bg-white focus:border-[#C85A17] focus:outline-none text-xs leading-relaxed"
             />
             <button
@@ -454,7 +456,7 @@ export function WhatsAppOrderParser({
               className="w-full py-2 px-3 rounded-xl bg-[#1E242B] hover:bg-slate-800 disabled:opacity-40 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-colors"
             >
               <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-              <span>עדכן ופענח הודעה</span>
+              <span>פענח פריטים להזמנה</span>
             </button>
           </div>
         )}
@@ -832,67 +834,112 @@ export function WhatsAppOrderParser({
         )}
       </div>
 
-      {/* 5. משלוח, הנחה (₪ או %), תשלום ומע״מ */}
+      {/* 5. משלוח, הנחה (₪ או %), כפתור "לא שולם" (נועל שדות תשלום) ומע״מ */}
       {orderType !== 'charity' && (
-        <div className="grid grid-cols-2 gap-2 pt-1">
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-500 mb-0.5">משלוח (₪)</label>
-            <input
-              type="number"
-              min="0"
-              step="0.5"
-              dir="ltr"
-              value={deliveryFee}
-              onChange={(e) => setDeliveryFee(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left tabular-nums text-xs font-bold"
-            />
-          </div>
-          <div>
-            <div className="flex items-center justify-between mb-0.5">
-              <label className="text-[11px] font-semibold text-slate-500">הנחה להזמנה</label>
-              <button
-                type="button"
-                onClick={() => setDiscountMode((m) => (m === 'fixed' ? 'percent' : 'fixed'))}
-                className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900"
-              >
-                {discountMode === 'fixed' ? '₪' : '%'}
-              </button>
+        <div className="space-y-2.5 pt-1">
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 mb-0.5">משלוח (₪)</label>
+              <input
+                type="number"
+                min="0"
+                step="0.5"
+                dir="ltr"
+                value={deliveryFee}
+                onChange={(e) => setDeliveryFee(e.target.value)}
+                className="w-full px-2.5 py-1.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left tabular-nums text-xs font-bold"
+              />
             </div>
-            <input
-              type="number"
-              min="0"
-              step="0.5"
-              dir="ltr"
-              value={discountValue}
-              onChange={(e) => setDiscountValue(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left tabular-nums text-xs font-bold"
-            />
+            <div>
+              <div className="flex items-center justify-between mb-0.5">
+                <label className="text-[11px] font-semibold text-slate-500">הנחה להזמנה</label>
+                <button
+                  type="button"
+                  onClick={() => setDiscountMode((m) => (m === 'fixed' ? 'percent' : 'fixed'))}
+                  className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900"
+                >
+                  {discountMode === 'fixed' ? '₪' : '%'}
+                </button>
+              </div>
+              <input
+                type="number"
+                min="0"
+                step="0.5"
+                dir="ltr"
+                value={discountValue}
+                onChange={(e) => setDiscountValue(e.target.value)}
+                className="w-full px-2.5 py-1.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left tabular-nums text-xs font-bold"
+              />
+            </div>
           </div>
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-500 mb-0.5">שולם מראש (₪)</label>
-            <input
-              type="number"
-              min="0"
-              step="0.5"
-              dir="ltr"
-              value={paidAmount}
-              onChange={(e) => setPaidAmount(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left tabular-nums text-xs font-bold"
-            />
-          </div>
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-500 mb-0.5">אמצעי תשלום</label>
-            <select
-              value={paymentMethod}
-              onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
-              className="w-full px-2.5 py-1.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-bold"
-            >
-              {(['cash', 'paybox', 'transfer'] as const).map((pm) => (
-                <option key={pm} value={pm}>
-                  {PAYMENT_METHOD_LABELS[pm]}
-                </option>
-              ))}
-            </select>
+
+          <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-extrabold text-slate-700">מצב תשלום</span>
+              <div className="inline-flex p-0.5 rounded-xl bg-white border border-[#E8D5BE] text-xs font-extrabold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsUnpaidLocked(true);
+                    setPaidAmount('0');
+                  }}
+                  className={`px-3 py-1 rounded-lg transition-colors ${
+                    isUnpaidLocked
+                      ? 'bg-[#1E242B] text-white'
+                      : 'text-slate-600 hover:bg-[#FAF6F0]'
+                  }`}
+                >
+                  לא שולם
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsUnpaidLocked(false);
+                    if (Number(paidAmount) <= 0 && totals.total > 0) {
+                      setPaidAmount(String(totals.total));
+                    }
+                  }}
+                  className={`px-3 py-1 rounded-lg transition-colors ${
+                    !isUnpaidLocked
+                      ? 'bg-emerald-700 text-white'
+                      : 'text-slate-600 hover:bg-[#FAF6F0]'
+                  }`}
+                >
+                  שולם / חלקי
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 mb-0.5">שולם מראש (₪)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.5"
+                  dir="ltr"
+                  disabled={isUnpaidLocked}
+                  value={isUnpaidLocked ? '0' : paidAmount}
+                  onChange={(e) => setPaidAmount(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded-xl border border-[#E8D5BE] bg-white disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed text-left tabular-nums text-xs font-bold"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 mb-0.5">אמצעי תשלום</label>
+                <select
+                  disabled={isUnpaidLocked}
+                  value={paymentMethod}
+                  onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
+                  className="w-full px-2.5 py-1.5 rounded-xl border border-[#E8D5BE] bg-white disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed text-xs font-bold"
+                >
+                  {(['cash', 'paybox', 'transfer'] as const).map((pm) => (
+                    <option key={pm} value={pm}>
+                      {PAYMENT_METHOD_LABELS[pm]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
           </div>
         </div>
       )}

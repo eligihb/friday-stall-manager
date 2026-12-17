@@ -285,6 +285,15 @@ export function OrderCard({
               <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${typeBadgeCls(order.order_type)}`}>
                 {order.order_type === 'charity' ? 'מסובסד' : ORDER_TYPE_LABELS[order.order_type]}
               </span>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                  order.source === 'auto'
+                    ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                    : 'bg-slate-100 text-slate-700 border-slate-300'
+                }`}
+              >
+                {order.source === 'auto' ? 'אוטומטי' : 'ידני'}
+              </span>
             </div>
             <div className="text-xs text-slate-500 mt-0.5 tabular-nums flex items-center gap-1.5 flex-wrap">
               <span>#{order.id}</span>
@@ -741,10 +750,11 @@ export function OrderCard({
               <button
                 type="button"
                 onClick={() => onEdit(order)}
-                className="p-2 rounded-lg hover:bg-slate-100 hover:text-slate-900"
+                className="inline-flex items-center gap-1 py-1.5 px-2.5 rounded-lg bg-[#FAF6F0] hover:bg-slate-100 border border-[#E8D5BE] text-slate-800 font-bold"
                 title="ערוך הזמנה"
               >
-                <Edit3 className="w-4 h-4" />
+                <Edit3 className="w-3.5 h-3.5" />
+                <span>עריכה</span>
               </button>
             )}
             {(onDelete || onPermanentDelete) && (

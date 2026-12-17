@@ -31,6 +31,8 @@ export interface FridayStallOpsRecord {
   leftoverQty: Record<number, number>;
   /** שלב 5: הוצאות חד-פעמיות לאותו יום שישי */
   oneTimeExpenses: OneTimeExpenseItem[];
+  /** דריסה נקודתית של סכום הוצאה קבועה ליום שישי ספציפי בלבד (מבלי לשנות את ברירת המחדל) */
+  recurringExpenseOverrides?: Record<string, number>;
   savedAt?: string;
   updatedAt: string;
 }
@@ -162,15 +164,53 @@ export function getPreviousFridayOps(currentFridayDate: string): FridayStallOpsR
   return state.byFriday[prevDates[0]] || null;
 }
 
+export const DEFAULT_RECURRING_EXPENSES: RecurringWeeklyExpense[] = [
+  { id: 'rec-default-worker', title: 'עובד', amount: 150, isRecurring: true, isActive: true },
+  { id: 'rec-default-fuel', title: 'דלק וכביש 6', amount: 120, isRecurring: true, isActive: true },
+];
+
 export function loadRecurringWeeklyExpenses(): RecurringWeeklyExpense[] {
   try {
     const raw = localStorage.getItem(RECURRING_EXPENSES_KEY);
-    if (!raw) return [];
+    if (!raw) {
+      saveRecurringWeeklyExpenses(DEFAULT_RECURRING_EXPENSES, false);
+      return DEFAULT_RECURRING_EXPENSES;
+    }
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      saveRecurringWeeklyExpenses(DEFAULT_RECURRING_EXPENSES, false);
+      return DEFAULT_RECURRING_EXPENSES;
+    }
+    return parsed;
   } catch {
-    return [];
+    return DEFAULT_RECURRING_EXPENSES;
   }
+}
+
+export function getEffectiveFridayRecurringExpenses(fridayDate: string): {
+  items: Array<RecurringWeeklyExpense & { effectiveAmount: number; isOverridden: boolean }>;
+  activeTotal: number;
+} {
+  const base = loadRecurringWeeklyExpenses();
+  const ops = loadFridayOps(fridayDate);
+  const overrides = ops.recurringExpenseOverrides || {};
+  const items = base.map((exp) => {
+    const ov = overrides[exp.id];
+    const hasOv = ov !== undefined && ov !== null && !Number.isNaN(Number(ov));
+    const effectiveAmount = hasOv ? Math.max(0, Number(ov)) : exp.amount;
+    return {
+      ...exp,
+      effectiveAmount,
+      isOverridden: hasOv && effectiveAmount !== exp.amount,
+    };
+  });
+  const activeTotal =
+    Math.round(
+      items
+        .filter((i) => i.isActive)
+        .reduce((s, i) => s + (Number(i.effectiveAmount) || 0), 0) * 100
+    ) / 100;
+  return { items, activeTotal };
 }
 
 export function saveRecurringWeeklyExpenses(
@@ -183,4 +223,63 @@ export function saveRecurringWeeklyExpenses(
   } catch {
     // ignore
   }
+}
+
+export function getFridaysInDateRange(fromISO: string, toISO: string): string[] {
+  if (!fromISO || !toISO || fromISO > toISO) return [];
+  const start = new Date(`${fromISO}T12:00:00`);
+  const end = new Date(`${toISO}T12:00:00`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return [];
+  const fridays: string[] = [];
+  const cur = new Date(start.getTime());
+  let guard = 0;
+  while (cur <= end && guard < 400) {
+    if (cur.getDay() === 5) {
+      const y = cur.getFullYear();
+      const m = String(cur.getMonth() + 1).padStart(2, '0');
+      const d = String(cur.getDate()).padStart(2, '0');
+      fridays.push(`${y}-${m}-${d}`);
+    }
+    cur.setDate(cur.getDate() + 1);
+    guard += 1;
+  }
+  return fridays;
+}
+
+export function computeRecurringExpensesForRange(
+  fromISO: string,
+  toISO: string,
+  excludeTitlesLower?: Set<string>
+): {
+  total: number;
+  byTitle: Array<{ id: string; title: string; baseAmount: number; rangeTotal: number }>;
+  fridaysCount: number;
+} {
+  const fridays = getFridaysInDateRange(fromISO, toISO);
+  const base = loadRecurringWeeklyExpenses().filter(
+    (e) => e.isActive && (!excludeTitlesLower || !excludeTitlesLower.has(e.title.trim().toLowerCase()))
+  );
+  if (fridays.length === 0 || base.length === 0) {
+    return { total: 0, byTitle: [], fridaysCount: fridays.length };
+  }
+  const totalsById = new Map<string, number>();
+  for (const e of base) totalsById.set(e.id, 0);
+
+  for (const fri of fridays) {
+    const eff = getEffectiveFridayRecurringExpenses(fri);
+    for (const item of eff.items) {
+      if (!item.isActive) continue;
+      if (!totalsById.has(item.id)) continue;
+      totalsById.set(item.id, (totalsById.get(item.id) || 0) + item.effectiveAmount);
+    }
+  }
+
+  const byTitle = base.map((e) => ({
+    id: e.id,
+    title: e.title,
+    baseAmount: e.amount,
+    rangeTotal: Math.round((totalsById.get(e.id) || 0) * 100) / 100,
+  }));
+  const total = Math.round(byTitle.reduce((s, x) => s + x.rangeTotal, 0) * 100) / 100;
+  return { total, byTitle, fridaysCount: fridays.length };
 }

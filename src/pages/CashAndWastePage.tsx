@@ -475,10 +475,15 @@ export function CashAndWastePage() {
     }
     soldCogs = round2(soldCogs);
 
+    const overrides = ops.recurringExpenseOverrides || {};
     const activeRecurringTotal = round2(
       recurringExpenses
         .filter((e) => e.isActive)
-        .reduce((s, e) => s + (Number(e.amount) || 0), 0)
+        .reduce((s, e) => {
+          const ov = overrides[e.id];
+          const eff = ov !== undefined && ov !== null && !Number.isNaN(Number(ov)) ? Number(ov) : Number(e.amount) || 0;
+          return s + eff;
+        }, 0)
     );
     const oneTimeTotal = round2(
       ops.oneTimeExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0)
@@ -504,6 +509,7 @@ export function CashAndWastePage() {
     step1Rows,
     ops.leftoverQty,
     ops.oneTimeExpenses,
+    ops.recurringExpenseOverrides,
     recurringExpenses,
     dailyTotalRevenue,
     wasteSummary.weightedWasteCost,
@@ -1146,31 +1152,57 @@ export function CashAndWastePage() {
             </div>
             {recurringExpenses.length > 0 && (
               <div className="divide-y divide-[#F1E6D8] border border-[#F1E6D8] rounded-xl">
-                {recurringExpenses.map((exp) => (
-                  <div key={exp.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
-                    <label className="inline-flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={exp.isActive}
-                        onChange={() => toggleRecurringExpense(exp.id)}
-                        className="w-4 h-4 accent-[#C85A17]"
-                      />
-                      <span className={exp.isActive ? 'font-bold text-slate-900' : 'line-through text-slate-400'}>
-                        {exp.title}
-                      </span>
-                    </label>
-                    <div className="flex items-center gap-2 tabular-nums">
-                      <span className="font-bold text-slate-800">{formatILS(exp.amount)}</span>
-                      <button
-                        type="button"
-                        onClick={() => removeRecurringExpense(exp.id)}
-                        className="p-1 text-slate-400 hover:text-red-600"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                {recurringExpenses.map((exp) => {
+                  const ov = ops.recurringExpenseOverrides?.[exp.id];
+                  const hasOv = ov !== undefined && ov !== null && !Number.isNaN(Number(ov));
+                  const effectiveVal = hasOv ? Number(ov) : exp.amount;
+                  return (
+                    <div key={exp.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                      <label className="inline-flex items-center gap-2 cursor-pointer min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={exp.isActive}
+                          onChange={() => toggleRecurringExpense(exp.id)}
+                          className="w-4 h-4 accent-[#C85A17]"
+                        />
+                        <span className={exp.isActive ? 'font-bold text-slate-900' : 'line-through text-slate-400'}>
+                          {exp.title}
+                        </span>
+                        {hasOv && effectiveVal !== exp.amount && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">
+                            נקודתי לשישי (רגיל: {formatILS(exp.amount)})
+                          </span>
+                        )}
+                      </label>
+                      <div className="flex items-center gap-1.5 tabular-nums shrink-0">
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          dir="ltr"
+                          value={effectiveVal}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            const num = Math.max(0, Number(raw) || 0);
+                            const nextOverrides = { ...(ops.recurringExpenseOverrides || {}) };
+                            if (num === exp.amount) delete nextOverrides[exp.id];
+                            else nextOverrides[exp.id] = num;
+                            setOps(saveFridayOps({ ...ops, recurringExpenseOverrides: nextOverrides }));
+                          }}
+                          title="שינוי סכום לשישי זה בלבד (ללא שינוי ברירת המחדל השבועית)"
+                          className="w-20 px-2 py-1 rounded-lg border border-[#E8D5BE] bg-[#FDFBF7] text-left font-bold"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => removeRecurringExpense(exp.id)}
+                          className="p-1 text-slate-400 hover:text-red-600"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
             <form onSubmit={addRecurringExpense} className="flex items-center gap-2">

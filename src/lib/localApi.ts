@@ -17,7 +17,7 @@ import { getActiveWeekRange, getNextFridayISO, isBeforeFridayCancelCutoff } from
 import { getFridayPricingStatus } from './pricingCutoff';
 import { loadImportedOrdersBackup, removeImportedOrderBackup } from './orderLinkCodec';
 import { loadAllCashRegisters } from './cashRegisterStore';
-import { getDefaultWastePercentage } from './stallOpsStore';
+import { computeRecurringExpensesForRange, getDefaultWastePercentage } from './stallOpsStore';
 import { appendActivityLog } from './activityLog';
 import {
   ensureInitialCloudHydration,
@@ -892,6 +892,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       recipient_name: matchedCustomer.name || recipient_name,
       friday_date,
       order_type: 'customer',
+      source: 'auto',
       delivery_fee: 0,
       credit_discount: 0,
       total_amount: finalTotal,
@@ -1491,6 +1492,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       recipient_name: matchedCustomer.name || recipient_name,
       friday_date,
       order_type: 'customer',
+      source: 'auto',
       delivery_fee: 0,
       credit_discount: 0,
       total_amount,
@@ -1844,9 +1846,19 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       isOperator
         ? round2(items.reduce((s, it) => s + it.quantity * (it.cost_price_snapshot ?? 0), 0))
         : undefined;
+    const inferredSource: 'manual' | 'auto' =
+      o.source ||
+      (o.recurring_template_id ||
+      String(o.notes || '').includes('הזמנה קבועה') ||
+      (!o.created_by && (o.order_type === 'customer' || !o.order_type))
+        ? 'auto'
+        : 'manual');
+
     return {
       ...o,
       order_type: o.order_type || 'customer',
+      source: inferredSource,
+      recurring_template_id: o.recurring_template_id || null,
       friday_date: o.friday_date || getActiveWeekRange().fridayDate,
       total_amount: effectiveTotal,
       user_name: o.user_id ? userMap.get(o.user_id)?.name || null : null,
@@ -1892,6 +1904,19 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
 
   if (path === '/api/orders' && method === 'POST') {
     const friday_date = String(body.friday_date || getActiveWeekRange().fridayDate).slice(0, 10);
+    const recurringTplId = body.recurring_template_id ? String(body.recurring_template_id).trim() : null;
+    if (recurringTplId) {
+      const existingRecurring = db.orders.find(
+        (o) =>
+          o.friday_date === friday_date &&
+          o.recurring_template_id === recurringTplId &&
+          o.status !== 'cancelled' &&
+          o.status !== 'deleted_by_vendor'
+      );
+      if (existingRecurring) {
+        return { id: existingRecurring.id, total_amount: existingRecurring.total_amount, duplicateSkipped: true } as T;
+      }
+    }
     const itemsInput = (Array.isArray(body.items) ? body.items : []) as Array<{ product_id: number; quantity: number }>;
     const validItems = itemsInput.filter((i) => i.product_id && i.quantity > 0);
     if (!validItems.length) throwErr('יש לבחור לפחות מוצר אחד', 400);
@@ -1996,6 +2021,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       recipient_name,
       friday_date,
       order_type,
+      source: body.source === 'auto' || me.role === 'supplier' ? 'auto' : 'manual',
+      recurring_template_id: recurringTplId,
       delivery_fee,
       credit_discount: finalDiscount,
       discount_percent: discountPercent,
@@ -2271,6 +2298,31 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       if (ord.user_id && ord.order_type !== 'charity' && diff !== 0) {
         const u = userMap.get(ord.user_id);
         if (u) u.balance = round2(u.balance - diff);
+      }
+      if (body.paid_amount !== undefined && ord.order_type !== 'charity') {
+        const nextPaid = Math.max(0, Number(body.paid_amount) || 0);
+        const paidDiff = round2(nextPaid - ord.paid_amount);
+        ord.paid_amount = nextPaid;
+        if (paidDiff !== 0) {
+          if (ord.user_id) {
+            const u = userMap.get(ord.user_id);
+            if (u) u.balance = round2(u.balance + paidDiff);
+          }
+          if (paidDiff > 0) {
+            const pm: PaymentMethod = normalizePM(body.payment_method, 'cash');
+            db.transactions.push({
+              id: db.nextIds.transactions++,
+              date: new Date().toISOString().slice(0, 10),
+              friday_date: ord.friday_date,
+              type: 'income',
+              category: ord.order_type === 'supplier' ? 'תשלום הזמנת ספק' : 'תשלום הזמנת לקוח',
+              payment_method: pm,
+              amount: paidDiff,
+              user_id: ord.user_id,
+              notes: `עדכון תשלום להזמנה #${oid} — ${ord.recipient_name}`,
+            });
+          }
+        }
       }
       ord.updated_by = { id: me.id, name: me.name, role: me.role };
       ord.updated_at = new Date().toISOString();
@@ -2755,6 +2807,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       recipient_name: targetSup.name,
       friday_date,
       order_type: 'supplier',
+      source: me.role === 'supplier' ? 'auto' : 'manual',
       delivery_fee: 0,
       credit_discount: 0,
       total_amount,
@@ -3572,15 +3625,32 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       }
 
       const walkin_stall_revenue = round2(walkin_stall_cash + walkin_stall_paybox + walkin_stall_transfer);
-      const prorated_fixed_items = db.fixed_expenses
-        .filter((f) => f.is_active)
-        .map((f) => ({
-          id: f.id,
-          name: f.name,
-          frequency: f.frequency,
-          base_amount: f.amount,
-          prorated_amount: round2(f.amount * (f.frequency === 'weekly' ? weeklyFactor : monthlyFactor)),
-        }));
+      const existingFixedNames = new Set(
+        db.fixed_expenses
+          .filter((f) => f.is_active)
+          .map((f) => f.name.trim().toLowerCase())
+      );
+      const stallRecurringRange = computeRecurringExpensesForRange(from, to, existingFixedNames);
+      const prorated_fixed_items = [
+        ...db.fixed_expenses
+          .filter((f) => f.is_active)
+          .map((f) => ({
+            id: f.id,
+            name: f.name,
+            frequency: f.frequency,
+            base_amount: f.amount,
+            prorated_amount: round2(f.amount * (f.frequency === 'weekly' ? weeklyFactor : monthlyFactor)),
+          })),
+        ...stallRecurringRange.byTitle.map((sr, idx) => ({
+          id: 90000 + idx,
+          name: sr.title,
+          frequency: 'weekly' as const,
+          base_amount: sr.baseAmount,
+          prorated_amount: round2(
+            stallRecurringRange.fridaysCount > 0 ? sr.rangeTotal : sr.baseAmount * weeklyFactor
+          ),
+        })),
+      ];
       const prorated_fixed_expenses = round2(prorated_fixed_items.reduce((s, i) => s + i.prorated_amount, 0));
       const total_revenue = round2(customer_orders_revenue + supplier_orders_revenue + walkin_stall_revenue);
       const total_cogs = round2(orders_cogs + extra_stall_cogs);

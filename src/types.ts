@@ -89,6 +89,7 @@ export interface OrderItem {
 }
 
 export type OrderType = 'customer' | 'supplier' | 'charity';
+export type OrderSource = 'manual' | 'auto';
 export type OrderStatus =
   | 'awaiting_approval'
   | 'pending'
@@ -108,6 +109,8 @@ export interface Order {
   recipient_name: string;
   friday_date: string;
   order_type: OrderType;
+  source?: OrderSource;
+  recurring_template_id?: string | null;
   delivery_fee: number;
   credit_discount: number;
   discount_percent?: number;

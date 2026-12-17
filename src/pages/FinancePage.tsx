@@ -26,6 +26,7 @@ import { downloadCsv } from '../lib/csvExport';
 import { useFriday } from '../context/FridayContext';
 import { useContactDrawer } from '../context/ContactDrawerContext';
 import { loadAllCashRegisters } from '../lib/cashRegisterStore';
+import { computeRecurringExpensesForRange } from '../lib/stallOpsStore';
 import type { FixedExpense, Order, PaymentMethod, Transaction, WasteLogResponse } from '../types';
 
 type FinancePeriodKey = 'this_friday' | 'this_month' | 'prev_month' | 'yearly';
@@ -289,6 +290,14 @@ export function FinancePage() {
         (s, f) => s + f.amount * (f.frequency === 'weekly' ? weeksFactor : monthsFactor),
         0
       );
+      const existingFixedNames = new Set(
+        activeFixed.map((f) => f.name.trim().toLowerCase())
+      );
+      const recurringStallExpenses = computeRecurringExpensesForRange(
+        from,
+        to,
+        existingFixedNames
+      ).total;
 
       // אם כבר נרשמו רכישות מאפייה בתנועות, לא נכפיל מול ordersCogs
       const hasBakeryTx = rangeTx.some(
@@ -302,7 +311,9 @@ export function FinancePage() {
       }
 
       const expenses =
-        Math.round((effectiveCogs + txExpenses + proratedFixed + wasteLoss) * 100) / 100;
+        Math.round(
+          (effectiveCogs + txExpenses + proratedFixed + recurringStallExpenses + wasteLoss) * 100
+        ) / 100;
       const netProfit = Math.round((revenue - expenses) * 100) / 100;
 
       // 4. כמות מוצרים שהוזמנו

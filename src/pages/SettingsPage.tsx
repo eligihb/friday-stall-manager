@@ -14,6 +14,8 @@ import {
   Lock,
   UserPlus,
   ShieldCheck,
+  HeartHandshake,
+  Repeat,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { APP_VERSION } from '../lib/version';
@@ -43,9 +45,19 @@ import {
 import { BackupRestoreCard } from '../components/BackupRestoreCard';
 import { UsersDirectoryView } from '../components/UsersDirectoryView';
 import { PermanentUsersView } from '../components/PermanentUsersView';
+import { RecurringSubsidizedSettingsView } from '../components/RecurringSubsidizedSettingsView';
+import { RecurringExpensesSettingsView } from '../components/RecurringExpensesSettingsView';
 import type { BusinessSettings, User } from '../types';
 
-type SettingsMenuKey = 'home' | 'profile' | 'permanent-users' | 'business' | 'users' | 'more';
+type SettingsMenuKey =
+  | 'home'
+  | 'profile'
+  | 'permanent-users'
+  | 'recurring-subsidized'
+  | 'recurring-expenses'
+  | 'business'
+  | 'users'
+  | 'more';
 
 export function SettingsPage() {
   const { user: currentUser, updateUserName } = useAuth();
@@ -369,6 +381,20 @@ export function SettingsPage() {
       lockedForStaff: true,
     },
     {
+      key: 'recurring-subsidized',
+      title: 'הזמנות קבועות וסבסוד',
+      subtitle: '10 אברכים + 2 משפחות (יאיר שרפי), תעריף סבסוד וקיזוז מול אליה',
+      icon: HeartHandshake,
+      lockedForStaff: true,
+    },
+    {
+      key: 'recurring-expenses',
+      title: 'הוצאות קבועות',
+      subtitle: 'עובד (₪150), דלק וכביש 6 (₪120) ועדכון נקודתי ליום שישי',
+      icon: Repeat,
+      lockedForStaff: true,
+    },
+    {
       key: 'business',
       title: 'הגדרות עסק',
       subtitle: 'דמי משלוח, סף משלוח חינם, מחירון ופרטי Bit / PayBox',
@@ -396,6 +422,8 @@ export function SettingsPage() {
   const sectionTitles: Record<Exclude<SettingsMenuKey, 'home'>, string> = {
     profile: 'ניהול פרופיל מנהל',
     'permanent-users': 'משתמשים קבועים והרשאות',
+    'recurring-subsidized': 'הזמנות קבועות וסבסוד',
+    'recurring-expenses': 'הוצאות קבועות',
     business: 'הגדרות עסק',
     users: 'לקוחות וספקים',
     more: 'הגדרות נוספות',
@@ -699,6 +727,12 @@ export function SettingsPage() {
 
       {/* תת-מסך: משתמשים קבועים והרשאות */}
       {menu === 'permanent-users' && <PermanentUsersView />}
+
+      {/* תת-מסך: הזמנות קבועות וסבסוד */}
+      {menu === 'recurring-subsidized' && <RecurringSubsidizedSettingsView />}
+
+      {/* תת-מסך: הוצאות קבועות */}
+      {menu === 'recurring-expenses' && <RecurringExpensesSettingsView />}
 
       {/* תת-מסך 2: הגדרות עסק */}
       {menu === 'business' && (
