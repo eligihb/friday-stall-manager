@@ -185,7 +185,7 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
                 {user.role === 'admin'
                   ? 'ניהול דוכן שישי ושיווק'
                   : user.role === 'staff'
-                  ? 'תפעול דוכן שישי (עובד)'
+                  ? `תפעול דוכן שישי · ${user.name}`
                   : user.role === 'supplier'
                   ? 'פורטל ספק סיטונאי'
                   : 'פורטל הזמנות לקוח'}

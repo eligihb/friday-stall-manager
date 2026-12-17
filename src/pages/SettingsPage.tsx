@@ -167,23 +167,23 @@ export function SettingsPage() {
   const handleCreateStaff = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isSuperAdmin) {
-      setError('יצירת חשבון עובד מותרת למנהל ראשי בלבד');
+      setError('יצירת חשבון משתמש מותרת למנהל ראשי בלבד');
       return;
     }
     const cleanName = staffName.trim();
     const cleanPw = staffPassword.trim();
     if (!cleanName) {
-      setError('יש להזין שם משתמש לעובד');
+      setError('יש להזין שם משתמש');
       return;
     }
     if (cleanPw.length < 6) {
-      setError('סיסמת העובד חייבת להכיל לפחות 6 תווים');
+      setError('סיסמת המשתמש חייבת להכיל לפחות 6 תווים');
       return;
     }
     setSavingStaff(true);
     setError('');
     try {
-      const slug = cleanName.toLowerCase().replace(/[^a-z0-9]/g, '') || `staff${Date.now()}`;
+      const slug = cleanName.toLowerCase().replace(/[^a-z0-9]/g, '') || `user${Date.now()}`;
       await apiFetch('/api/users', {
         method: 'POST',
         body: JSON.stringify({
@@ -191,15 +191,15 @@ export function SettingsPage() {
           email: `${slug}@staff.local`,
           password: cleanPw,
           role: 'staff',
-          notes: 'חשבון עובד / מנהל דוכן',
+          notes: 'חשבון משתמש / מנהל דוכן',
         }),
       });
       setStaffName('');
       setStaffPassword('');
       await loadBase();
-      notify(`✓ חשבון העובד "${cleanName}" נוצר וסונכרן לענן`);
+      notify(`✓ חשבון המשתמש "${cleanName}" נוצר וסונכרן לענן`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'שגיאה ביצירת חשבון העובד');
+      setError(err instanceof Error ? err.message : 'שגיאה ביצירת חשבון המשתמש');
     } finally {
       setSavingStaff(false);
     }
@@ -219,7 +219,7 @@ export function SettingsPage() {
       });
       setResetStaffId(null);
       setResetStaffPw('');
-      notify('✓ סיסמת העובד עודכנה');
+      notify('✓ סיסמת המשתמש עודכנה');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה בעדכון הסיסמה');
     }
@@ -234,9 +234,9 @@ export function SettingsPage() {
       const removedName = deleteStaffTarget.name;
       setDeleteStaffTarget(null);
       await loadBase();
-      notify(`✓ חשבון העובד "${removedName}" נמחק`);
+      notify(`✓ חשבון המשתמש "${removedName}" נמחק`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'שגיאה במחיקת חשבון העובד');
+      setError(err instanceof Error ? err.message : 'שגיאה במחיקת חשבון המשתמש');
     } finally {
       setDeletingStaff(false);
     }
@@ -337,8 +337,8 @@ export function SettingsPage() {
   }> = [
     {
       key: 'profile',
-      title: 'ניהול פרופיל מנהל ועובדים',
-      subtitle: 'שם מנהל, טלפון וואטסאפ להזמנות, סיסמה וחשבונות עובדים',
+      title: 'ניהול פרופיל מנהל והרשאות',
+      subtitle: 'שם מנהל, טלפון וואטסאפ להזמנות, סיסמה וחשבונות משתמשים',
       icon: UserCog,
       lockedForStaff: true,
     },
@@ -361,14 +361,14 @@ export function SettingsPage() {
       title: 'הגדרות נוספות',
       subtitle: isSuperAdmin
         ? 'סנכרון ענן ידני, ניקוי נתונים וגיבוי/שחזור'
-        : 'סנכרון ענן ידני (איפוס וגיבוי נעולים לעובד)',
+        : 'סנכרון ענן ידני (איפוס וגיבוי נעולים למשתמש)',
       icon: SlidersHorizontal,
       lockedForStaff: true,
     },
   ];
 
   const sectionTitles: Record<Exclude<SettingsMenuKey, 'home'>, string> = {
-    profile: 'ניהול פרופיל מנהל ועובדים',
+    profile: 'ניהול פרופיל מנהל והרשאות',
     business: 'הגדרות עסק',
     users: 'משתמשים',
     more: 'הגדרות נוספות',
@@ -382,7 +382,9 @@ export function SettingsPage() {
           <div>
             <h1 className="text-lg font-extrabold text-slate-900">הגדרות</h1>
             <p className="text-xs text-slate-500">
-              {isSuperAdmin ? 'מנהל ראשי — גישה מלאה' : 'עובד — גישה תפעולית (הגדרות רגישות נעולות)'} · {APP_VERSION}
+              {isSuperAdmin
+                ? `מנהל ראשי (${currentUser?.name || ''}) — גישה מלאה`
+                : `משתמש (${currentUser?.name || ''}) — גישה תפעולית`} · {APP_VERSION}
             </p>
           </div>
         ) : (
@@ -470,7 +472,7 @@ export function SettingsPage() {
           {!isSuperAdmin && (
             <div className="px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-bold flex items-center gap-2">
               <Lock className="w-4 h-4 shrink-0 text-amber-700" />
-              <span>אזור זה נעול — שינוי פרטי מנהל, טלפון קבלת הזמנות וחשבונות עובדים מותר למנהל ראשי בלבד.</span>
+              <span>אזור זה נעול — שינוי פרטי מנהל, טלפון קבלת הזמנות וחשבונות משתמשים מותר למנהל ראשי בלבד.</span>
             </div>
           )}
 
@@ -544,10 +546,10 @@ export function SettingsPage() {
                 <ShieldCheck className="w-4 h-4 text-[#C85A17]" />
                 <div>
                   <div className="text-sm font-extrabold text-slate-900">
-                    עובדים / מנהלי דוכן (הרשאות תפעול)
+                    חשבונות משתמשים (הרשאות תפעול)
                   </div>
                   <div className="text-xs text-slate-500">
-                    עובד יכול לתפעל הזמנות, מסובסדות, מאפייה, קופה ופחת — ללא שינוי הגדרות עסק.
+                    משתמש יכול לתפעל הזמנות, מסובסדות, מאפייה, קופה ופחת — ללא שינוי הגדרות עסק.
                   </div>
                 </div>
               </div>
@@ -561,7 +563,7 @@ export function SettingsPage() {
                           <div className="font-bold text-sm text-slate-900 flex items-center gap-1.5">
                             <span>{st.name}</span>
                             <span className="px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-800 text-[10px] font-bold">
-                              עובד
+                              משתמש
                             </span>
                           </div>
                           <div className="text-[11px] text-slate-500" dir="ltr">
@@ -583,7 +585,7 @@ export function SettingsPage() {
                             type="button"
                             onClick={() => setDeleteStaffTarget(st)}
                             className="p-1.5 rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600"
-                            title="מחק עובד"
+                            title="מחק משתמש"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -616,7 +618,7 @@ export function SettingsPage() {
               <form onSubmit={handleCreateStaff} className="pt-2 border-t border-[#F1E6D8] space-y-2.5">
                 <div className="text-xs font-extrabold text-slate-700 inline-flex items-center gap-1.5">
                   <UserPlus className="w-3.5 h-3.5 text-[#C85A17]" />
-                  <span>הוסף חשבון עובד חדש</span>
+                  <span>הוסף חשבון משתמש חדש</span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <input
@@ -640,7 +642,7 @@ export function SettingsPage() {
                     disabled={savingStaff}
                     className="px-4 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-extrabold"
                   >
-                    {savingStaff ? 'יוצר...' : '+ צור חשבון עובד'}
+                    {savingStaff ? 'יוצר...' : '+ צור חשבון משתמש'}
                   </button>
                 </div>
               </form>
@@ -655,7 +657,7 @@ export function SettingsPage() {
           {!isSuperAdmin && (
             <div className="px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-bold flex items-center gap-2">
               <Lock className="w-4 h-4 shrink-0 text-amber-700" />
-              <span>הגדרות העסק נעולות לעריכה עבור עובד (צפייה בלבד).</span>
+              <span>הגדרות העסק נעולות לעריכה עבור משתמש (צפייה בלבד).</span>
             </div>
           )}
 
@@ -913,13 +915,13 @@ export function SettingsPage() {
           ) : (
             <div className="px-3.5 py-3 rounded-2xl bg-slate-100 border border-slate-200 text-slate-600 text-xs font-bold flex items-center gap-2">
               <Lock className="w-4 h-4 shrink-0 text-slate-500" />
-              <span>פעולות איפוס נתונים גורף ושחזור גיבויים נעולות עבור עובד וזמינות למנהל ראשי בלבד.</span>
+              <span>פעולות איפוס נתונים גורף ושחזור גיבויים נעולות עבור משתמש וזמינות למנהל ראשי בלבד.</span>
             </div>
           )}
         </div>
       )}
 
-      {/* מודאל אישור מחיקת עובד */}
+      {/* מודאל אישור מחיקת משתמש */}
       {deleteStaffTarget && (
         <div
           className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
@@ -930,10 +932,10 @@ export function SettingsPage() {
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="text-base font-extrabold text-slate-900">
-              למחוק את העובד {deleteStaffTarget.name}?
+              למחוק את המשתמש {deleteStaffTarget.name}?
             </h3>
             <p className="text-xs text-slate-600">
-              העובד לא יוכל להתחבר יותר למערכת.
+              המשתמש לא יוכל להתחבר יותר למערכת.
             </p>
             <div className="grid grid-cols-2 gap-2 pt-1">
               <button
@@ -950,7 +952,7 @@ export function SettingsPage() {
                 onClick={handleDeleteStaff}
                 className="py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white font-extrabold text-xs"
               >
-                {deletingStaff ? 'מוחק...' : 'מחק עובד'}
+                {deletingStaff ? 'מוחק...' : 'מחק משתמש'}
               </button>
             </div>
           </div>

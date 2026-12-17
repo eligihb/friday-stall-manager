@@ -62,7 +62,7 @@ export function formatShortFriday(iso: string): string {
 
 export const ROLE_LABELS: Record<UserRole, string> = {
   admin: 'מנהל ראשי',
-  staff: 'עובד',
+  staff: 'משתמש',
   supplier: 'ספק',
   customer: 'לקוח',
 };
