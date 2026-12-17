@@ -26,6 +26,7 @@ import {
 
 const STORAGE_KEY = 'ht_static_db_v1';
 const SESSION_KEY = 'ht_static_session_uid';
+const SESSION_ROLE_KEY = 'ht_static_session_role';
 
 interface StoredUser extends User {
   password: string;
@@ -1476,11 +1477,17 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
 
   // --- AUTH ---
   if (path === '/api/auth/login' && method === 'POST') {
-    const email = String(body.email || '').trim().toLowerCase();
+    const identifier = String(body.email || '').trim().toLowerCase();
     const password = String(body.password || '');
-    const user = db.users.find((u) => u.email.toLowerCase() === email && u.password === password);
+    const user = db.users.find(
+      (u) =>
+        (u.email.toLowerCase() === identifier ||
+          u.name.trim().toLowerCase() === identifier) &&
+        u.password === password
+    );
     if (!user) throwErr('פרטי ההתחברות שגויים', 401);
     safeSetItem(SESSION_KEY, String(user.id));
+    safeSetItem(SESSION_ROLE_KEY, user.role);
     return { user: sanitizeUser(user) } as T;
   }
 
@@ -1514,6 +1521,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
 
   if (path === '/api/auth/logout' && method === 'POST') {
     safeRemoveItem(SESSION_KEY);
+    safeRemoveItem(SESSION_ROLE_KEY);
     return { ok: true } as T;
   }
 
@@ -1521,11 +1529,16 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
   if (!me) throwErr('נדרשת התחברות למערכת', 401);
 
   if (path === '/api/auth/me' && method === 'GET') {
+    safeSetItem(SESSION_ROLE_KEY, me.role);
     return { user: sanitizeUser(me) } as T;
   }
 
+  const isOperator = me.role === 'admin' || me.role === 'staff';
   const requireAdmin = () => {
-    if (me.role !== 'admin') throwErr('אין לך הרשאה לביצוע פעולה זו', 403);
+    if (!isOperator) throwErr('אין לך הרשאה לביצוע פעולה זו', 403);
+  };
+  const requireSuperAdmin = () => {
+    if (me.role !== 'admin') throwErr('פעולה זו מותרת למנהל ראשי בלבד', 403);
   };
 
   // --- SETTINGS ---
@@ -1533,7 +1546,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     return { settings: db.settings } as T;
   }
   if (path === '/api/settings' && method === 'PUT') {
-    requireAdmin();
+    requireSuperAdmin();
     db.settings = {
       business_name: String(body.business_name || 'דוכן שישי תימני').trim(),
       admin_whatsapp_phone: String(body.admin_whatsapp_phone || '0542452100').trim(),
@@ -1547,7 +1560,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
   // --- PRODUCTS ---
   if (path === '/api/products' && method === 'GET') {
     const sorted = sortProducts(db.products);
-    if (me.role === 'admin') return { products: sorted } as T;
+    if (isOperator) return { products: sorted } as T;
     const active = sorted.filter((p) => p.is_active);
     if (me.role === 'supplier') {
       return {
@@ -1718,7 +1731,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       .map((it) => ({
         ...it,
         product_name: prodMap.get(it.product_id)?.name || `מוצר #${it.product_id}`,
-        cost_price_snapshot: me.role === 'admin' ? it.cost_price_snapshot : 0,
+        cost_price_snapshot: isOperator ? it.cost_price_snapshot : 0,
       }));
     const itemsSum = round2(
       items.reduce((s, it) => s + (Number(it.unit_price_snapshot) || 0) * (Number(it.quantity) || 0), 0)
@@ -1730,7 +1743,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         ? Number(o.total_amount)
         : itemsSum;
     const estimated_cost =
-      me.role === 'admin'
+      isOperator
         ? round2(items.reduce((s, it) => s + it.quantity * (it.cost_price_snapshot ?? 0), 0))
         : undefined;
     return {
@@ -1741,13 +1754,13 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       user_name: o.user_id ? userMap.get(o.user_id)?.name || null : null,
       user_phone: o.user_id ? userMap.get(o.user_id)?.phone || null : null,
       items,
-      ...(me.role === 'admin' ? { estimated_cost } : {}),
+      ...(isOperator ? { estimated_cost } : {}),
     };
   };
 
   if (path === '/api/orders' && method === 'GET') {
     let list = [...db.orders];
-    if (me.role !== 'admin') {
+    if (!isOperator) {
       list = list.filter((o) => o.user_id === me.id);
     } else if (q.get('user_id')) {
       list = list.filter((o) => o.user_id === Number(q.get('user_id')));
@@ -1761,7 +1774,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
           : o.friday_date === targetFriday
       );
     }
-    if (q.get('order_type') && me.role === 'admin') {
+    if (q.get('order_type') && isOperator) {
       list = list.filter((o) => (o.order_type || 'customer') === q.get('order_type'));
     }
     const statusParam = q.get('status');
@@ -1922,7 +1935,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
   }
 
   if (path === '/api/orders/cleanup-stuck' && method === 'POST') {
-    requireAdmin();
+    requireSuperAdmin();
     const prevRawDb = safeGetItem(STORAGE_KEY);
     await ensureInitialCloudHydration(true).catch(() => false);
     db = loadDb();
@@ -2241,6 +2254,13 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     requireAdmin();
     const name = String(body.name || '').trim();
     if (!name) throwErr('יש להזין שם', 400);
+    const requestedRole: UserRole =
+      body.role === 'admin' || body.role === 'staff' || body.role === 'supplier'
+        ? body.role
+        : 'customer';
+    if (requestedRole === 'admin' || requestedRole === 'staff') {
+      requireSuperAdmin();
+    }
     const phone = String(body.phone || '').trim();
     const email = String(body.email || `u_${Date.now()}@teimani.local`).trim().toLowerCase();
     const user: StoredUser = {
@@ -2249,7 +2269,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       phone,
       email,
       password: String(body.password || '123456'),
-      role: body.role === 'admin' || body.role === 'supplier' ? body.role : 'customer',
+      role: requestedRole,
       balance: Number(body.balance || 0),
       discount_percent: Math.max(0, Math.min(100, Number(body.discount_percent || 0))),
       custom_prices: body.custom_prices && typeof body.custom_prices === 'object' ? body.custom_prices : {},
@@ -2257,7 +2277,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       created_at: new Date().toISOString().slice(0, 10),
     };
     db.users.push(user);
-    saveDb(db);
+    saveDb(db, false);
+    if (requestedRole === 'staff' || requestedRole === 'admin') {
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+    } else {
+      scheduleCloudPush();
+    }
     return { id: user.id, user: sanitizeUser(user) } as T;
   }
 
@@ -2292,6 +2317,9 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       if (targetIdx === -1) throwErr('המשתמש לא נמצא', 404);
 
       const targetUser = db.users[targetIdx];
+      if (targetUser.role === 'admin' || targetUser.role === 'staff') {
+        requireSuperAdmin();
+      }
       if (String(targetUser.id) === String(me.id)) {
         throwErr('לא ניתן למחוק את המשתמש המחובר כרגע', 400);
       }
@@ -2331,8 +2359,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     if (!u) throwErr('המשתמש לא נמצא', 404);
 
     if (!action && method === 'PUT') {
+      if (u.role === 'admin' || u.role === 'staff' || body.role === 'admin' || body.role === 'staff') {
+        requireSuperAdmin();
+      }
       if (body.name !== undefined) u.name = String(body.name).trim();
       if (body.phone !== undefined) u.phone = String(body.phone).trim();
+      if (body.email !== undefined && String(body.email).trim()) u.email = String(body.email).trim().toLowerCase();
       if (body.role) u.role = body.role;
       if (body.balance !== undefined) u.balance = Number(body.balance);
       if (body.discount_percent !== undefined) u.discount_percent = Math.max(0, Math.min(100, Number(body.discount_percent)));
@@ -2343,10 +2375,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       return { ok: true } as T;
     }
     if (action === 'reset-password' && method === 'POST') {
+      requireSuperAdmin();
       const pw = String(body.password || '').trim();
       if (pw.length < 6) throwErr('הסיסמה החדשה חייבת להכיל לפחות 6 תווים', 400);
       u.password = pw;
-      saveDb(db);
+      saveDb(db, false);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
       return { ok: true } as T;
     }
     if (action === 'payment' && method === 'POST') {

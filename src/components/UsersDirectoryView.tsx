@@ -77,7 +77,7 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
         apiFetch<{ orders: Order[] }>('/api/orders').catch(() => ({ orders: [] as Order[] })),
         apiFetch<{ products: AdminProduct[] }>('/api/products').catch(() => ({ products: [] as AdminProduct[] })),
       ]);
-      setUsers(uRes.users.filter((u) => u.role !== 'admin'));
+      setUsers(uRes.users.filter((u) => u.role !== 'admin' && u.role !== 'staff'));
       setOrders(oRes.orders || []);
       setProducts((pRes.products || []).filter((p) => p.is_active));
       setError('');

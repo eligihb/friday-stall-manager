@@ -149,7 +149,8 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
 
   if (!user) return null;
 
-  const isAdmin = user.role === 'admin';
+  const isAdmin = user.role === 'admin' || user.role === 'staff';
+  const isSuperAdmin = user.role === 'admin';
   const fridays = getFridaysRange(3, 6);
   const fridayOptions = fridays.includes(fridayDate) ? fridays : [fridayDate, ...fridays];
 
@@ -183,6 +184,8 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
               <p className="text-xs text-amber-300/90 mt-0.5 truncate">
                 {user.role === 'admin'
                   ? 'ניהול דוכן שישי ושיווק'
+                  : user.role === 'staff'
+                  ? 'תפעול דוכן שישי (עובד)'
                   : user.role === 'supplier'
                   ? 'פורטל ספק סיטונאי'
                   : 'פורטל הזמנות לקוח'}
@@ -250,14 +253,22 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
             <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
-                onClick={openEditProfile}
-                className="flex items-center gap-1.5 font-bold text-sm text-white hover:text-amber-300 truncate text-right"
-                title="ערוך שם מנהל"
+                onClick={() => isSuperAdmin && openEditProfile()}
+                className={`flex items-center gap-1.5 font-bold text-sm text-white truncate text-right ${
+                  isSuperAdmin ? 'hover:text-amber-300 cursor-pointer' : 'cursor-default'
+                }`}
+                title={isSuperAdmin ? 'ערוך שם מנהל' : undefined}
               >
                 <span className="truncate">{user.name}</span>
-                <Edit3 className="w-3.5 h-3.5 text-amber-300/80 shrink-0" />
+                {isSuperAdmin && <Edit3 className="w-3.5 h-3.5 text-amber-300/80 shrink-0" />}
               </button>
-              <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 shrink-0">
+              <span
+                className={`text-[11px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
+                  isSuperAdmin
+                    ? 'bg-amber-500/20 text-amber-300'
+                    : 'bg-sky-500/25 text-sky-200'
+                }`}
+              >
                 {ROLE_LABELS[user.role]}
               </span>
             </div>
@@ -315,7 +326,7 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
               <button
                 type="button"
                 onClick={() => onSelectTab(activeTab === 'archive' ? 'customer-orders' : 'archive')}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold border transition-colors ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold border transition-colors ${
                   activeTab === 'archive'
                     ? 'bg-[#2B1B12] text-amber-50 border-[#2B1B12] shadow-sm'
                     : 'bg-[#FAF6F0] hover:bg-[#FFF7ED] text-[#8A330B] border-[#E8D5BE]'
@@ -323,6 +334,29 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
               >
                 <History className="w-3.5 h-3.5" />
                 <span>{activeTab === 'archive' ? 'חזרה להזמנות הפעילות' : 'הזמנות קודמות'}</span>
+              </button>
+
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] text-xs">
+                <span className="font-bold text-slate-800">{user.name}</span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                    isSuperAdmin
+                      ? 'bg-[#1E242B] text-amber-300'
+                      : 'bg-sky-100 text-sky-800 border border-sky-200'
+                  }`}
+                >
+                  {ROLE_LABELS[user.role]}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => logout()}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#E8D5BE] bg-white hover:bg-red-50 hover:text-red-700 hover:border-red-200 text-xs font-bold text-slate-600 transition-colors"
+                title="התנתקות והחלפת משתמש"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>התנתק</span>
               </button>
             </div>
           </div>
@@ -358,18 +392,30 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
                     {cloudBadge.text}
                   </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    openEditProfile();
-                  }}
-                  className="inline-flex items-center gap-1 text-[11px] text-slate-300 hover:text-amber-300 truncate leading-tight mt-0.5"
-                  title="לחץ לעריכת שם"
-                >
-                  <span className="truncate">{user.name} · {ROLE_LABELS[user.role]}</span>
-                  <Edit3 className="w-3 h-3 text-amber-300/80 shrink-0" />
-                </button>
+                <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 leading-tight mt-0.5">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (isSuperAdmin) openEditProfile();
+                    }}
+                    className={`inline-flex items-center gap-1 truncate ${
+                      isSuperAdmin ? 'hover:text-amber-300' : 'cursor-default'
+                    }`}
+                  >
+                    <span className="truncate">{user.name}</span>
+                    {isSuperAdmin && <Edit3 className="w-3 h-3 text-amber-300/80 shrink-0" />}
+                  </button>
+                  <span
+                    className={`px-1.5 py-0.5 rounded-full text-[9px] font-extrabold shrink-0 ${
+                      isSuperAdmin
+                        ? 'bg-amber-500/20 text-amber-300'
+                        : 'bg-sky-500/25 text-sky-200'
+                    }`}
+                  >
+                    {ROLE_LABELS[user.role]}
+                  </span>
+                </div>
               </div>
             </div>
 

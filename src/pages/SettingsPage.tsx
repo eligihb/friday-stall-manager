@@ -11,6 +11,9 @@ import {
   RefreshCw,
   KeyRound,
   Trash2,
+  Lock,
+  UserPlus,
+  ShieldCheck,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { APP_VERSION } from '../lib/version';
@@ -45,11 +48,22 @@ type SettingsMenuKey = 'home' | 'profile' | 'business' | 'users' | 'more';
 
 export function SettingsPage() {
   const { user: currentUser, updateUserName } = useAuth();
+  const isSuperAdmin = currentUser?.role === 'admin';
   const [menu, setMenu] = useState<SettingsMenuKey>('home');
 
   const [adminDisplayName, setAdminDisplayName] = useState(() => currentUser?.name || DEFAULT_ADMIN_NAME);
   const [newPassword, setNewPassword] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
+
+  // ניהול חשבונות עובדים (role: 'staff') — למנהל ראשי בלבד
+  const [staffAccounts, setStaffAccounts] = useState<User[]>([]);
+  const [staffName, setStaffName] = useState('');
+  const [staffPassword, setStaffPassword] = useState('');
+  const [savingStaff, setSavingStaff] = useState(false);
+  const [resetStaffId, setResetStaffId] = useState<number | null>(null);
+  const [resetStaffPw, setResetStaffPw] = useState('');
+  const [deleteStaffTarget, setDeleteStaffTarget] = useState<User | null>(null);
+  const [deletingStaff, setDeletingStaff] = useState(false);
 
   const [storefrontCfg, setStorefrontCfg] = useState<StorefrontConfig>(() => loadStorefrontConfig());
   const [settings, setSettings] = useState<BusinessSettings>({
@@ -100,7 +114,9 @@ export function SettingsPage() {
         // ignore
       }
       setSettings({ ...extra, ...setRes.settings });
-      setUsersCount((usrRes.users || []).filter((u) => u.role !== 'admin').length);
+      const allUsers = usrRes.users || [];
+      setUsersCount(allUsers.filter((u) => u.role !== 'admin' && u.role !== 'staff').length);
+      setStaffAccounts(allUsers.filter((u) => u.role === 'staff'));
       setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה בטעינת ההגדרות');
@@ -113,6 +129,10 @@ export function SettingsPage() {
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isSuperAdmin) {
+      setError('אין לך הרשאה לערוך פרטי מנהל — פעולה זו מותרת למנהל ראשי בלבד');
+      return;
+    }
     setSavingProfile(true);
     setError('');
     try {
@@ -144,8 +164,90 @@ export function SettingsPage() {
     }
   };
 
+  const handleCreateStaff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isSuperAdmin) {
+      setError('יצירת חשבון עובד מותרת למנהל ראשי בלבד');
+      return;
+    }
+    const cleanName = staffName.trim();
+    const cleanPw = staffPassword.trim();
+    if (!cleanName) {
+      setError('יש להזין שם משתמש לעובד');
+      return;
+    }
+    if (cleanPw.length < 6) {
+      setError('סיסמת העובד חייבת להכיל לפחות 6 תווים');
+      return;
+    }
+    setSavingStaff(true);
+    setError('');
+    try {
+      const slug = cleanName.toLowerCase().replace(/[^a-z0-9]/g, '') || `staff${Date.now()}`;
+      await apiFetch('/api/users', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: cleanName,
+          email: `${slug}@staff.local`,
+          password: cleanPw,
+          role: 'staff',
+          notes: 'חשבון עובד / מנהל דוכן',
+        }),
+      });
+      setStaffName('');
+      setStaffPassword('');
+      await loadBase();
+      notify(`✓ חשבון העובד "${cleanName}" נוצר וסונכרן לענן`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה ביצירת חשבון העובד');
+    } finally {
+      setSavingStaff(false);
+    }
+  };
+
+  const handleResetStaffPassword = async (staffId: number) => {
+    if (!isSuperAdmin) return;
+    if (resetStaffPw.trim().length < 6) {
+      setError('הסיסמה החדשה חייבת להכיל לפחות 6 תווים');
+      return;
+    }
+    setError('');
+    try {
+      await apiFetch(`/api/users/${staffId}/reset-password`, {
+        method: 'POST',
+        body: JSON.stringify({ password: resetStaffPw.trim() }),
+      });
+      setResetStaffId(null);
+      setResetStaffPw('');
+      notify('✓ סיסמת העובד עודכנה');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה בעדכון הסיסמה');
+    }
+  };
+
+  const handleDeleteStaff = async () => {
+    if (!isSuperAdmin || !deleteStaffTarget) return;
+    setDeletingStaff(true);
+    setError('');
+    try {
+      await apiFetch(`/api/users/${deleteStaffTarget.id}`, { method: 'DELETE' });
+      const removedName = deleteStaffTarget.name;
+      setDeleteStaffTarget(null);
+      await loadBase();
+      notify(`✓ חשבון העובד "${removedName}" נמחק`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה במחיקת חשבון העובד');
+    } finally {
+      setDeletingStaff(false);
+    }
+  };
+
   const handleSaveBusiness = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isSuperAdmin) {
+      setError('עריכת הגדרות עסק מותרת למנהל ראשי בלבד');
+      return;
+    }
     setSavingBusiness(true);
     setError('');
     try {
@@ -185,7 +287,9 @@ export function SettingsPage() {
     setSyncingNow(true);
     setError('');
     try {
-      saveCloudConfig(cloudCfg);
+      if (isSuperAdmin) {
+        saveCloudConfig(cloudCfg);
+      }
       const ok = await syncWithCloudOnStartupOrPoll(true);
       await loadBase();
       if (ok) {
@@ -200,6 +304,10 @@ export function SettingsPage() {
   };
 
   const handleCleanupStuck = async () => {
+    if (!isSuperAdmin) {
+      setError('פעולת ניקוי נתונים מותרת למנהל ראשי בלבד');
+      return;
+    }
     setCleaningStuck(true);
     setError('');
     try {
@@ -225,18 +333,21 @@ export function SettingsPage() {
     subtitle: string;
     icon: React.ComponentType<{ className?: string }>;
     badge?: string;
+    lockedForStaff?: boolean;
   }> = [
     {
       key: 'profile',
-      title: 'ניהול פרופיל מנהל',
-      subtitle: 'שם מנהל, טלפון וואטסאפ להזמנות וסיסמת כניסה',
+      title: 'ניהול פרופיל מנהל ועובדים',
+      subtitle: 'שם מנהל, טלפון וואטסאפ להזמנות, סיסמה וחשבונות עובדים',
       icon: UserCog,
+      lockedForStaff: true,
     },
     {
       key: 'business',
       title: 'הגדרות עסק',
       subtitle: 'דמי משלוח, סף משלוח חינם, מחירון ופרטי Bit / PayBox',
       icon: Building2,
+      lockedForStaff: true,
     },
     {
       key: 'users',
@@ -248,13 +359,16 @@ export function SettingsPage() {
     {
       key: 'more',
       title: 'הגדרות נוספות',
-      subtitle: 'סנכרון ענן ידני, ניקוי נתונים וגיבוי/שחזור',
+      subtitle: isSuperAdmin
+        ? 'סנכרון ענן ידני, ניקוי נתונים וגיבוי/שחזור'
+        : 'סנכרון ענן ידני (איפוס וגיבוי נעולים לעובד)',
       icon: SlidersHorizontal,
+      lockedForStaff: true,
     },
   ];
 
   const sectionTitles: Record<Exclude<SettingsMenuKey, 'home'>, string> = {
-    profile: 'ניהול פרופיל מנהל',
+    profile: 'ניהול פרופיל מנהל ועובדים',
     business: 'הגדרות עסק',
     users: 'משתמשים',
     more: 'הגדרות נוספות',
@@ -267,7 +381,9 @@ export function SettingsPage() {
         {menu === 'home' ? (
           <div>
             <h1 className="text-lg font-extrabold text-slate-900">הגדרות</h1>
-            <p className="text-xs text-slate-500">ניהול פרופיל, עסק, משתמשים וגיבויים · {APP_VERSION}</p>
+            <p className="text-xs text-slate-500">
+              {isSuperAdmin ? 'מנהל ראשי — גישה מלאה' : 'עובד — גישה תפעולית (הגדרות רגישות נעולות)'} · {APP_VERSION}
+            </p>
           </div>
         ) : (
           <div className="flex items-center gap-2">
@@ -303,11 +419,12 @@ export function SettingsPage() {
         </div>
       )}
 
-      {/* תפריט ראשי — 4 שורות ניווט נקיות ללא גלילה אינסופית */}
+      {/* תפריט ראשי — 4 שורות ניווט נקיות */}
       {menu === 'home' && (
         <div className="bg-white rounded-2xl border border-[#E8D5BE] divide-y divide-[#F1E6D8] overflow-hidden">
           {menuItems.map((item) => {
             const Icon = item.icon;
+            const isLocked = !isSuperAdmin && item.lockedForStaff;
             return (
               <button
                 key={item.key}
@@ -323,11 +440,17 @@ export function SettingsPage() {
                     <Icon className="w-4 h-4" />
                   </div>
                   <div className="min-w-0">
-                    <div className="font-extrabold text-sm text-slate-900 flex items-center gap-2">
+                    <div className="font-extrabold text-sm text-slate-900 flex items-center gap-2 flex-wrap">
                       <span>{item.title}</span>
                       {item.badge !== undefined && (
                         <span className="px-2 py-0.5 rounded-full bg-[#FAF6F0] border border-[#E8D5BE] text-[11px] font-bold text-slate-600 tabular-nums">
                           {item.badge}
+                        </span>
+                      )}
+                      {isLocked && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-[10px] font-bold text-slate-600">
+                          <Lock className="w-2.5 h-2.5" />
+                          <span>לקריאה בלבד</span>
                         </span>
                       )}
                     </div>
@@ -341,214 +464,359 @@ export function SettingsPage() {
         </div>
       )}
 
-      {/* תת-מסך 1: ניהול פרופיל מנהל */}
+      {/* תת-מסך 1: ניהול פרופיל מנהל ועובדים */}
       {menu === 'profile' && (
-        <form
-          onSubmit={handleSaveProfile}
-          className="bg-white rounded-2xl border border-[#E8D5BE] p-4 space-y-3"
-        >
-          <div>
-            <label className="block text-xs font-bold text-slate-600 mb-1">שם המנהל</label>
-            <input
-              type="text"
-              value={adminDisplayName}
-              onChange={(e) => setAdminDisplayName(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm font-semibold"
-            />
-          </div>
+        <div className="space-y-3">
+          {!isSuperAdmin && (
+            <div className="px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-bold flex items-center gap-2">
+              <Lock className="w-4 h-4 shrink-0 text-amber-700" />
+              <span>אזור זה נעול — שינוי פרטי מנהל, טלפון קבלת הזמנות וחשבונות עובדים מותר למנהל ראשי בלבד.</span>
+            </div>
+          )}
 
-          <div>
-            <label className="block text-xs font-bold text-slate-600 mb-1">
-              טלפון וואטסאפ לקבלת הזמנות
-            </label>
-            <input
-              type="tel"
-              inputMode="tel"
-              dir="ltr"
-              value={settings.admin_whatsapp_phone}
-              onChange={(e) => setSettings({ ...settings, admin_whatsapp_phone: e.target.value })}
-              placeholder="0542452100"
-              className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm tabular-nums"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold text-slate-600 mb-1">
-              סיסמת כניסה חדשה (השאר ריק אם אין שינוי)
-            </label>
-            <div className="relative">
-              <KeyRound className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+          <form
+            onSubmit={handleSaveProfile}
+            className="bg-white rounded-2xl border border-[#E8D5BE] p-4 space-y-3"
+          >
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1">שם המנהל</label>
               <input
-                type="password"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="לפחות 6 תווים"
-                className="w-full pr-9 pl-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm"
+                type="text"
+                disabled={!isSuperAdmin}
+                value={adminDisplayName}
+                onChange={(e) => setAdminDisplayName(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:bg-slate-100 disabled:text-slate-500 text-sm font-semibold"
               />
             </div>
-          </div>
 
-          <div className="flex justify-end pt-1">
-            <button
-              type="submit"
-              disabled={savingProfile}
-              className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-60 text-white text-xs font-extrabold"
-            >
-              <Save className="w-3.5 h-3.5" />
-              <span>{savingProfile ? 'שומר...' : 'שמור פרופיל'}</span>
-            </button>
-          </div>
-        </form>
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1">
+                טלפון וואטסאפ לקבלת הזמנות
+              </label>
+              <input
+                type="tel"
+                inputMode="tel"
+                dir="ltr"
+                disabled={!isSuperAdmin}
+                value={settings.admin_whatsapp_phone}
+                onChange={(e) => setSettings({ ...settings, admin_whatsapp_phone: e.target.value })}
+                placeholder="0542452100"
+                className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:bg-slate-100 disabled:text-slate-500 text-left text-sm tabular-nums"
+              />
+            </div>
+
+            {isSuperAdmin && (
+              <>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">
+                    סיסמת כניסה חדשה למנהל (השאר ריק אם אין שינוי)
+                  </label>
+                  <div className="relative">
+                    <KeyRound className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="password"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder="לפחות 6 תווים"
+                      className="w-full pr-9 pl-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="submit"
+                    disabled={savingProfile}
+                    className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-60 text-white text-xs font-extrabold"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{savingProfile ? 'שומר...' : 'שמור פרופיל'}</span>
+                  </button>
+                </div>
+              </>
+            )}
+          </form>
+
+          {/* ניהול חשבונות עובדים (role: 'staff') — למנהל ראשי בלבד */}
+          {isSuperAdmin && (
+            <div className="bg-white rounded-2xl border border-[#E8D5BE] p-4 space-y-3">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-[#C85A17]" />
+                <div>
+                  <div className="text-sm font-extrabold text-slate-900">
+                    עובדים / מנהלי דוכן (הרשאות תפעול)
+                  </div>
+                  <div className="text-xs text-slate-500">
+                    עובד יכול לתפעל הזמנות, מסובסדות, מאפייה, קופה ופחת — ללא שינוי הגדרות עסק.
+                  </div>
+                </div>
+              </div>
+
+              {staffAccounts.length > 0 && (
+                <div className="border border-[#EFE4D6] rounded-xl divide-y divide-[#F1E6D8]">
+                  {staffAccounts.map((st) => (
+                    <div key={st.id} className="px-3 py-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-bold text-sm text-slate-900 flex items-center gap-1.5">
+                            <span>{st.name}</span>
+                            <span className="px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-800 text-[10px] font-bold">
+                              עובד
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500" dir="ltr">
+                            כניסה עם שם משתמש: <strong>{st.name}</strong> (או {st.email})
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetStaffId(resetStaffId === st.id ? null : st.id);
+                              setResetStaffPw('');
+                            }}
+                            className="px-2.5 py-1 rounded-lg border border-[#E8D5BE] bg-[#FAF6F0] text-[11px] font-bold text-slate-700"
+                          >
+                            שנה סיסמה
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteStaffTarget(st)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600"
+                            title="מחק עובד"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {resetStaffId === st.id && (
+                        <div className="flex items-center gap-2 pt-1">
+                          <input
+                            type="password"
+                            value={resetStaffPw}
+                            onChange={(e) => setResetStaffPw(e.target.value)}
+                            placeholder="סיסמה חדשה (6+ תווים)"
+                            className="flex-1 px-2.5 py-1.5 rounded-lg border border-[#E8D5BE] text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void handleResetStaffPassword(st.id)}
+                            className="px-3 py-1.5 rounded-lg bg-[#1E242B] text-white text-xs font-bold"
+                          >
+                            עדכן
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <form onSubmit={handleCreateStaff} className="pt-2 border-t border-[#F1E6D8] space-y-2.5">
+                <div className="text-xs font-extrabold text-slate-700 inline-flex items-center gap-1.5">
+                  <UserPlus className="w-3.5 h-3.5 text-[#C85A17]" />
+                  <span>הוסף חשבון עובד חדש</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={staffName}
+                    onChange={(e) => setStaffName(e.target.value)}
+                    placeholder="שם משתמש (לדוגמה: דני)"
+                    className="px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-semibold"
+                  />
+                  <input
+                    type="password"
+                    value={staffPassword}
+                    onChange={(e) => setStaffPassword(e.target.value)}
+                    placeholder="סיסמה (לפחות 6 תווים)"
+                    className="px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={savingStaff}
+                    className="px-4 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-extrabold"
+                  >
+                    {savingStaff ? 'יוצר...' : '+ צור חשבון עובד'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+        </div>
       )}
 
       {/* תת-מסך 2: הגדרות עסק */}
       {menu === 'business' && (
-        <form
-          onSubmit={handleSaveBusiness}
-          className="bg-white rounded-2xl border border-[#E8D5BE] p-4 space-y-3"
-        >
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="space-y-3">
+          {!isSuperAdmin && (
+            <div className="px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-bold flex items-center gap-2">
+              <Lock className="w-4 h-4 shrink-0 text-amber-700" />
+              <span>הגדרות העסק נעולות לעריכה עבור עובד (צפייה בלבד).</span>
+            </div>
+          )}
+
+          <form
+            onSubmit={handleSaveBusiness}
+            className="bg-white rounded-2xl border border-[#E8D5BE] p-4 space-y-3"
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">שם העסק</label>
+                <input
+                  type="text"
+                  disabled={!isSuperAdmin}
+                  value={settings.business_name}
+                  onChange={(e) => setSettings({ ...settings, business_name: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:bg-slate-100 disabled:text-slate-500 text-sm font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">כתובת איסוף</label>
+                <input
+                  type="text"
+                  disabled={!isSuperAdmin}
+                  value={settings.business_address || ''}
+                  onChange={(e) => setSettings({ ...settings, business_address: e.target.value })}
+                  placeholder="כתובת הדוכן"
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:bg-slate-100 disabled:text-slate-500 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">דמי משלוח (₪)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  dir="ltr"
+                  disabled={!isSuperAdmin}
+                  value={settings.default_delivery_fee}
+                  onChange={(e) =>
+                    setSettings({ ...settings, default_delivery_fee: Math.max(0, Number(e.target.value) || 0) })
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:bg-slate-100 disabled:text-slate-500 text-left text-sm tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">סף משלוח חינם (₪)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  dir="ltr"
+                  disabled={!isSuperAdmin}
+                  value={settings.free_delivery_threshold || 0}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      free_delivery_threshold: Math.max(0, Number(e.target.value) || 0),
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:bg-slate-100 disabled:text-slate-500 text-left text-sm tabular-nums"
+                />
+              </div>
+              <div className="col-span-2 sm:col-span-1">
+                <label className="block text-xs font-bold text-slate-600 mb-1">מחירון ברירת מחדל</label>
+                <select
+                  disabled={!isSuperAdmin}
+                  value={storefrontCfg.customerPriceMode}
+                  onChange={(e) =>
+                    setStorefrontCfg({
+                      ...storefrontCfg,
+                      customerPriceMode: e.target.value as CustomerPriceMode,
+                    })
+                  }
+                  className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:bg-slate-100 disabled:text-slate-500 text-sm"
+                >
+                  <option value="auto">אוטומטי (מוקדמת עד חמישי 24:00)</option>
+                  <option value="preorder">מחירון הזמנה מוקדמת</option>
+                  <option value="stall">מחירון דוכן</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-[#F1E6D8] space-y-2.5">
+              <div className="text-xs font-extrabold text-slate-700">פרטי תשלום (Bit / PayBox / העברה)</div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">טלפון להעברה</label>
+                  <input
+                    type="tel"
+                    dir="ltr"
+                    disabled={!isSuperAdmin}
+                    value={storefrontCfg.paymentPhone}
+                    onChange={(e) => setStorefrontCfg({ ...storefrontCfg, paymentPhone: e.target.value })}
+                    placeholder="054-2452100"
+                    className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:bg-slate-100 disabled:text-slate-500 text-left text-sm tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">קישור Bit</label>
+                  <input
+                    type="url"
+                    dir="ltr"
+                    disabled={!isSuperAdmin}
+                    value={storefrontCfg.bitLink}
+                    onChange={(e) => setStorefrontCfg({ ...storefrontCfg, bitLink: e.target.value })}
+                    placeholder="https://..."
+                    className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:bg-slate-100 disabled:text-slate-500 text-left text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">קישור PayBox</label>
+                  <input
+                    type="url"
+                    dir="ltr"
+                    disabled={!isSuperAdmin}
+                    value={storefrontCfg.payboxLink}
+                    onChange={(e) => setStorefrontCfg({ ...storefrontCfg, payboxLink: e.target.value })}
+                    placeholder="https://payboxapp.page.link/..."
+                    className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:bg-slate-100 disabled:text-slate-500 text-left text-sm"
+                  />
+                </div>
+              </div>
+            </div>
+
             <div>
-              <label className="block text-xs font-bold text-slate-600 mb-1">שם העסק</label>
+              <label className="block text-xs font-bold text-slate-600 mb-1">חתימת הודעות וואטסאפ</label>
               <input
                 type="text"
-                value={settings.business_name}
-                onChange={(e) => setSettings({ ...settings, business_name: e.target.value })}
-                className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm font-semibold"
+                disabled={!isSuperAdmin}
+                value={settings.whatsapp_footer}
+                onChange={(e) => setSettings({ ...settings, whatsapp_footer: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:bg-slate-100 disabled:text-slate-500 text-sm"
               />
             </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-600 mb-1">כתובת איסוף</label>
-              <input
-                type="text"
-                value={settings.business_address || ''}
-                onChange={(e) => setSettings({ ...settings, business_address: e.target.value })}
-                placeholder="כתובת הדוכן"
-                className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm"
-              />
-            </div>
-          </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs font-bold text-slate-600 mb-1">דמי משלוח (₪)</label>
-              <input
-                type="number"
-                min="0"
-                step="any"
-                dir="ltr"
-                value={settings.default_delivery_fee}
-                onChange={(e) =>
-                  setSettings({ ...settings, default_delivery_fee: Math.max(0, Number(e.target.value) || 0) })
-                }
-                className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-600 mb-1">סף משלוח חינם (₪)</label>
-              <input
-                type="number"
-                min="0"
-                step="any"
-                dir="ltr"
-                value={settings.free_delivery_threshold || 0}
-                onChange={(e) =>
-                  setSettings({
-                    ...settings,
-                    free_delivery_threshold: Math.max(0, Number(e.target.value) || 0),
-                  })
-                }
-                className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm tabular-nums"
-              />
-            </div>
-            <div className="col-span-2 sm:col-span-1">
-              <label className="block text-xs font-bold text-slate-600 mb-1">מחירון ברירת מחדל</label>
-              <select
-                value={storefrontCfg.customerPriceMode}
-                onChange={(e) =>
-                  setStorefrontCfg({
-                    ...storefrontCfg,
-                    customerPriceMode: e.target.value as CustomerPriceMode,
-                  })
-                }
-                className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm"
-              >
-                <option value="auto">אוטומטי (מוקדמת עד חמישי 24:00)</option>
-                <option value="preorder">מחירון הזמנה מוקדמת</option>
-                <option value="stall">מחירון דוכן</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="pt-2 border-t border-[#F1E6D8] space-y-2.5">
-            <div className="text-xs font-extrabold text-slate-700">פרטי תשלום (Bit / PayBox / העברה)</div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">טלפון להעברה</label>
-                <input
-                  type="tel"
-                  dir="ltr"
-                  value={storefrontCfg.paymentPhone}
-                  onChange={(e) => setStorefrontCfg({ ...storefrontCfg, paymentPhone: e.target.value })}
-                  placeholder="054-2452100"
-                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm tabular-nums"
-                />
+            {isSuperAdmin && (
+              <div className="flex justify-end pt-1">
+                <button
+                  type="submit"
+                  disabled={savingBusiness}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-60 text-white text-xs font-extrabold"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{savingBusiness ? 'שומר...' : 'שמור הגדרות עסק'}</span>
+                </button>
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">קישור Bit</label>
-                <input
-                  type="url"
-                  dir="ltr"
-                  value={storefrontCfg.bitLink}
-                  onChange={(e) => setStorefrontCfg({ ...storefrontCfg, bitLink: e.target.value })}
-                  placeholder="https://..."
-                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">קישור PayBox</label>
-                <input
-                  type="url"
-                  dir="ltr"
-                  value={storefrontCfg.payboxLink}
-                  onChange={(e) => setStorefrontCfg({ ...storefrontCfg, payboxLink: e.target.value })}
-                  placeholder="https://payboxapp.page.link/..."
-                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold text-slate-600 mb-1">חתימת הודעות וואטסאפ</label>
-            <input
-              type="text"
-              value={settings.whatsapp_footer}
-              onChange={(e) => setSettings({ ...settings, whatsapp_footer: e.target.value })}
-              className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm"
-            />
-          </div>
-
-          <div className="flex justify-end pt-1">
-            <button
-              type="submit"
-              disabled={savingBusiness}
-              className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-60 text-white text-xs font-extrabold"
-            >
-              <Save className="w-3.5 h-3.5" />
-              <span>{savingBusiness ? 'שומר...' : 'שמור הגדרות עסק'}</span>
-            </button>
-          </div>
-        </form>
+            )}
+          </form>
+        </div>
       )}
 
-      {/* תת-מסך 3: משתמשים (רשימת שורות קומפקטית + חיפוש + חלונית פרטים) */}
+      {/* תת-מסך 3: משתמשים (לקוחות וספקים) */}
       {menu === 'users' && <UsersDirectoryView />}
 
-      {/* תת-מסך 4: הגדרות נוספות — סנכרון ענן, ניקוי נתונים וגיבוי/שחזור */}
+      {/* תת-מסך 4: הגדרות נוספות */}
       {menu === 'more' && (
         <div className="space-y-3">
-          {/* סנכרון ענן Supabase */}
+          {/* סנכרון ענן Supabase — זמין גם לעובד */}
           <div className="bg-white rounded-2xl border border-[#E8D5BE] p-4 space-y-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2">
@@ -565,13 +833,15 @@ export function SettingsPage() {
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowCloudCreds((v) => !v)}
-                  className="px-3 py-1.5 rounded-xl border border-[#E8D5BE] text-xs font-bold text-slate-700 hover:bg-[#FAF6F0]"
-                >
-                  {showCloudCreds ? 'הסתר פרטים' : 'ערוך חיבור'}
-                </button>
+                {isSuperAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => setShowCloudCreds((v) => !v)}
+                    className="px-3 py-1.5 rounded-xl border border-[#E8D5BE] text-xs font-bold text-slate-700 hover:bg-[#FAF6F0]"
+                  >
+                    {showCloudCreds ? 'הסתר פרטים' : 'ערוך חיבור'}
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={syncingNow}
@@ -590,7 +860,7 @@ export function SettingsPage() {
               </div>
             )}
 
-            {showCloudCreds && (
+            {isSuperAdmin && showCloudCreds && (
               <div className="pt-2 border-t border-[#F1E6D8] space-y-2">
                 <div>
                   <label className="block text-xs font-bold text-slate-600 mb-1">Supabase URL</label>
@@ -618,30 +888,77 @@ export function SettingsPage() {
             )}
           </div>
 
-          {/* ניקוי הזמנות תקועות/ריקות */}
-          <div className="bg-white rounded-2xl border border-[#E8D5BE] p-4 flex items-center justify-between gap-3">
-            <div>
-              <div className="text-sm font-extrabold text-slate-900">ניקוי הזמנות תקועות/ריקות</div>
-              <div className="text-xs text-slate-500">הסרת הזמנות פגומות ללא פריטים או תאריך תקין</div>
-            </div>
-            <button
-              type="button"
-              disabled={cleaningStuck}
-              onClick={() => setConfirmCleanupOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 text-xs font-extrabold shrink-0"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>נקה נתונים</span>
-            </button>
-          </div>
+          {isSuperAdmin ? (
+            <>
+              {/* ניקוי הזמנות תקועות/ריקות */}
+              <div className="bg-white rounded-2xl border border-[#E8D5BE] p-4 flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-sm font-extrabold text-slate-900">ניקוי הזמנות תקועות/ריקות</div>
+                  <div className="text-xs text-slate-500">הסרת הזמנות פגומות ללא פריטים או תאריך תקין</div>
+                </div>
+                <button
+                  type="button"
+                  disabled={cleaningStuck}
+                  onClick={() => setConfirmCleanupOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 text-xs font-extrabold shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>נקה נתונים</span>
+                </button>
+              </div>
 
-          {/* גיבוי ושחזור גרסאות */}
-          <BackupRestoreCard onAfterRestore={() => void loadBase()} />
+              {/* גיבוי ושחזור גרסאות */}
+              <BackupRestoreCard onAfterRestore={() => void loadBase()} />
+            </>
+          ) : (
+            <div className="px-3.5 py-3 rounded-2xl bg-slate-100 border border-slate-200 text-slate-600 text-xs font-bold flex items-center gap-2">
+              <Lock className="w-4 h-4 shrink-0 text-slate-500" />
+              <span>פעולות איפוס נתונים גורף ושחזור גיבויים נעולות עבור עובד וזמינות למנהל ראשי בלבד.</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* מודאל אישור מחיקת עובד */}
+      {deleteStaffTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+          onClick={() => !deletingStaff && setDeleteStaffTarget(null)}
+        >
+          <div
+            className="max-w-xs w-full bg-white rounded-2xl border border-red-200 shadow-card p-5 space-y-3 text-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-base font-extrabold text-slate-900">
+              למחוק את העובד {deleteStaffTarget.name}?
+            </h3>
+            <p className="text-xs text-slate-600">
+              העובד לא יוכל להתחבר יותר למערכת.
+            </p>
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                disabled={deletingStaff}
+                onClick={() => setDeleteStaffTarget(null)}
+                className="py-2 rounded-xl border border-[#E8D5BE] bg-[#FAF6F0] text-slate-700 font-bold text-xs"
+              >
+                ביטול
+              </button>
+              <button
+                type="button"
+                disabled={deletingStaff}
+                onClick={handleDeleteStaff}
+                className="py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white font-extrabold text-xs"
+              >
+                {deletingStaff ? 'מוחק...' : 'מחק עובד'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
       {/* מודאל אישור ניקוי */}
-      {confirmCleanupOpen && (
+      {confirmCleanupOpen && isSuperAdmin && (
         <div
           className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
           onClick={() => !cleaningStuck && setConfirmCleanupOpen(false)}

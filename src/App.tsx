@@ -289,7 +289,7 @@ function AppRouter() {
 
   return (
     <Layout activeTab={adminTab} onSelectTab={setAdminTab}>
-      {user.role === 'admin' ? (
+      {user.role === 'admin' || user.role === 'staff' ? (
         <>
           {adminTab === 'dashboard' && <AdminDashboard onNavigate={setAdminTab} />}
           {adminTab === 'customer-orders' && <CustomerOrdersPage />}
