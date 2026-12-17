@@ -55,10 +55,11 @@ export function SettingsPage() {
   const [newPassword, setNewPassword] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
 
-  // ניהול חשבונות עובדים (role: 'staff') — למנהל ראשי בלבד
+  // ניהול חשבונות משתמשים קבועים (role: 'staff') — למנהל ראשי בלבד
   const [staffAccounts, setStaffAccounts] = useState<User[]>([]);
   const [staffName, setStaffName] = useState('');
-  const [staffPassword, setStaffPassword] = useState('');
+  const [staffPhone, setStaffPhone] = useState('');
+  const [staffPassword, setStaffPassword] = useState('20272027');
   const [savingStaff, setSavingStaff] = useState(false);
   const [resetStaffId, setResetStaffId] = useState<number | null>(null);
   const [resetStaffPw, setResetStaffPw] = useState('');
@@ -171,13 +172,18 @@ export function SettingsPage() {
       return;
     }
     const cleanName = staffName.trim();
-    const cleanPw = staffPassword.trim();
+    const cleanPhone = staffPhone.trim();
+    const cleanPw = (staffPassword.trim() || '20272027');
     if (!cleanName) {
       setError('יש להזין שם משתמש');
       return;
     }
-    if (cleanPw.length < 6) {
-      setError('סיסמת המשתמש חייבת להכיל לפחות 6 תווים');
+    if (!cleanPhone) {
+      setError('יש להזין מספר טלפון להתחברות המשתמש');
+      return;
+    }
+    if (cleanPw.length < 4) {
+      setError('סיסמת המשתמש חייבת להכיל לפחות 4 תווים');
       return;
     }
     setSavingStaff(true);
@@ -188,6 +194,7 @@ export function SettingsPage() {
         method: 'POST',
         body: JSON.stringify({
           name: cleanName,
+          phone: cleanPhone,
           email: `${slug}@staff.local`,
           password: cleanPw,
           role: 'staff',
@@ -195,9 +202,10 @@ export function SettingsPage() {
         }),
       });
       setStaffName('');
-      setStaffPassword('');
+      setStaffPhone('');
+      setStaffPassword('20272027');
       await loadBase();
-      notify(`✓ חשבון המשתמש "${cleanName}" נוצר וסונכרן לענן`);
+      notify(`✓ חשבון המשתמש "${cleanName}" נוצר (סיסמה ראשונית: ${cleanPw}) וסונכרן לענן`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה ביצירת חשבון המשתמש');
     } finally {
@@ -205,21 +213,30 @@ export function SettingsPage() {
     }
   };
 
-  const handleResetStaffPassword = async (staffId: number) => {
+  const handleResetStaffPassword = async (staffId: number, overridePassword?: string) => {
     if (!isSuperAdmin) return;
-    if (resetStaffPw.trim().length < 6) {
-      setError('הסיסמה החדשה חייבת להכיל לפחות 6 תווים');
+    const targetPw = (overridePassword ?? resetStaffPw).trim();
+    if (targetPw.length < 4) {
+      setError('הסיסמה החדשה חייבת להכיל לפחות 4 תווים');
       return;
     }
     setError('');
     try {
       await apiFetch(`/api/users/${staffId}/reset-password`, {
         method: 'POST',
-        body: JSON.stringify({ password: resetStaffPw.trim() }),
+        body: JSON.stringify({
+          password: targetPw,
+          mustChangePassword: targetPw === '20272027',
+        }),
       });
       setResetStaffId(null);
       setResetStaffPw('');
-      notify('✓ סיסמת המשתמש עודכנה');
+      await loadBase();
+      notify(
+        targetPw === '20272027'
+          ? '✓ הסיסמה אופסה ל-20272027 (יחויב להחליף בכניסה הבאה)'
+          : '✓ סיסמת המשתמש עודכנה'
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה בעדכון הסיסמה');
     }
@@ -567,17 +584,26 @@ export function SettingsPage() {
                             </span>
                           </div>
                           <div className="text-[11px] text-slate-500" dir="ltr">
-                            כניסה עם שם משתמש: <strong>{st.name}</strong> (או {st.email})
+                            {st.phone ? `טלפון: ${st.phone} · ` : ''}
+                            {st.mustChangePassword ? 'ממתין להחלפת סיסמה בכניסה' : 'סיסמה אישית פעילה'}
                           </div>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void handleResetStaffPassword(st.id, '20272027')}
+                            className="px-2 py-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-[11px] font-bold text-amber-900"
+                            title="איפוס לסיסמת ברירת מחדל 20272027 וחובת החלפה"
+                          >
+                            אפס ל-20272027
+                          </button>
                           <button
                             type="button"
                             onClick={() => {
                               setResetStaffId(resetStaffId === st.id ? null : st.id);
                               setResetStaffPw('');
                             }}
-                            className="px-2.5 py-1 rounded-lg border border-[#E8D5BE] bg-[#FAF6F0] text-[11px] font-bold text-slate-700"
+                            className="px-2 py-1 rounded-lg border border-[#E8D5BE] bg-[#FAF6F0] text-[11px] font-bold text-slate-700"
                           >
                             שנה סיסמה
                           </button>
@@ -598,7 +624,7 @@ export function SettingsPage() {
                             type="password"
                             value={resetStaffPw}
                             onChange={(e) => setResetStaffPw(e.target.value)}
-                            placeholder="סיסמה חדשה (6+ תווים)"
+                            placeholder="סיסמה חדשה (4+ תווים)"
                             className="flex-1 px-2.5 py-1.5 rounded-lg border border-[#E8D5BE] text-xs"
                           />
                           <button
@@ -618,22 +644,32 @@ export function SettingsPage() {
               <form onSubmit={handleCreateStaff} className="pt-2 border-t border-[#F1E6D8] space-y-2.5">
                 <div className="text-xs font-extrabold text-slate-700 inline-flex items-center gap-1.5">
                   <UserPlus className="w-3.5 h-3.5 text-[#C85A17]" />
-                  <span>הוסף חשבון משתמש חדש</span>
+                  <span>הוסף חשבון משתמש קבוע (ברירת מחדל: 20272027 — יחויב להחליף בכניסה)</span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <input
                     type="text"
                     value={staffName}
                     onChange={(e) => setStaffName(e.target.value)}
-                    placeholder="שם משתמש (לדוגמה: דני)"
+                    placeholder="שם מלא (לדוגמה: דני)"
                     className="px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-semibold"
                   />
                   <input
-                    type="password"
+                    type="tel"
+                    inputMode="tel"
+                    dir="ltr"
+                    value={staffPhone}
+                    onChange={(e) => setStaffPhone(e.target.value)}
+                    placeholder="טלפון להתחברות *"
+                    className="px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-xs tabular-nums"
+                  />
+                  <input
+                    type="text"
+                    dir="ltr"
                     value={staffPassword}
                     onChange={(e) => setStaffPassword(e.target.value)}
-                    placeholder="סיסמה (לפחות 6 תווים)"
-                    className="px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs"
+                    placeholder="20272027"
+                    className="px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-xs tabular-nums"
                   />
                 </div>
                 <div className="flex justify-end">

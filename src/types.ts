@@ -9,6 +9,7 @@ export interface User {
   balance: number;
   notes: string;
   is_active?: boolean;
+  mustChangePassword?: boolean;
   discount_percent?: number;
   custom_prices?: Record<number, number>;
   created_at?: string;

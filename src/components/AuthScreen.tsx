@@ -91,27 +91,9 @@ export function AuthScreen({ onBackToStorefront }: AuthScreenProps) {
                   setMode('login');
                   setError('');
                 }}
-                className={`flex-1 py-2.5 text-sm font-semibold rounded-xl transition-all ${
-                  mode === 'login'
-                    ? 'bg-[#C85A17] text-white shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+                className="flex-1 py-2.5 text-sm font-semibold rounded-xl bg-[#C85A17] text-white shadow-sm"
               >
-                כניסה למערכת
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('signup');
-                  setError('');
-                }}
-                className={`flex-1 py-2.5 text-sm font-semibold rounded-xl transition-all ${
-                  mode === 'signup'
-                    ? 'bg-[#C85A17] text-white shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                הרשמה חדשה
+                כניסת מנהל / משתמש / ספק
               </button>
             </div>
 
@@ -188,17 +170,17 @@ export function AuthScreen({ onBackToStorefront }: AuthScreenProps) {
 
               <div>
                 <label className="block text-sm font-semibold text-slate-700 mb-1.5">
-                  {mode === 'login' ? 'אימייל או שם משתמש' : 'אימייל'}
+                  מספר טלפון / שם משתמש / אימייל
                 </label>
                 <div className="relative">
                   <Mail className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
                   <input
-                    type={mode === 'login' ? 'text' : 'email'}
+                    type="text"
                     required
                     dir="ltr"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder={mode === 'login' ? 'שם משתמש או אימייל' : 'name@example.com'}
+                    placeholder="050-0000000 או שם משתמש"
                     className="w-full pr-10 pl-4 py-2.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#C85A17]/30 focus:border-[#C85A17] text-left"
                   />
                 </div>

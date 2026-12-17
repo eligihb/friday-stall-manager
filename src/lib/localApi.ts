@@ -27,6 +27,7 @@ import {
 const STORAGE_KEY = 'ht_static_db_v1';
 const SESSION_KEY = 'ht_static_session_uid';
 const SESSION_ROLE_KEY = 'ht_static_session_role';
+const DEFAULT_TEMP_PASSWORD = '20272027';
 
 interface StoredUser extends User {
   password: string;
@@ -379,8 +380,16 @@ function saveDb(db: LocalDb, immediateCloudSync = false, shouldSyncToCloud = tru
 }
 
 function sanitizeUser(u: StoredUser): User {
-  const { password: _p, ...rest } = u;
-  return rest;
+  const { password, ...rest } = u;
+  if (u.role === 'customer') {
+    const { mustChangePassword: _m, ...customerRest } = rest;
+    return { ...customerRest, email: '' };
+  }
+  const mustChange = Boolean(u.mustChangePassword || password === DEFAULT_TEMP_PASSWORD);
+  return {
+    ...rest,
+    mustChangePassword: mustChange,
+  };
 }
 
 function getSessionUser(db: LocalDb): StoredUser | null {
@@ -1477,46 +1486,35 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
 
   // --- AUTH ---
   if (path === '/api/auth/login' && method === 'POST') {
-    const identifier = String(body.email || '').trim().toLowerCase();
+    const rawIdentifier = String(body.email || body.phone || body.username || '').trim();
+    const identifier = rawIdentifier.toLowerCase();
+    const identifierDigits = rawIdentifier.replace(/\D/g, '');
     const password = String(body.password || '');
-    const user = db.users.find(
-      (u) =>
-        (u.email.toLowerCase() === identifier ||
-          u.name.trim().toLowerCase() === identifier) &&
-        u.password === password
-    );
+
+    const user = db.users.find((u) => {
+      if (u.password !== password) return false;
+      if (u.email && u.email.toLowerCase() === identifier) return true;
+      if (u.name && u.name.trim().toLowerCase() === identifier) return true;
+      const uPhoneDigits = String(u.phone || '').replace(/\D/g, '');
+      if (identifierDigits.length >= 7 && uPhoneDigits.length >= 7) {
+        return (
+          uPhoneDigits === identifierDigits ||
+          uPhoneDigits.slice(-9) === identifierDigits.slice(-9)
+        );
+      }
+      return false;
+    });
     if (!user) throwErr('פרטי ההתחברות שגויים', 401);
+    if (user.role === 'customer') {
+      throwErr('לקוחות מזמינים ישירות מתפריט ההזמנה הציבורי ללא התחברות', 403);
+    }
     safeSetItem(SESSION_KEY, String(user.id));
     safeSetItem(SESSION_ROLE_KEY, user.role);
     return { user: sanitizeUser(user) } as T;
   }
 
   if (path === '/api/auth/signup' && method === 'POST') {
-    const name = String(body.name || '').trim();
-    const email = String(body.email || '').trim().toLowerCase();
-    const password = String(body.password || '');
-    if (!name || !email || password.length < 6) {
-      throwErr('יש למלא שם מלא, אימייל וסיסמה בת 6 תווים לפחות', 400);
-    }
-    if (db.users.some((u) => u.email.toLowerCase() === email)) {
-      throwErr('כתובת האימייל כבר קיימת במערכת', 409);
-    }
-    const role: UserRole = body.role === 'supplier' ? 'supplier' : 'customer';
-    const user: StoredUser = {
-      id: db.nextIds.users++,
-      name,
-      phone: String(body.phone || '').trim(),
-      email,
-      password,
-      role,
-      balance: 0,
-      notes: '',
-      created_at: new Date().toISOString().slice(0, 10),
-    };
-    db.users.push(user);
-    saveDb(db);
-    safeSetItem(SESSION_KEY, String(user.id));
-    return { user: sanitizeUser(user) } as T;
+    throwErr('הרשמה עצמית סגורה — פנה למנהל הראשי לפתיחת חשבון', 403);
   }
 
   if (path === '/api/auth/logout' && method === 'POST') {
@@ -1526,11 +1524,48 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
   }
 
   const me = getSessionUser(db);
-  if (!me) throwErr('נדרשת התחברות למערכת', 401);
+  if (!me || me.role === 'customer') {
+    if (me?.role === 'customer') {
+      safeRemoveItem(SESSION_KEY);
+      safeRemoveItem(SESSION_ROLE_KEY);
+    }
+    throwErr('נדרשת התחברות למערכת', 401);
+  }
 
   if (path === '/api/auth/me' && method === 'GET') {
     safeSetItem(SESSION_ROLE_KEY, me.role);
     return { user: sanitizeUser(me) } as T;
+  }
+
+  // החלפת סיסמת חובה בכניסה ראשונה (עבור משתמשים קבועים)
+  if (path === '/api/auth/change-password' && method === 'POST') {
+    const newPassword = String(body.newPassword || '').trim();
+    const confirmPassword = String(body.confirmPassword || '').trim();
+    if (newPassword.length < 4) {
+      throwErr('הסיסמה החדשה חייבת להכיל לפחות 4 תווים או ספרות', 400);
+    }
+    if (newPassword === DEFAULT_TEMP_PASSWORD) {
+      throwErr(`אסור לבחור שוב את סיסמת ברירת המחדל (${DEFAULT_TEMP_PASSWORD})`, 400);
+    }
+    if (newPassword !== confirmPassword) {
+      throwErr('הסיסמאות שהוזנו אינן תואמות', 400);
+    }
+
+    const prevRawDb = safeGetItem(STORAGE_KEY);
+    me.password = newPassword;
+    me.mustChangePassword = false;
+    saveDb(db, false);
+    const pushed = await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(
+      () => false
+    );
+    if (!pushed) {
+      if (prevRawDb) {
+        safeSetItem(STORAGE_KEY, prevRawDb);
+        invalidateLocalDbCache();
+      }
+      throwErr('שגיאה בשמירת הסיסמה החדשה בענן Supabase. נסה שוב.', 503);
+    }
+    return { ok: true, user: sanitizeUser(me) } as T;
   }
 
   const isOperator = me.role === 'admin' || me.role === 'staff';
@@ -1809,11 +1844,6 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       user_id = me.id;
       recipient_name = me.name;
       tier = 'supplier_price';
-    } else if (me.role === 'customer') {
-      order_type = 'customer';
-      user_id = me.id;
-      recipient_name = me.name;
-      tier = 'preorder_price';
     } else {
       order_type = body.order_type === 'supplier' || body.order_type === 'charity' ? body.order_type : 'customer';
       user_id = body.user_id ? Number(body.user_id) : null;
@@ -2262,14 +2292,21 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       requireSuperAdmin();
     }
     const phone = String(body.phone || '').trim();
-    const email = String(body.email || `u_${Date.now()}@teimani.local`).trim().toLowerCase();
+    const isCustomer = requestedRole === 'customer';
+    const email = isCustomer
+      ? ''
+      : String(body.email || `u_${Date.now()}@teimani.local`).trim().toLowerCase();
+    const initialPassword = isCustomer
+      ? ''
+      : String(body.password || DEFAULT_TEMP_PASSWORD).trim() || DEFAULT_TEMP_PASSWORD;
     const user: StoredUser = {
       id: db.nextIds.users++,
       name,
       phone,
       email,
-      password: String(body.password || '123456'),
+      password: initialPassword,
       role: requestedRole,
+      ...(isCustomer ? {} : { mustChangePassword: true }),
       balance: Number(body.balance || 0),
       discount_percent: Math.max(0, Math.min(100, Number(body.discount_percent || 0))),
       custom_prices: body.custom_prices && typeof body.custom_prices === 'object' ? body.custom_prices : {},
@@ -2278,7 +2315,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     };
     db.users.push(user);
     saveDb(db, false);
-    if (requestedRole === 'staff' || requestedRole === 'admin') {
+    if (!isCustomer) {
       await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
     } else {
       scheduleCloudPush();
@@ -2376,9 +2413,17 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     }
     if (action === 'reset-password' && method === 'POST') {
       requireSuperAdmin();
-      const pw = String(body.password || '').trim();
-      if (pw.length < 6) throwErr('הסיסמה החדשה חייבת להכיל לפחות 6 תווים', 400);
+      if (u.role === 'customer') {
+        throwErr('ללקוח רגיל אין סיסמת כניסה למערכת', 400);
+      }
+      const pw = String(body.password || DEFAULT_TEMP_PASSWORD).trim();
+      if (pw.length < 4) throwErr('הסיסמה החדשה חייבת להכיל לפחות 4 תווים', 400);
       u.password = pw;
+      if (pw === DEFAULT_TEMP_PASSWORD || body.mustChangePassword === true) {
+        u.mustChangePassword = true;
+      } else {
+        u.mustChangePassword = false;
+      }
       saveDb(db, false);
       await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
       return { ok: true } as T;

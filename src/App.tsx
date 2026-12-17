@@ -5,6 +5,7 @@ import { ContactDrawerProvider } from './context/ContactDrawerContext';
 import { ContactDrawer } from './components/ContactDrawer';
 import { PublicStorefront } from './pages/PublicStorefront';
 import { AuthScreen } from './components/AuthScreen';
+import { ForcePasswordChangeScreen } from './components/ForcePasswordChangeScreen';
 import { Layout, type AdminTab } from './components/Layout';
 import { AdminDashboard } from './pages/AdminDashboard';
 import { CustomerOrdersPage } from './pages/CustomerOrdersPage';
@@ -285,6 +286,11 @@ function AppRouter() {
       return <AuthScreen onBackToStorefront={closeStaffLogin} />;
     }
     return <PublicStorefront onOpenStaffLogin={openStaffLogin} />;
+  }
+
+  // חסימת כניסה חובה עד להחלפת סיסמת ברירת מחדל (כולל ברענון דף / Session)
+  if (user.mustChangePassword) {
+    return <ForcePasswordChangeScreen />;
   }
 
   return (
