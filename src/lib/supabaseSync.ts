@@ -18,6 +18,8 @@ const SYNCED_STORAGE_KEYS = [
   'fsm_user_active_map',
   'fsm_business_settings_extra',
   'fsm_subsidized_recurring_v1',
+  'fsm_stall_ops_v1',
+  'fsm_recurring_expenses_v1',
   'friday_stall_backups',
 ] as const;
 

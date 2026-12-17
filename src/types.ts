@@ -26,6 +26,7 @@ export interface Product {
   image_url?: string | null;
   sort_order?: number;
   waste_type?: WasteType;
+  waste_percentage?: number;
   is_active: boolean;
 }
 
@@ -40,6 +41,7 @@ export interface AdminProduct {
   image_url?: string | null;
   sort_order?: number;
   waste_type?: WasteType;
+  waste_percentage?: number;
   is_active: boolean;
   flavors?: string[];
 }

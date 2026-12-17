@@ -24,6 +24,7 @@ import {
 import { apiFetch } from '../lib/api';
 import { formatHebrewDate, formatILS, formatPercent } from '../lib/format';
 import { isProductInStock, loadStockMap, saveStockMap, type ProductStockEntry } from '../lib/stockState';
+import { getDefaultWastePercentage } from '../lib/stallOpsStore';
 import {
   isProductVisibleToCustomers,
   loadStorefrontConfig,
@@ -767,6 +768,30 @@ export function ProductsCatalog() {
                                 className="w-full text-[11px] text-slate-400 bg-transparent px-2 py-0.5 focus:bg-white focus:text-slate-700 rounded focus:outline-none text-left"
                               />
                             </div>
+                          </div>
+                          <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-600">
+                            <span>אחוז פחת:</span>
+                            <input
+                              type="number"
+                              min="0"
+                              max="100"
+                              dir="ltr"
+                              value={p.waste_percentage ?? getDefaultWastePercentage(p.name)}
+                              onChange={async (e) => {
+                                const pct = Math.max(0, Math.min(100, Math.round(Number(e.target.value) || 0)));
+                                setProducts((prev) =>
+                                  prev.map((item) =>
+                                    item.id === p.id ? { ...item, waste_percentage: pct } : item
+                                  )
+                                );
+                                await apiFetch(`/api/products/${p.id}`, {
+                                  method: 'PUT',
+                                  body: JSON.stringify({ waste_percentage: pct }),
+                                }).catch(() => {});
+                              }}
+                              className="w-12 px-1.5 py-0.5 rounded border border-[#E8D5BE] bg-[#FDFBF7] text-center font-bold tabular-nums text-[11px]"
+                            />
+                            <span>%</span>
                           </div>
                           {rowWarnings.length > 0 && (
                             <div className="mt-1.5 text-[11px] text-red-700 font-bold flex items-start gap-1">

@@ -69,7 +69,7 @@ const ADMIN_NAV: NavItem[] = [
   { id: 'products', label: 'מחירון מוצרים', icon: Tag },
   { id: 'flyer', label: 'פלייר מחירון', icon: ImageIcon },
   { id: 'finance', label: 'כספים', icon: Wallet },
-  { id: 'cash-waste', label: 'קופה ופחת', icon: Coins },
+  { id: 'cash-waste', label: 'פתיחת וסגירת דוכן', icon: Coins },
   { id: 'reports', label: 'דוחות וניתוח נתונים', icon: BarChart3 },
   { id: 'settings', label: 'הגדרות ומשתמשים', icon: Settings },
 ];
@@ -85,7 +85,7 @@ const TAB_TITLES: Record<AdminTab, string> = {
   products: 'מחירון מוצרים',
   flyer: 'פלייר מחירון',
   finance: 'כספים',
-  'cash-waste': 'קופה ופחת',
+  'cash-waste': 'ניהול דוכן (שישי)',
   reports: 'דוחות ורווח והפסד',
   settings: 'הגדרות ומשתמשים',
 };

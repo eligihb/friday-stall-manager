@@ -16,6 +16,7 @@ import { getActiveWeekRange, getNextFridayISO, isBeforeFridayCancelCutoff } from
 import { getFridayPricingStatus } from './pricingCutoff';
 import { loadImportedOrdersBackup, removeImportedOrderBackup } from './orderLinkCodec';
 import { loadAllCashRegisters } from './cashRegisterStore';
+import { getDefaultWastePercentage } from './stallOpsStore';
 import {
   ensureInitialCloudHydration,
   pushLocalStateToCloud,
@@ -99,6 +100,7 @@ interface LocalDb {
   deleted_order_notices?: DeletedOrderNotice[];
   demoPurgedV191?: boolean;
   catalogUpdatedV228?: boolean;
+  wastePctV229?: boolean;
   settings: BusinessSettings;
 }
 
@@ -674,6 +676,16 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     }
 
     db.catalogUpdatedV228 = true;
+    dbMutated = true;
+  }
+
+  if (!db.wastePctV229) {
+    for (const p of db.products) {
+      if (p.waste_percentage === undefined || p.waste_percentage === null) {
+        p.waste_percentage = getDefaultWastePercentage(p.name);
+      }
+    }
+    db.wastePctV229 = true;
     dbMutated = true;
   }
 
@@ -1666,6 +1678,9 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       if (body.name !== undefined) prod.name = String(body.name).trim();
       if (body.image_url !== undefined) prod.image_url = String(body.image_url || '').trim() || null;
       if (body.is_active !== undefined) prod.is_active = Boolean(body.is_active);
+      if (body.waste_percentage !== undefined) {
+        prod.waste_percentage = Math.max(0, Math.min(100, Number(body.waste_percentage) || 0));
+      }
       const applyNow = effective_date <= today || !pricesChanged;
       if (applyNow) {
         prod.cost_price = nextCost;
