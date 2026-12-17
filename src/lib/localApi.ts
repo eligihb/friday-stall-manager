@@ -1797,6 +1797,10 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
 
   if (path === '/api/orders/cleanup-stuck' && method === 'POST') {
     requireAdmin();
+    const prevRawDb = safeGetItem(STORAGE_KEY);
+    await ensureInitialCloudHydration(true).catch(() => false);
+    db = loadDb();
+    const freshUserMap = new Map(db.users.map((u) => [u.id, u]));
     const isValidDate = (d: unknown) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || ''));
     const validItemOrderIds = new Set<string>();
     for (const oi of db.order_items) {
@@ -1827,7 +1831,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         ord.status !== 'cancelled' &&
         ord.status !== 'deleted_by_vendor'
       ) {
-        const u = userMap.get(ord.user_id);
+        const u = freshUserMap.get(ord.user_id);
         if (u) u.balance = round2(u.balance + ((Number(ord.total_amount) || 0) - (Number(ord.paid_amount) || 0)));
       }
       if (ord?.id !== undefined) {
@@ -1840,7 +1844,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     db.order_items = db.order_items.filter((oi) => keptIds.has(String(oi.order_id)));
 
     saveDb(db, false);
-    await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+    const pushed = await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+    if (!pushed && prevRawDb) {
+      safeSetItem(STORAGE_KEY, prevRawDb);
+      invalidateLocalDbCache();
+      throwErr('שגיאה בשמירת הניקוי בענן Supabase. המצב הקודם שוחזר — נסה שוב.', 503);
+    }
     return { ok: true, removedCount: stuckOrders.length } as T;
   }
 
@@ -2038,37 +2047,60 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         return { ok: true, softDeleted: true } as T;
       }
 
-      // מחיקה סופית מהמערכת + שמירת רשומת סטטוס מינימלית ללקוח
+      // מחיקה סופית מהמערכת + שמירת רשומת סטטוס מינימלית ללקוח (ללא merge שמחזיר מהענן)
+      const prevRawDb = safeGetItem(STORAGE_KEY);
+      await ensureInitialCloudHydration(true).catch(() => false);
+      db = loadDb();
+      const freshUserMap = new Map(db.users.map((u) => [u.id, u]));
+      let freshIdx = db.orders.findIndex((o) => o && String(o.id) === String(oidRaw));
+      if (freshIdx === -1 && q.get('recipient')) {
+        const rec = String(q.get('recipient') || '').trim();
+        const fri = String(q.get('friday') || '').trim();
+        freshIdx = db.orders.findIndex(
+          (o) =>
+            o &&
+            String(o.recipient_name || '').trim() === rec &&
+            (!fri || String(o.friday_date || '').trim() === fri)
+        );
+      }
+      const targetOrd = freshIdx >= 0 ? db.orders[freshIdx] : ord;
+
       if (
-        ord.user_id &&
-        ord.order_type !== 'charity' &&
-        ord.status !== 'cancelled' &&
-        ord.status !== 'deleted_by_vendor'
+        targetOrd.user_id &&
+        targetOrd.order_type !== 'charity' &&
+        targetOrd.status !== 'cancelled' &&
+        targetOrd.status !== 'deleted_by_vendor'
       ) {
-        const u = userMap.get(ord.user_id);
-        if (u) u.balance = round2(u.balance + ((Number(ord.total_amount) || 0) - (Number(ord.paid_amount) || 0)));
+        const u = freshUserMap.get(targetOrd.user_id);
+        if (u) u.balance = round2(u.balance + ((Number(targetOrd.total_amount) || 0) - (Number(targetOrd.paid_amount) || 0)));
       }
       if (!db.deleted_order_notices) db.deleted_order_notices = [];
-      if (ord.id && !db.deleted_order_notices.some((n) => String(n.id) === String(ord.id))) {
+      if (targetOrd.id && !db.deleted_order_notices.some((n) => String(n.id) === String(targetOrd.id))) {
         db.deleted_order_notices.push({
-          id: ord.id,
-          user_id: ord.user_id,
-          recipient_name: ord.recipient_name,
-          friday_date: ord.friday_date,
-          cancelled_by: ord.cancelled_by || 'vendor',
+          id: targetOrd.id,
+          user_id: targetOrd.user_id,
+          recipient_name: targetOrd.recipient_name,
+          friday_date: targetOrd.friday_date,
+          cancelled_by: targetOrd.cancelled_by || 'vendor',
           deleted_at: new Date().toISOString(),
         });
       }
-      db.orders = db.orders.filter((o, idx) => o !== ord && idx !== ordIndex && String(o?.id) !== String(oidRaw));
-      db.order_items = db.order_items.filter(
-        (i) => String(i.order_id) !== String(oidRaw) && String(i.order_id) !== String(ord.id)
+      db.orders = db.orders.filter(
+        (o, idx) => o !== targetOrd && idx !== freshIdx && String(o?.id) !== String(oidRaw)
       );
-      // הסרת תנועות כספיות המשויכות להזמנה שנמחקה כדי שרווח והפסד והדוחות יתעדכנו בזמן אמת
-      const orderTag = `#${ord.id ?? oidRaw}`;
+      db.order_items = db.order_items.filter(
+        (i) => String(i.order_id) !== String(oidRaw) && String(i.order_id) !== String(targetOrd.id)
+      );
+      const orderTag = `#${targetOrd.id ?? oidRaw}`;
       db.transactions = db.transactions.filter((t) => !String(t.notes || '').includes(orderTag));
-      removeImportedOrderBackup(ord.id ?? oidRaw, ord.recipient_name || '', ord.friday_date || '');
+      removeImportedOrderBackup(targetOrd.id ?? oidRaw, targetOrd.recipient_name || '', targetOrd.friday_date || '');
       saveDb(db, false);
-      await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+      const pushed = await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+      if (!pushed && prevRawDb) {
+        safeSetItem(STORAGE_KEY, prevRawDb);
+        invalidateLocalDbCache();
+        throwErr('שגיאה בשמירת מחיקת ההזמנה בענן Supabase. המצב הקודם שוחזר — נסה שוב.', 503);
+      }
       return { ok: true, permanent: true } as T;
     }
   }
@@ -2103,12 +2135,73 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     return { id: user.id, user: sanitizeUser(user) } as T;
   }
 
-  const userAction = path.match(/^\/api\/users\/(\d+)(?:\/(payment|credit|ledger|reset-password))?$/);
+  const userAction = path.match(/^\/api\/users\/([^/]+)(?:\/(payment|credit|ledger|reset-password))?$/);
   if (userAction) {
     requireAdmin();
-    const uid = Number(userAction[1]);
+    const uidRaw = decodeURIComponent(userAction[1]);
+    const uid = Number(uidRaw);
     const action = userAction[2];
-    const u = db.users.find((x) => x.id === uid);
+
+    if (!action && method === 'DELETE') {
+      const prevRawDb = safeGetItem(STORAGE_KEY);
+      // 1. משיכת נתונים עדכניים מ-Supabase (ללא Cache) לפני מחיקה
+      await ensureInitialCloudHydration(true).catch(() => false);
+      db = loadDb();
+
+      const normPhone = (p: string) => String(p || '').replace(/\D/g, '');
+      const fallbackName = String(q.get('name') || '').trim().toLowerCase();
+      const fallbackPhone = normPhone(String(q.get('phone') || ''));
+
+      // 2. איתור המשתמש לפי id, ואם חסר/לא תואם — לפי name + phone
+      let targetIdx = db.users.findIndex((x) => x && String(x.id) === String(uidRaw));
+      if (targetIdx === -1 && fallbackName) {
+        targetIdx = db.users.findIndex(
+          (x) =>
+            x &&
+            x.role !== 'admin' &&
+            String(x.name || '').trim().toLowerCase() === fallbackName &&
+            (!fallbackPhone || normPhone(x.phone || '') === fallbackPhone)
+        );
+      }
+      if (targetIdx === -1) throwErr('המשתמש לא נמצא', 404);
+
+      const targetUser = db.users[targetIdx];
+      if (String(targetUser.id) === String(me.id)) {
+        throwErr('לא ניתן למחוק את המשתמש המחובר כרגע', 400);
+      }
+
+      const targetIdStr = String(targetUser.id);
+      const userOrders = db.orders.filter((o) => String(o.user_id) === targetIdStr);
+      const userOrderIds = new Set(userOrders.map((o) => String(o.id)));
+      for (const o of userOrders) {
+        removeImportedOrderBackup(o.id, o.recipient_name, o.friday_date);
+      }
+      db.order_items = db.order_items.filter((oi) => !userOrderIds.has(String(oi.order_id)));
+      db.orders = db.orders.filter((o) => String(o.user_id) !== targetIdStr);
+      db.transactions = db.transactions.filter((t) => {
+        if (String(t.user_id) === targetIdStr) return false;
+        for (const oidStr of userOrderIds) {
+          if (String(t.notes || '').includes(`#${oidStr}`)) return false;
+        }
+        return true;
+      });
+      db.users = db.users.filter((x, idx) => x !== targetUser && idx !== targetIdx && String(x?.id) !== targetIdStr);
+
+      // 3. שמירה מקומית + העלאה ישירה ל-Supabase ללא merge (כדי שהמשתמש לא יחזור מהענן)
+      saveDb(db, false);
+      const pushed = await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+      if (!pushed) {
+        // 4. שחזור המצב הקודם במקרה של כשל בשמירה לענן
+        if (prevRawDb) {
+          safeSetItem(STORAGE_KEY, prevRawDb);
+          invalidateLocalDbCache();
+        }
+        throwErr('שגיאה בשמירת מחיקת המשתמש בענן Supabase. המצב הקודם שוחזר — נסה שוב.', 503);
+      }
+      return { ok: true, deletedId: targetUser.id } as T;
+    }
+
+    const u = db.users.find((x) => String(x.id) === String(uidRaw));
     if (!u) throwErr('המשתמש לא נמצא', 404);
 
     if (!action && method === 'PUT') {
@@ -2119,29 +2212,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       if (body.discount_percent !== undefined) u.discount_percent = Math.max(0, Math.min(100, Number(body.discount_percent)));
       if (body.custom_prices !== undefined && typeof body.custom_prices === 'object') u.custom_prices = body.custom_prices;
       if (body.notes !== undefined) u.notes = String(body.notes).trim();
-      saveDb(db);
-      return { ok: true } as T;
-    }
-    if (!action && method === 'DELETE') {
-      if (uid === me.id) throwErr('לא ניתן למחוק את המשתמש המחובר כרגע', 400);
-      // מחיקת כל ההזמנות, שורות ההזמנה והתנועות הכספיות של הלקוח/ספק כדי לסנכרן רווח והפסד ודוחות בזמן אמת
-      const userOrders = db.orders.filter((o) => String(o.user_id) === String(uid));
-      const userOrderIds = new Set(userOrders.map((o) => String(o.id)));
-      for (const o of userOrders) {
-        removeImportedOrderBackup(o.id, o.recipient_name, o.friday_date);
-      }
-      db.order_items = db.order_items.filter((oi) => !userOrderIds.has(String(oi.order_id)));
-      db.orders = db.orders.filter((o) => String(o.user_id) !== String(uid));
-      db.transactions = db.transactions.filter((t) => {
-        if (String(t.user_id) === String(uid)) return false;
-        for (const oidStr of userOrderIds) {
-          if (String(t.notes || '').includes(`#${oidStr}`)) return false;
-        }
-        return true;
-      });
-      db.users = db.users.filter((x) => String(x.id) !== String(uid));
       saveDb(db, false);
-      await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
       return { ok: true } as T;
     }
     if (action === 'reset-password' && method === 'POST') {

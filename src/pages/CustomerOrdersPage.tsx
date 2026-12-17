@@ -407,7 +407,12 @@ export function CustomerOrdersPage() {
   const handleDeleteQuickCustomer = async (u: User) => {
     setDeletingUser(true);
     try {
-      await apiFetch(`/api/users/${u.id}`, { method: 'DELETE' });
+      const qs = new URLSearchParams();
+      if (u.name) qs.set('name', u.name);
+      if (u.phone) qs.set('phone', u.phone);
+      await apiFetch(`/api/users/${encodeURIComponent(String(u.id))}?${qs.toString()}`, {
+        method: 'DELETE',
+      });
       setConfirmDeleteUser(null);
       await loadData();
       showToast(`✓ הלקוח "${u.name}" הוסר מהרשימה וסונכרן לענן`);
