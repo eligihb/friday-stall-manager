@@ -171,7 +171,7 @@ function getTabFromHash(): AdminTab {
 
 function isLoginHash(): boolean {
   const clean = window.location.hash.replace(/^#\/?/, '');
-  return clean === 'login';
+  return clean === 'login' || clean === 'vendor';
 }
 
 function AppRouter() {
@@ -293,6 +293,15 @@ function AppRouter() {
     return <ForcePasswordChangeScreen />;
   }
 
+  // פורטל ספק עצמאי ומופרד לגמרי (#/vendor או התחברות ספק) — ללא תפריטי ניהול
+  if (user.role === 'supplier') {
+    return (
+      <div className="min-h-screen bg-[#FAF6F0] p-3.5">
+        <SupplierPortal />
+      </div>
+    );
+  }
+
   return (
     <Layout activeTab={adminTab} onSelectTab={setAdminTab}>
       {user.role === 'admin' || user.role === 'staff' ? (
@@ -311,8 +320,6 @@ function AppRouter() {
           {adminTab === 'reports' && <ReportsPage />}
           {adminTab === 'settings' && <SettingsPage />}
         </>
-      ) : user.role === 'supplier' ? (
-        <SupplierPortal />
       ) : (
         <CustomerPortal />
       )}

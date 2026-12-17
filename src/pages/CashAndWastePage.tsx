@@ -60,7 +60,6 @@ function round2(n: number): number {
 export function CashAndWastePage() {
   const { fridayDate, refreshTick } = useFriday();
   const [step, setStep] = useState<StepId>(1);
-  const [selectedSupplier, setSelectedSupplier] = useState<StallSupplierKey>('bakery');
   const [profitModalOpen, setProfitModalOpen] = useState(false);
 
   const [products, setProducts] = useState<AdminProduct[]>([]);
@@ -187,9 +186,10 @@ export function CashAndWastePage() {
     });
   }, [products, weekOrders, prevOps, ops.supplierOrderedQty]);
 
+  // מוצרי רכש מהמאפייה בלבד (ללא ספקים שקונים מאיתנו כמו פיצוחי גיאת)
   const activeSupplierRows = useMemo(
-    () => step1Rows.filter((r) => r.supplierKey === selectedSupplier),
-    [step1Rows, selectedSupplier]
+    () => step1Rows.filter((r) => r.supplierKey === 'bakery'),
+    [step1Rows]
   );
 
   const activeSupplierFooter = useMemo(() => {
@@ -244,21 +244,20 @@ export function CashAndWastePage() {
     setOps(saveFridayOps(next));
   };
 
-  const handleSendSupplierWhatsApp = (supplierKey: StallSupplierKey) => {
-    const sup = suppliers[supplierKey];
-    const rows = step1Rows.filter((r) => r.supplierKey === supplierKey && r.finalOrderedQty > 0);
+  const handleSendBakeryWhatsApp = () => {
+    const sup = suppliers.bakery;
+    const rows = activeSupplierRows.filter((r) => r.finalOrderedQty > 0);
     const nextOrdered = { ...ops.supplierOrderedQty };
     const nextPlanned = { ...ops.plannedPreorderQty };
-    for (const r of step1Rows) {
-      if (r.supplierKey === supplierKey) {
-        nextOrdered[r.product.id] = r.finalOrderedQty;
-        nextPlanned[r.product.id] = r.closedTotal;
-      }
+    for (const r of activeSupplierRows) {
+      nextOrdered[r.product.id] = r.finalOrderedQty;
+      nextPlanned[r.product.id] = r.closedTotal;
     }
     setOps(saveFridayOps({ ...ops, supplierOrderedQty: nextOrdered, plannedPreorderQty: nextPlanned }));
 
+    // הודעת רכש נקייה למאפייה בלבד: שם מוצר + כמות בלבד (ללא מחירים, ללא הפרשים וללא אחוזי רווח)
     const lines: string[] = [
-      `הזמנה ל${sup.name} — ${formatFridayLabel(fridayDate)}`,
+      `הזמנה למאפייה — ${formatFridayLabel(fridayDate)}`,
       `━━━━━━━━━━━━`,
       ...(rows.length > 0
         ? rows.map((r) => `• ${r.product.name}: ${r.finalOrderedQty}`)
@@ -730,36 +729,23 @@ export function CashAndWastePage() {
         </div>
       )}
 
-      {/* ==================== שלב 1: בניית הזמנה למאפייה / ספק ==================== */}
+      {/* ==================== שלב 1: בניית הזמנת רכש למאפייה בלבד (שימוש פנימי למנהל) ==================== */}
       {step === 1 && (
         <div className="space-y-3">
-          {/* בורר נמען (מאפייה / פיצוחי גיאת) — ללא ערבוב */}
           <div className="flex items-center justify-between gap-2">
-            <div className="inline-flex items-center bg-[#FAF6F0] p-1 rounded-xl border border-[#E8D5BE]">
-              {(['bakery', 'giat'] as const).map((supKey) => (
-                <button
-                  key={supKey}
-                  type="button"
-                  onClick={() => setSelectedSupplier(supKey)}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition-colors ${
-                    selectedSupplier === supKey
-                      ? 'bg-[#1E242B] text-white'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {suppliers[supKey].name}
-                </button>
-              ))}
+            <div>
+              <div className="text-sm font-extrabold text-slate-900">הזמנת רכש למאפייה</div>
+              <div className="text-[11px] text-slate-500">שימוש פנימי — לוואטסאפ נשלחים שמות וכמויות בלבד</div>
             </div>
 
             <button
               type="button"
-              onClick={() => openSupplierEdit(selectedSupplier)}
+              onClick={() => openSupplierEdit('bakery')}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#E8D5BE] bg-white hover:bg-[#FAF6F0] text-xs font-bold text-slate-600"
-              title="ערוך טלפון ופרטי נמען"
+              title="ערוך טלפון מאפייה"
             >
               <Edit3 className="w-3.5 h-3.5" />
-              <span>פרטי {suppliers[selectedSupplier].name}</span>
+              <span>טלפון מאפייה</span>
             </button>
           </div>
 
@@ -911,7 +897,7 @@ export function CashAndWastePage() {
               </button>
               <button
                 type="button"
-                onClick={() => handleSendSupplierWhatsApp(selectedSupplier)}
+                onClick={handleSendBakeryWhatsApp}
                 className="py-2 px-2 rounded-xl bg-[#25D366] hover:bg-[#1EB958] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1"
               >
                 <Send className="w-3.5 h-3.5 shrink-0" />
@@ -1307,11 +1293,11 @@ export function CashAndWastePage() {
         </button>
       </div>
 
-      {/* חלונית ניתוח רווחים באחוזים (ProfitBreakdownModal) */}
+      {/* חלונית ניתוח רווחים באחוזים (ProfitBreakdownModal — פנימי למנהל בלבד) */}
       <BottomSheet
         open={profitModalOpen}
         onClose={() => setProfitModalOpen(false)}
-        title={`ניתוח רווחים % — ${suppliers[selectedSupplier].name}`}
+        title="ניתוח רווחים % — הזמנה למאפייה (פנימי)"
         subtitle={`אחוז רווח ממוצע: ${profitBreakdown.avgProfitPct}%`}
         maxWidthClass="md:max-w-2xl"
       >

@@ -25,9 +25,20 @@ import {
 } from '../lib/format';
 import { buildWhatsAppShareUrl, formatSupplierLedgerWhatsApp } from '../lib/whatsappFormat';
 import { useFriday } from '../context/FridayContext';
+import { useAuth } from '../context/AuthContext';
 import { BottomSheet } from '../components/BottomSheet';
 import { SupplierInvoiceSheet, getPaymentVisualState } from '../components/SupplierInvoiceSheet';
-import type { AdminProduct, BusinessSettings, Order, OrderStatus, PaymentMethod, Transaction, User } from '../types';
+import { SupplierPortal } from './SupplierPortal';
+import type {
+  AdminProduct,
+  BusinessSettings,
+  Order,
+  OrderStatus,
+  PaymentMethod,
+  SupplierPaymentReport,
+  Transaction,
+  User,
+} from '../types';
 
 const NEXT_STATUS: Record<OrderStatus, OrderStatus> = {
   awaiting_approval: 'received',
@@ -41,11 +52,16 @@ const NEXT_STATUS: Record<OrderStatus, OrderStatus> = {
 };
 
 export function SupplierOrdersPage() {
+  const { user: currentUser } = useAuth();
+  const canApprovePayments =
+    currentUser?.role === 'admin' || currentUser?.roleLabel === 'מנהל';
   const { fridayDate: globalFriday, refreshTick } = useFriday();
   const [suppliers, setSuppliers] = useState<User[]>([]);
   const [recentSupplierOrders, setRecentSupplierOrders] = useState<Order[]>([]);
   const [bizSettings, setBizSettings] = useState<BusinessSettings | undefined>(undefined);
   const [invoiceOrder, setInvoiceOrder] = useState<Order | null>(null);
+  const [vendorPortalModalOpen, setVendorPortalModalOpen] = useState(false);
+  const [approvingReportId, setApprovingReportId] = useState<number | null>(null);
   const [supplierSearch, setSupplierSearch] = useState('');
   const [selectedSupplierId, setSelectedSupplierId] = useState<number | null>(null);
   const [products, setProducts] = useState<AdminProduct[]>([]);
@@ -53,6 +69,7 @@ export function SupplierOrdersPage() {
     user: User;
     orders: Order[];
     transactions: Transaction[];
+    paymentReports?: SupplierPaymentReport[];
   } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -108,9 +125,12 @@ export function SupplierOrdersPage() {
 
   const loadLedger = useCallback(async (supId: number) => {
     try {
-      const res = await apiFetch<{ user: User; orders: Order[]; transactions: Transaction[] }>(
-        `/api/users/${supId}/ledger`
-      );
+      const res = await apiFetch<{
+        user: User;
+        orders: Order[];
+        transactions: Transaction[];
+        paymentReports?: SupplierPaymentReport[];
+      }>(`/api/users/${supId}/ledger`);
       setLedger(res);
       setSuppliers((prev) => prev.map((s) => (s.id === supId ? { ...s, balance: res.user.balance } : s)));
       setError('');
@@ -118,6 +138,22 @@ export function SupplierOrdersPage() {
       setError(err instanceof Error ? err.message : 'שגיאה בטעינת כרטסת הספק');
     }
   }, []);
+
+  const handleApproveCashReport = async (reportId: number) => {
+    if (!canApprovePayments || !selectedSupplierId) return;
+    setApprovingReportId(reportId);
+    setError('');
+    try {
+      await apiFetch(`/api/supplier/payment-reports/${reportId}/approve`, {
+        method: 'POST',
+      });
+      await loadLedger(selectedSupplierId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה באישור התשלום');
+    } finally {
+      setApprovingReportId(null);
+    }
+  };
 
   useEffect(() => {
     loadSuppliers();
@@ -499,11 +535,19 @@ export function SupplierOrdersPage() {
                 <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2">
                   <button
                     type="button"
+                    onClick={() => setVendorPortalModalOpen(true)}
+                    className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-amber-300 text-xs font-extrabold shadow-sm"
+                  >
+                    <Store className="w-4 h-4" />
+                    <span>טופס פורטל ספק + וואטסאפ</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={openNewSupplierOrder}
                     className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-xs font-bold shadow-sm"
                   >
                     <Plus className="w-4 h-4" />
-                    <span>הזמנה חדשה</span>
+                    <span>הזמנה מפורטת</span>
                   </button>
                   <button
                     type="button"
@@ -543,6 +587,48 @@ export function SupplierOrdersPage() {
                   </button>
                 </div>
               </div>
+
+              {/* דיווחי תשלום במזומן מהספק הממתינים לאישור המנהל */}
+              {(ledger.paymentReports || []).some((r) => r.status === 'pending') && (
+                <div className="bg-amber-50 rounded-2xl border border-amber-300 p-4 space-y-2.5">
+                  <div className="text-xs font-extrabold text-amber-950">
+                    תשלומים במזומן שדווחו ע״י {ledger.user.name} וממתינים לאישור:
+                  </div>
+                  <div className="divide-y divide-amber-200/80">
+                    {(ledger.paymentReports || [])
+                      .filter((r) => r.status === 'pending')
+                      .map((rep) => (
+                        <div
+                          key={rep.id}
+                          className="py-2 flex items-center justify-between gap-2 text-xs tabular-nums"
+                        >
+                          <div>
+                            <span className="font-extrabold text-sm text-slate-900">
+                              {formatILS(rep.amount)}
+                            </span>
+                            <span className="mx-2 px-2 py-0.5 rounded-full bg-amber-200/80 text-amber-950 text-[10px] font-extrabold">
+                              ממתין לאישור
+                            </span>
+                            <span className="text-slate-600">
+                              {formatHebrewDate(rep.created_at.slice(0, 10))}
+                              {rep.notes ? ` · ${rep.notes}` : ''}
+                            </span>
+                          </div>
+                          {canApprovePayments && (
+                            <button
+                              type="button"
+                              disabled={approvingReportId === rep.id}
+                              onClick={() => void handleApproveCashReport(rep.id)}
+                              className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold shrink-0"
+                            >
+                              {approvingReportId === rep.id ? 'מאשר...' : '✓ אשר תשלום'}
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
 
               {/* כרטיסיות למובייל (< md) במקום טבלה רחבה */}
               <div className="md:hidden space-y-3">
@@ -1070,6 +1156,25 @@ export function SupplierOrdersPage() {
         bizSettings={bizSettings}
         onClose={() => setInvoiceOrder(null)}
       />
+
+      {/* אותו מסך פורטל ספק בדיוק עבור המנהל (הזנה ידנית + שליחת סיכום בוואטסאפ + אישור תשלומים) */}
+      <BottomSheet
+        open={vendorPortalModalOpen && Boolean(selectedSupplierId)}
+        onClose={() => setVendorPortalModalOpen(false)}
+        title={selectedSupplier ? `פורטל ספק — ${selectedSupplier.name}` : 'פורטל ספק'}
+        subtitle="הזנה מהירה לפי מחירון ספק, שליחה בוואטסאפ ואישור תשלומי מזומן"
+        maxWidthClass="md:max-w-xl"
+      >
+        {selectedSupplierId && (
+          <SupplierPortal
+            adminTargetSupplierId={selectedSupplierId}
+            onAdminActionDone={() => {
+              void loadSuppliers();
+              void loadLedger(selectedSupplierId);
+            }}
+          />
+        )}
+      </BottomSheet>
     </div>
   );
 }

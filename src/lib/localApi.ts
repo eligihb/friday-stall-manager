@@ -8,6 +8,7 @@ import type {
   OrderType,
   PaymentMethod,
   ProductPriceHistoryEntry,
+  SupplierPaymentReport,
   Transaction,
   User,
   UserRole,
@@ -88,6 +89,7 @@ interface LocalDb {
     fixed_expenses: number;
     subsidized_entities?: number;
     subsidized_payments?: number;
+    supplier_payment_reports?: number;
   };
   users: StoredUser[];
   products: AdminProduct[];
@@ -99,11 +101,13 @@ interface LocalDb {
   friday_inventory: StoredInventory[];
   subsidized_entities?: StoredSubsidizedEntity[];
   subsidized_payments?: StoredSubsidizedPayment[];
+  supplier_payment_reports?: SupplierPaymentReport[];
   waste_logs?: StoredWasteLog[];
   deleted_order_notices?: DeletedOrderNotice[];
   demoPurgedV191?: boolean;
   catalogUpdatedV228?: boolean;
   wastePctV229?: boolean;
+  supplierGiatV234?: boolean;
   settings: BusinessSettings;
 }
 
@@ -697,6 +701,40 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       }
     }
     db.wastePctV229 = true;
+    dbMutated = true;
+  }
+
+  if (!db.supplier_payment_reports) {
+    db.supplier_payment_reports = [];
+    dbMutated = true;
+  }
+  db.nextIds.supplier_payment_reports = Math.max(
+    Number(db.nextIds.supplier_payment_reports) || 1,
+    db.supplier_payment_reports.reduce((m, r) => Math.max(m, Number(r.id) || 0), 0) + 1
+  );
+
+  if (!db.supplierGiatV234) {
+    // ודא ש"פיצוחי גיאת" קיים כספק (שאני מוכר לו במחירון ספק) ושכל מוצרי הקטלוג פעילים לספקים
+    if (!db.users.some((u) => u.role === 'supplier' && u.name.includes('גיאת'))) {
+      const nextUid = Math.max(
+        Number(db.nextIds.users) || 1,
+        db.users.reduce((m, u) => Math.max(m, Number(u.id) || 0), 0) + 1
+      );
+      db.nextIds.users = nextUid + 1;
+      db.users.push({
+        id: nextUid,
+        name: 'פיצוחי גיאת',
+        phone: '',
+        email: `giat@supplier.local`,
+        password: DEFAULT_TEMP_PASSWORD,
+        role: 'supplier',
+        mustChangePassword: true,
+        balance: 0,
+        notes: 'ספק סיטונאי',
+        created_at: new Date().toISOString().slice(0, 10),
+      });
+    }
+    db.supplierGiatV234 = true;
     dbMutated = true;
   }
 
@@ -1606,8 +1644,25 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     if (isOperator) return { products: sorted } as T;
     const active = sorted.filter((p) => p.is_active);
     if (me.role === 'supplier') {
+      const customMap = me.custom_prices || {};
       return {
-        products: active.map((p) => ({ id: p.id, name: p.name, supplier_price: p.supplier_price, image_url: p.image_url || null, sort_order: p.sort_order ?? p.id, is_active: true })),
+        products: active.map((p) => {
+          const customVal = customMap[p.id];
+          const effectiveVendorPrice =
+            customVal !== undefined && !Number.isNaN(Number(customVal)) && Number(customVal) >= 0
+              ? Number(customVal)
+              : Number(p.supplier_price) > 0
+              ? Number(p.supplier_price)
+              : Number(p.customer_price) || 0;
+          return {
+            id: p.id,
+            name: p.name,
+            supplier_price: effectiveVendorPrice,
+            image_url: p.image_url || null,
+            sort_order: p.sort_order ?? p.id,
+            is_active: true,
+          };
+        }),
       } as T;
     }
     return {
@@ -2522,14 +2577,342 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     }
     if (action === 'ledger' && method === 'GET') {
       const orders = db.orders
-        .filter((o) => o.user_id === uid)
-        .sort((a, b) => b.friday_date.localeCompare(a.friday_date) || b.id - a.id)
+        .filter((o) => o.user_id === uid && o.status !== 'deleted_by_vendor')
+        .sort((a, b) => (b.friday_date || '').localeCompare(a.friday_date || '') || b.id - a.id)
         .map(hydrateOrder);
       const transactions = db.transactions
         .filter((t) => t.user_id === uid)
         .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
-      return { user: sanitizeUser(u), orders, transactions } as T;
+      const paymentReports = (db.supplier_payment_reports || [])
+        .filter((r) => r.supplier_id === uid)
+        .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id);
+      return { user: sanitizeUser(u), orders, transactions, paymentReports } as T;
     }
+  }
+
+  // --- SUPPLIER / VENDOR PORTAL & CASH PAYMENT REPORTS ---
+  if (path === '/api/supplier/portal' && method === 'GET') {
+    let targetSup: StoredUser | undefined;
+    if (me.role === 'supplier') {
+      targetSup = me;
+    } else if (isOperator) {
+      const reqId = Number(q.get('supplier_id') || 0);
+      targetSup = db.users.find((u) => u.id === reqId && u.role === 'supplier');
+    }
+    if (!targetSup) throwErr('הספק לא נמצא או שאין לך הרשאה', 403);
+
+    const customMap = targetSup.custom_prices || {};
+    const vendorProducts = sortProducts(db.products)
+      .filter((p) => p.is_active)
+      .map((p) => {
+        const customVal = customMap[p.id];
+        const vendorPrice =
+          customVal !== undefined && !Number.isNaN(Number(customVal)) && Number(customVal) >= 0
+            ? Number(customVal)
+            : Number(p.supplier_price) > 0
+            ? Number(p.supplier_price)
+            : Number(p.customer_price) || 0;
+        return {
+          id: p.id,
+          name: p.name,
+          supplier_price: vendorPrice,
+          image_url: p.image_url || null,
+          sort_order: p.sort_order ?? p.id,
+          is_active: true,
+        };
+      });
+
+    const pNameMap = new Map(db.products.map((p) => [p.id, p.name]));
+    const supOrders: Order[] = db.orders
+      .filter(
+        (o) =>
+          o.user_id === targetSup!.id &&
+          o.status !== 'cancelled' &&
+          o.status !== 'deleted_by_vendor'
+      )
+      .sort((a, b) => (b.friday_date || '').localeCompare(a.friday_date || '') || b.id - a.id)
+      .map((o) => {
+        const items = db.order_items
+          .filter((it) => it.order_id === o.id)
+          .map((it) => ({
+            ...it,
+            product_name: pNameMap.get(it.product_id) || `מוצר #${it.product_id}`,
+            cost_price_snapshot: 0, // הסתרה מוחלטת של מחיר העלות מהספק!
+          }));
+        const itemsSum = round2(
+          items.reduce((s, it) => s + (Number(it.unit_price_snapshot) || 0) * (Number(it.quantity) || 0), 0)
+        );
+        return {
+          ...o,
+          order_type: 'supplier',
+          friday_date: o.friday_date || getActiveWeekRange().fridayDate,
+          total_amount: Number(o.total_amount) > 0 ? Number(o.total_amount) : itemsSum,
+          items,
+          created_by: null,
+          updated_by: null,
+          updated_at: null,
+        };
+      });
+
+    const reports = (db.supplier_payment_reports || [])
+      .filter((r) => r.supplier_id === targetSup!.id)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id);
+
+    // הוספת תשלומים היסטוריים מאושרים מטבלת transactions שאינם כפולים ב-reports
+    const reportedApprovedNotes = new Set(
+      reports.filter((r) => r.status === 'approved').map((r) => `report#${r.id}`)
+    );
+    const legacyPayments: SupplierPaymentReport[] = db.transactions
+      .filter(
+        (t) =>
+          t.user_id === targetSup!.id &&
+          t.type === 'income' &&
+          !Array.from(reportedApprovedNotes).some((tag) => String(t.notes || '').includes(tag))
+      )
+      .map((t) => ({
+        id: 100000 + t.id,
+        supplier_id: targetSup!.id,
+        supplier_name: targetSup!.name,
+        amount: t.amount,
+        payment_method: t.payment_method,
+        status: 'approved' as const,
+        notes: t.notes || t.category,
+        created_at: t.date,
+        approved_at: t.date,
+      }));
+
+    const combinedPayments = [...reports, ...legacyPayments].sort((a, b) =>
+      b.created_at.localeCompare(a.created_at)
+    );
+
+    return {
+      supplier: {
+        id: targetSup.id,
+        name: targetSup.name,
+        phone: targetSup.phone,
+        balance: targetSup.balance,
+        notes: targetSup.notes,
+      },
+      products: vendorProducts,
+      orders: supOrders,
+      payments: combinedPayments,
+    } as T;
+  }
+
+  if (path === '/api/supplier/orders' && method === 'POST') {
+    await ensureInitialCloudHydration(true).catch(() => false);
+    db = loadDb();
+    let targetSup: StoredUser | undefined;
+    if (me.role === 'supplier') {
+      targetSup = db.users.find((u) => u.id === me.id);
+    } else if (isOperator) {
+      const reqId = Number(body.supplier_id || 0);
+      targetSup = db.users.find((u) => u.id === reqId && u.role === 'supplier');
+    }
+    if (!targetSup) throwErr('הספק לא נמצא או שאין לך הרשאה', 403);
+
+    const friday_date = String(body.friday_date || getActiveWeekRange().fridayDate).slice(0, 10);
+    const rawItems = (Array.isArray(body.items) ? body.items : []) as Array<{
+      product_id: number;
+      quantity: number;
+    }>;
+    const validItems = rawItems.filter((i) => i.product_id && i.quantity > 0);
+    if (!validItems.length) throwErr('יש לבחור לפחות מוצר אחד להזמנה', 400);
+
+    const maxOrd = Math.max(0, ...db.orders.map((o) => Number(o.id) || 0));
+    const orderId = Math.max(Number(db.nextIds.orders) || 1, maxOrd + 1);
+    db.nextIds.orders = orderId + 1;
+
+    const customMap = targetSup.custom_prices || {};
+    const pMap = new Map(db.products.map((p) => [p.id, p]));
+    let total_amount = 0;
+
+    for (const it of validItems) {
+      const p = pMap.get(Number(it.product_id));
+      if (!p || !p.is_active) continue;
+      const customVal = customMap[p.id];
+      const unitPrice =
+        customVal !== undefined && !Number.isNaN(Number(customVal)) && Number(customVal) >= 0
+          ? Number(customVal)
+          : Number(p.supplier_price) > 0
+          ? Number(p.supplier_price)
+          : Number(p.customer_price) || 0;
+      total_amount += unitPrice * it.quantity;
+      db.order_items.push({
+        id: db.nextIds.order_items++,
+        order_id: orderId,
+        product_id: p.id,
+        quantity: it.quantity,
+        unit_price_snapshot: unitPrice,
+        cost_price_snapshot: p.cost_price,
+      });
+    }
+    total_amount = round2(total_amount);
+
+    db.orders.push({
+      id: orderId,
+      user_id: targetSup.id,
+      recipient_name: targetSup.name,
+      friday_date,
+      order_type: 'supplier',
+      delivery_fee: 0,
+      credit_discount: 0,
+      total_amount,
+      paid_amount: 0,
+      status: 'pending',
+      notes: String(body.notes || '').trim(),
+      created_at: new Date().toISOString().slice(0, 10),
+      created_by: { id: me.id, name: me.name, role: me.role },
+      updated_by: { id: me.id, name: me.name, role: me.role },
+      updated_at: new Date().toISOString(),
+    });
+
+    targetSup.balance = round2((Number(targetSup.balance) || 0) - total_amount);
+    appendActivityLog(
+      {
+        actorId: me.id,
+        actorName: me.name,
+        actorRole: me.role,
+        action: 'הזמנת ספק חדשה',
+        targetLabel: `הזמנה #${orderId} — ${targetSup.name}`,
+        details: `₪${total_amount}`,
+      },
+      false
+    );
+
+    saveDb(db, false);
+    const pushed = await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(
+      () => false
+    );
+    if (!pushed) {
+      throwErr('לא הצלחנו לשמור את ההזמנה בענן Supabase. נסה שוב.', 503);
+    }
+    return { ok: true, id: orderId, total_amount, friday_date } as T;
+  }
+
+  if (path === '/api/supplier/payment-reports' && method === 'POST') {
+    await ensureInitialCloudHydration(true).catch(() => false);
+    db = loadDb();
+    let targetSup: StoredUser | undefined;
+    if (me.role === 'supplier') {
+      targetSup = db.users.find((u) => u.id === me.id);
+    } else if (isOperator) {
+      const reqId = Number(body.supplier_id || 0);
+      targetSup = db.users.find((u) => u.id === reqId && u.role === 'supplier');
+    }
+    if (!targetSup) throwErr('הספק לא נמצא', 403);
+
+    const amount = round2(Number(body.amount) || 0);
+    if (amount <= 0) throwErr('יש להזין סכום תשלום חיובי', 400);
+
+    if (!db.supplier_payment_reports) db.supplier_payment_reports = [];
+    const nextRepId = Math.max(
+      Number(db.nextIds.supplier_payment_reports) || 1,
+      db.supplier_payment_reports.reduce((m, r) => Math.max(m, Number(r.id) || 0), 0) + 1
+    );
+    db.nextIds.supplier_payment_reports = nextRepId + 1;
+
+    const report: SupplierPaymentReport = {
+      id: nextRepId,
+      supplier_id: targetSup.id,
+      supplier_name: targetSup.name,
+      amount,
+      payment_method: 'cash',
+      status: 'pending',
+      notes: String(body.notes || '').trim(),
+      created_at: new Date().toISOString(),
+      approved_at: null,
+      approved_by: null,
+    };
+    db.supplier_payment_reports.push(report);
+
+    appendActivityLog(
+      {
+        actorId: me.id,
+        actorName: me.name,
+        actorRole: me.role,
+        action: 'דיווח תשלום במזומן מספק',
+        targetLabel: `${targetSup.name} — ₪${amount}`,
+      },
+      false
+    );
+
+    saveDb(db, false);
+    const pushed = await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(
+      () => false
+    );
+    if (!pushed) {
+      throwErr('שגיאה בשמירת דיווח התשלום בענן. נסה שוב.', 503);
+    }
+    return { ok: true, report } as T;
+  }
+
+  const approveReportMatch = path.match(/^\/api\/supplier\/payment-reports\/(\d+)\/approve$/);
+  if (approveReportMatch && method === 'POST') {
+    const canApprove = me.role === 'admin' || me.roleLabel === 'מנהל';
+    if (!canApprove) {
+      throwErr('אישור תשלומי ספק מותר למנהל ראשי או מנהל בלבד', 403);
+    }
+    const prevRawDb = safeGetItem(STORAGE_KEY);
+    await ensureInitialCloudHydration(true).catch(() => false);
+    db = loadDb();
+
+    const repId = Number(approveReportMatch[1]);
+    const report = (db.supplier_payment_reports || []).find((r) => r.id === repId);
+    if (!report) throwErr('דיווח התשלום לא נמצא', 404);
+    if (report.status === 'approved') {
+      return { ok: true, report } as T;
+    }
+
+    const sup = db.users.find((u) => u.id === report.supplier_id);
+    if (!sup) throwErr('הספק לא נמצא', 404);
+
+    report.status = 'approved';
+    report.approved_at = new Date().toISOString();
+    report.approved_by = me.name;
+
+    sup.balance = round2((Number(sup.balance) || 0) + report.amount);
+    db.transactions.push({
+      id: db.nextIds.transactions++,
+      date: new Date().toISOString().slice(0, 10),
+      friday_date: getActiveWeekRange().fridayDate,
+      type: 'income',
+      category: 'סגירת חוב ספק',
+      payment_method: 'cash',
+      amount: report.amount,
+      user_id: sup.id,
+      notes: [
+        `תשלום מזומן שאושר מאת ${sup.name}`,
+        report.notes || '',
+        `(report#${report.id})`,
+      ]
+        .filter(Boolean)
+        .join(' · '),
+    });
+
+    appendActivityLog(
+      {
+        actorId: me.id,
+        actorName: me.name,
+        actorRole: me.role,
+        action: 'אישור תשלום מזומן מספק',
+        targetLabel: `${sup.name} — ₪${report.amount}`,
+      },
+      false
+    );
+
+    saveDb(db, false);
+    const pushed = await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(
+      () => false
+    );
+    if (!pushed) {
+      if (prevRawDb) {
+        safeSetItem(STORAGE_KEY, prevRawDb);
+        invalidateLocalDbCache();
+      }
+      throwErr('שגיאה בשמירת אישור התשלום בענן. נסה שוב.', 503);
+    }
+    return { ok: true, report, newBalance: sup.balance } as T;
   }
 
   // --- INVENTORY ---

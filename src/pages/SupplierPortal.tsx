@@ -1,376 +1,441 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Wallet,
-  Send,
-  ClipboardList,
-  CheckCircle2,
-  Minus,
   Plus,
+  Minus,
+  Send,
   ShoppingBag,
-  AlertTriangle,
-  Flame,
+  ClipboardList,
+  Wallet,
+  CheckCircle2,
+  Clock,
+  LogOut,
+  Share2,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import {
   formatFridayLabel,
+  formatHebrewDate,
   formatILS,
-  getNextFridayISO,
-  ORDER_STATUS_LABELS,
+  getActiveWeekRange,
 } from '../lib/format';
-import { FridaySelector } from '../components/FridaySelector';
+import { buildWhatsAppShareUrl } from '../lib/whatsappFormat';
 import { APP_BRAND_NAME } from '../lib/version';
-import type { Order, Product } from '../types';
+import type { Order, Product, SupplierPaymentReport } from '../types';
 
-type SupplierMobileSection = 'history' | 'new-order' | 'balance';
+type VendorTab = 'new-order' | 'my-orders' | 'balance';
+type OrdersPeriodFilter = 'week' | 'month' | 'all';
 
 interface SupplierPortalProps {
+  /** מצב קישור ציבורי לצפייה בלבד (#/s/:id) */
   supplierId?: number;
+  /** מצב ניהול: פתיחת אותו מסך הזמנת ספק בדיוק עבור ספק נבחר ע"י המנהל */
+  adminTargetSupplierId?: number;
+  onAdminActionDone?: () => void;
 }
 
-export function SupplierPortal({ supplierId }: SupplierPortalProps) {
-  const { user, refreshUser } = useAuth();
-  const [publicSupplier, setPublicSupplier] = useState<{
-    id: number;
-    name: string;
-    phone?: string;
-    notes?: string;
-    total_ordered: number;
-    total_paid: number;
-    open_balance: number;
-  } | null>(null);
+interface PortalSupplierInfo {
+  id: number;
+  name: string;
+  phone?: string;
+  balance: number;
+  notes?: string;
+}
+
+export function SupplierPortal({
+  supplierId,
+  adminTargetSupplierId,
+  onAdminActionDone,
+}: SupplierPortalProps) {
+  const { user, logout } = useAuth();
+  const isPublicViewOnly = Boolean(supplierId) && !adminTargetSupplierId;
+  const isAdminMode =
+    Boolean(adminTargetSupplierId) && (user?.role === 'admin' || user?.role === 'staff');
+  const canApprovePayments =
+    isAdminMode && (user?.role === 'admin' || user?.roleLabel === 'מנהל');
+
+  const [activeTab, setActiveTab] = useState<VendorTab>(
+    isPublicViewOnly ? 'my-orders' : 'new-order'
+  );
+  const [periodFilter, setPeriodFilter] = useState<OrdersPeriodFilter>('month');
+
+  const [supplier, setSupplier] = useState<PortalSupplierInfo | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
-  const [fridayDate, setFridayDate] = useState(getNextFridayISO());
+  const [payments, setPayments] = useState<SupplierPaymentReport[]>([]);
+
   const [quantities, setQuantities] = useState<Record<number, number>>({});
-  const [notes, setNotes] = useState('');
+  const [orderNotes, setOrderNotes] = useState('');
+  const [cashAmount, setCashAmount] = useState('');
+  const [cashNotes, setCashNotes] = useState('');
+
   const [loading, setLoading] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
-  const [successMsg, setSuccessMsg] = useState('');
+  const [submittingOrder, setSubmittingOrder] = useState(false);
+  const [submittingCash, setSubmittingCash] = useState(false);
+  const [approvingId, setApprovingId] = useState<number | null>(null);
+  const [toast, setToast] = useState('');
   const [error, setError] = useState('');
-  const [mobileTab, setMobileTab] = useState<SupplierMobileSection>('history');
 
-  const isPublicLinkMode = Boolean(supplierId);
+  const activeFriday = useMemo(() => getActiveWeekRange().fridayDate, []);
 
-  const loadData = async () => {
+  const notify = (msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast(''), 3500);
+  };
+
+  const loadPortal = useCallback(async () => {
     setLoading(true);
     try {
-      if (supplierId) {
+      if (isPublicViewOnly && supplierId) {
         const res = await apiFetch<{
           supplier: {
             id: number;
             name: string;
             phone?: string;
             notes?: string;
-            total_ordered: number;
-            total_paid: number;
             open_balance: number;
           } | null;
           orders: Order[];
         }>(`/api/public/supplier-portal?supplier_id=${supplierId}`);
-        setPublicSupplier(res.supplier);
+        if (res.supplier) {
+          setSupplier({
+            id: res.supplier.id,
+            name: res.supplier.name,
+            phone: res.supplier.phone,
+            balance: -Math.max(0, Number(res.supplier.open_balance) || 0),
+            notes: res.supplier.notes,
+          });
+        }
         setOrders(res.orders || []);
+        setProducts([]);
+        setPayments([]);
       } else {
-        const [prodRes, ordRes] = await Promise.all([
-          apiFetch<{ products: Product[] }>('/api/products'),
-          apiFetch<{ orders: Order[] }>('/api/orders'),
-        ]);
-        setProducts(prodRes.products);
-        setOrders(ordRes.orders);
-        await refreshUser();
+        const qs = adminTargetSupplierId ? `?supplier_id=${adminTargetSupplierId}` : '';
+        const res = await apiFetch<{
+          supplier: PortalSupplierInfo;
+          products: Product[];
+          orders: Order[];
+          payments: SupplierPaymentReport[];
+        }>(`/api/supplier/portal${qs}`);
+        setSupplier(res.supplier);
+        setProducts(res.products || []);
+        setOrders(res.orders || []);
+        setPayments(res.payments || []);
       }
+      setError('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'שגיאה בטעינת נתוני הספק');
+      setError(err instanceof Error ? err.message : 'שגיאה בטעינת פורטל הספק');
     } finally {
       setLoading(false);
     }
-  };
+  }, [isPublicViewOnly, supplierId, adminTargetSupplierId]);
 
   useEffect(() => {
-    loadData();
-  }, [supplierId]);
+    void loadPortal();
+  }, [loadPortal]);
 
-  const totalUnits = useMemo(() => {
-    return Object.values(quantities).reduce((s, q) => s + q, 0);
-  }, [quantities]);
+  const getVendorPrice = (p: Product): number => {
+    const sp = Number(p.supplier_price);
+    if (!Number.isNaN(sp) && sp > 0) return sp;
+    return Number(p.customer_price) || 0;
+  };
 
-  // סיכום יתרות והזמנות בזמן אמת מכל ההזמנות הפעילות של הספק
-  const summary = useMemo(() => {
-    const valid = orders.filter((o) => o.status !== 'cancelled');
-    const totalOrdered = valid.reduce((s, o) => s + (Number(o.total_amount) || 0), 0);
-    const totalPaid = valid.reduce((s, o) => s + (Number(o.paid_amount) || 0), 0);
-    const openBalance = Math.max(0, Math.round((totalOrdered - totalPaid) * 100) / 100);
-    const unpaidOrPartialCount = valid.filter(
-      (o) => (Number(o.paid_amount) || 0) < (Number(o.total_amount) || 0) - 0.01
-    ).length;
+  const draftSummary = useMemo(() => {
+    let totalUnits = 0;
+    let totalAmount = 0;
+    const selectedLines: Array<{ product: Product; qty: number; unitPrice: number }> = [];
+    for (const p of products) {
+      const q = Math.max(0, Number(quantities[p.id]) || 0);
+      if (q > 0) {
+        const up = getVendorPrice(p);
+        totalUnits += q;
+        totalAmount += q * up;
+        selectedLines.push({ product: p, qty: q, unitPrice: up });
+      }
+    }
     return {
-      totalOrdered: Math.round(totalOrdered * 100) / 100,
-      totalPaid: Math.round(totalPaid * 100) / 100,
-      openBalance,
-      unpaidOrPartialCount,
+      totalUnits,
+      totalAmount: Math.round(totalAmount * 100) / 100,
+      selectedLines,
     };
-  }, [orders]);
+  }, [products, quantities]);
 
-  const handleSubmitOrder = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const items = Object.entries(quantities)
-      .filter(([, q]) => q > 0)
-      .map(([product_id, quantity]) => ({ product_id: Number(product_id), quantity }));
+  const filteredOrders = useMemo(() => {
+    if (periodFilter === 'week') {
+      return orders.filter((o) => o.friday_date === activeFriday);
+    }
+    if (periodFilter === 'month') {
+      const cutoff = new Date();
+      cutoff.setDate(cutoff.getDate() - 31);
+      const cutoffIso = cutoff.toISOString().slice(0, 10);
+      return orders.filter((o) => (o.friday_date || '') >= cutoffIso);
+    }
+    return orders;
+  }, [orders, periodFilter, activeFriday]);
 
-    if (items.length === 0) {
+  const buildOrderWhatsAppText = (
+    supName: string,
+    friDate: string,
+    lines: Array<{ name: string; qty: number; unitPrice: number }>,
+    total: number
+  ) => {
+    return [
+      `*${APP_BRAND_NAME} — סיכום הזמנת ספק*`,
+      `ספק: ${supName}`,
+      `${formatFridayLabel(friDate)}`,
+      `━━━━━━━━━━━━`,
+      ...lines.map((l) => `• ${l.qty} × ${l.name} — ${formatILS(l.qty * l.unitPrice)}`),
+      `━━━━━━━━━━━━`,
+      `*סה״כ לתשלום: ${formatILS(total)}*`,
+    ].join('\n');
+  };
+
+  const handleSubmitOrder = async (sendWhatsAppAfter = false) => {
+    if (draftSummary.selectedLines.length === 0) {
       setError('יש לבחור לפחות מוצר אחד להזמנה');
       return;
     }
-
-    setSubmitting(true);
+    setSubmittingOrder(true);
     setError('');
-    setSuccessMsg('');
     try {
-      await apiFetch('/api/orders', {
+      const items = draftSummary.selectedLines.map((l) => ({
+        product_id: l.product.id,
+        quantity: l.qty,
+      }));
+      await apiFetch('/api/supplier/orders', {
         method: 'POST',
         body: JSON.stringify({
-          friday_date: fridayDate,
+          ...(adminTargetSupplierId ? { supplier_id: adminTargetSupplierId } : {}),
+          friday_date: activeFriday,
           items,
-          notes: notes.trim(),
+          notes: orderNotes.trim(),
         }),
       });
+
+      if (sendWhatsAppAfter && supplier) {
+        const waText = buildOrderWhatsAppText(
+          supplier.name,
+          activeFriday,
+          draftSummary.selectedLines.map((l) => ({
+            name: l.product.name,
+            qty: l.qty,
+            unitPrice: l.unitPrice,
+          })),
+          draftSummary.totalAmount
+        );
+        window.open(
+          buildWhatsAppShareUrl(waText, supplier.phone || undefined),
+          '_blank',
+          'noopener,noreferrer'
+        );
+      }
+
       setQuantities({});
-      setNotes('');
-      setSuccessMsg(`ההזמנה ל-${formatFridayLabel(fridayDate)} נשלחה בהצלחה!`);
-      await loadData();
+      setOrderNotes('');
+      await loadPortal();
+      onAdminActionDone?.();
+      setActiveTab('my-orders');
+      notify(`✓ ההזמנה ל-${formatFridayLabel(activeFriday)} נשמרה בענן`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'שגיאה בשליחת ההזמנה');
+      setError(err instanceof Error ? err.message : 'שגיאה בשמירת ההזמנה');
     } finally {
-      setSubmitting(false);
+      setSubmittingOrder(false);
     }
   };
 
-  const supplierName = publicSupplier?.name || user?.name || (supplierId ? `ספק #${supplierId}` : 'ספק');
-  const supplierNotes = publicSupplier?.notes || user?.notes || '';
+  const handleReportCashPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const amt = Number(cashAmount) || 0;
+    if (amt <= 0) {
+      setError('יש להזין סכום תשלום חיובי');
+      return;
+    }
+    setSubmittingCash(true);
+    setError('');
+    try {
+      await apiFetch('/api/supplier/payment-reports', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...(adminTargetSupplierId ? { supplier_id: adminTargetSupplierId } : {}),
+          amount: amt,
+          notes: cashNotes.trim(),
+        }),
+      });
+      setCashAmount('');
+      setCashNotes('');
+      await loadPortal();
+      onAdminActionDone?.();
+      notify('✓ הדיווח נשמר בסטטוס "ממתין לאישור"');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה בדיווח התשלום');
+    } finally {
+      setSubmittingCash(false);
+    }
+  };
 
-  const content = (
-    <div className="space-y-5 pb-20 md:pb-6">
-      {/* כרטיסי סיכום יתרה פתוחה לתשלום מול הספק */}
-      <div className="bg-white rounded-3xl border border-[#E8D5BE] shadow-soft p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <span className="inline-block px-3 py-0.5 rounded-full bg-amber-100 text-[#8A330B] text-xs font-extrabold">
-              כרטסת ספק והיסטוריית הזמנות
-            </span>
-            <h2 className="font-serif text-2xl sm:text-3xl font-bold text-slate-900 mt-1">
-              {supplierName}
-            </h2>
+  const handleApprovePayment = async (reportId: number) => {
+    if (!canApprovePayments) return;
+    setApprovingId(reportId);
+    setError('');
+    try {
+      await apiFetch(`/api/supplier/payment-reports/${reportId}/approve`, {
+        method: 'POST',
+      });
+      await loadPortal();
+      onAdminActionDone?.();
+      notify('✓ התשלום אושר וקוזז מיד מיתרת החוב של הספק');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה באישור התשלום');
+    } finally {
+      setApprovingId(null);
+    }
+  };
+
+  const openDebt = supplier && supplier.balance < 0 ? Math.abs(supplier.balance) : 0;
+  const creditBalance = supplier && supplier.balance > 0 ? supplier.balance : 0;
+  const pendingPaymentsCount = payments.filter((p) => p.status === 'pending').length;
+
+  const isStandaloneVendor = !isAdminMode && !isPublicViewOnly && user?.role === 'supplier';
+
+  return (
+    <div className={isAdminMode ? 'space-y-3' : 'max-w-xl mx-auto space-y-3 pb-10'}>
+      {/* כותרת עליונה בפורטל ספק עצמאי (#/vendor) */}
+      {isStandaloneVendor && (
+        <div className="bg-[#1E242B] text-white rounded-2xl px-4 py-3 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs text-amber-300 font-bold">{APP_BRAND_NAME} · פורטל ספק</div>
+            <div className="text-base font-extrabold truncate">{supplier?.name || user?.name}</div>
           </div>
-          {summary.unpaidOrPartialCount > 0 && (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-100 border border-red-300 text-red-800 text-xs font-extrabold">
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span>{summary.unpaidOrPartialCount} הזמנות ממתינות להשלמת תשלום</span>
-            </span>
+          <button
+            type="button"
+            onClick={() => void logout()}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-red-500/25 text-xs font-bold text-slate-200 shrink-0"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>התנתק</span>
+          </button>
+        </div>
+      )}
+
+      {/* פס יתרה מצטברת בראש המסך */}
+      {supplier && (
+        <div
+          className={`rounded-2xl border px-4 py-3 flex items-center justify-between gap-2 tabular-nums ${
+            openDebt > 0
+              ? 'bg-red-50/80 border-red-200 text-red-900'
+              : 'bg-emerald-50/80 border-emerald-200 text-emerald-900'
+          }`}
+        >
+          <div>
+            <div className="text-[11px] font-bold opacity-80">
+              יתרה מצטברת — {supplier.name}
+            </div>
+            <div className="text-lg font-extrabold">
+              {openDebt > 0
+                ? `חוב פתוח: ${formatILS(openDebt)}`
+                : creditBalance > 0
+                ? `יתרת זכות: ${formatILS(creditBalance)}`
+                : 'מאוזן (₪0.00)'}
+            </div>
+          </div>
+          {pendingPaymentsCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('balance')}
+              className="px-2.5 py-1 rounded-xl bg-amber-100 border border-amber-300 text-amber-950 text-[11px] font-extrabold"
+            >
+              {pendingPaymentsCount} ממתין לאישור
+            </button>
           )}
         </div>
+      )}
 
-        {supplierNotes && (
-          <div className="text-xs text-amber-950 bg-amber-50 rounded-xl px-3.5 py-2 border border-amber-200">
-            הערה: {supplierNotes}
-          </div>
-        )}
-
-        <div className="grid grid-cols-3 gap-2.5 text-center tabular-nums">
-          <div className="p-3.5 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE]">
-            <div className="text-[11px] font-bold text-slate-500">סה״כ הזמנות</div>
-            <div className="text-lg sm:text-xl font-extrabold text-slate-900 mt-1">
-              {formatILS(summary.totalOrdered)}
-            </div>
-          </div>
-
-          <div className="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200">
-            <div className="text-[11px] font-bold text-emerald-700">שולם בפועל</div>
-            <div className="text-lg sm:text-xl font-extrabold text-emerald-700 mt-1">
-              {formatILS(summary.totalPaid)}
-            </div>
-          </div>
-
-          <div
-            className={`p-3.5 rounded-2xl border-2 ${
-              summary.openBalance > 0
-                ? 'bg-red-50/90 border-red-300'
-                : 'bg-emerald-50/70 border-emerald-200'
+      {/* 3 לשוניות פשוטות: הזמנה חדשה | ההזמנות שלי | יתרה ותשלומים */}
+      {!isPublicViewOnly && (
+        <div className="bg-white rounded-2xl border border-[#E8D5BE] p-1 grid grid-cols-3 gap-1">
+          <button
+            type="button"
+            onClick={() => setActiveTab('new-order')}
+            className={`py-2 px-2 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors ${
+              activeTab === 'new-order'
+                ? 'bg-[#C85A17] text-white'
+                : 'text-slate-600 hover:bg-[#FAF6F0]'
             }`}
           >
-            <div
-              className={`text-[11px] font-extrabold ${
-                summary.openBalance > 0 ? 'text-red-700' : 'text-emerald-700'
-              }`}
-            >
-              יתרה פתוחה לתשלום
-            </div>
-            <div
-              className={`text-lg sm:text-xl font-extrabold mt-1 ${
-                summary.openBalance > 0 ? 'text-red-600' : 'text-emerald-700'
-              }`}
-            >
-              {formatILS(summary.openBalance)}
-            </div>
-          </div>
+            <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
+            <span>הזמנה חדשה</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('my-orders')}
+            className={`py-2 px-2 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors ${
+              activeTab === 'my-orders'
+                ? 'bg-[#C85A17] text-white'
+                : 'text-slate-600 hover:bg-[#FAF6F0]'
+            }`}
+          >
+            <ClipboardList className="w-3.5 h-3.5 shrink-0" />
+            <span>ההזמנות שלי</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('balance')}
+            className={`py-2 px-2 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors ${
+              activeTab === 'balance'
+                ? 'bg-[#C85A17] text-white'
+                : 'text-slate-600 hover:bg-[#FAF6F0]'
+            }`}
+          >
+            <Wallet className="w-3.5 h-3.5 shrink-0" />
+            <span>יתרה ותשלומים</span>
+          </button>
         </div>
-      </div>
+      )}
 
-      {/* היסטוריית כל ההזמנות הקודמות של הספק (ללא מחירי עלות, עם הדגשת תשלום חלקי / לא שולם) */}
-      <div
-        className={`${
-          isPublicLinkMode || mobileTab === 'history' ? 'block' : 'hidden md:block'
-        } bg-white rounded-3xl border border-[#E8D5BE] shadow-soft p-4 sm:p-6 space-y-4`}
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <ClipboardList className="w-5 h-5 text-[#C85A17]" />
-            <h3 className="font-serif text-2xl font-bold text-slate-900">
-              היסטוריית הזמנות וסטטוס תשלומים ({orders.length})
-            </h3>
-          </div>
+      {toast && (
+        <div className="px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-extrabold">
+          {toast}
         </div>
+      )}
+      {error && (
+        <div className="px-3.5 py-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold">
+          {error}
+        </div>
+      )}
 
-        {loading ? (
-          <div className="py-8 text-center text-slate-400 text-sm">טוען היסטוריית הזמנות...</div>
-        ) : orders.length === 0 ? (
-          <div className="py-8 text-center text-slate-400 text-sm">עדיין לא קיימות הזמנות בהיסטוריה.</div>
-        ) : (
-          <div className="space-y-3">
-            {orders.map((o) => {
-              const total = Number(o.total_amount) || 0;
-              const paid = Number(o.paid_amount) || 0;
-              const remaining = Math.max(0, Math.round((total - paid) * 100) / 100);
-              const isPaidFull = total <= 0 || paid >= total - 0.01;
-              const isPartial = !isPaidFull && paid > 0.01;
-              const isUnpaid = !isPaidFull && !isPartial;
-              const totalOrderUnits = (o.items || []).reduce((s, it) => s + it.quantity, 0);
-
-              return (
-                <div
-                  key={o.id}
-                  className={`rounded-2xl border-2 p-4 space-y-3 transition-all ${
-                    isUnpaid
-                      ? 'border-red-300 bg-red-50/40'
-                      : isPartial
-                      ? 'border-amber-400 bg-amber-50/40'
-                      : 'border-[#E8D5BE]/80 bg-[#FDFBF7]'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <span className="font-extrabold text-base text-slate-900">
-                        {formatFridayLabel(o.friday_date)}
-                      </span>
-                      <span className="text-xs text-slate-500 mr-2 tabular-nums">
-                        הזמנה #{o.id} ({totalOrderUnits} יח׳)
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span
-                        className={`px-3 py-1 rounded-full text-xs font-extrabold border ${
-                          isPaidFull
-                            ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
-                            : isPartial
-                            ? 'bg-amber-200 text-amber-950 border-amber-400'
-                            : 'bg-red-200 text-red-950 border-red-400'
-                        }`}
-                      >
-                        {isPaidFull
-                          ? 'שולם מלא ✓'
-                          : isPartial
-                          ? '⚠️ שולם חלקית'
-                          : '❗ לא שולם'}
-                      </span>
-                      <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-white border border-[#E8D5BE] text-slate-800">
-                        סטטוס: {ORDER_STATUS_LABELS[o.status]}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* פירוט מוצרים וכמויות בלבד — ללא חשיפת מחירי עלות פנימיים */}
-                  <div className="flex flex-wrap gap-1.5">
-                    {(o.items || []).map((it) => (
-                      <span
-                        key={it.id}
-                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white border border-[#E8D5BE] text-xs font-bold text-slate-800 tabular-nums"
-                      >
-                        <span className="text-[#C85A17] font-extrabold">{it.quantity} יח׳</span>
-                        <span>{it.product_name}</span>
-                      </span>
-                    ))}
-                  </div>
-
-                  {/* שורת מצב תשלום מודגשת וברורה */}
-                  <div className="pt-2.5 border-t border-[#E8D5BE]/70 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm tabular-nums">
-                    {isPaidFull ? (
-                      <span className="font-extrabold text-emerald-800">
-                        ✓ שולם במלואו ({formatILS(paid)} מתוך {formatILS(total)})
-                      </span>
-                    ) : isPartial ? (
-                      <span className="font-extrabold text-amber-950 bg-amber-100 px-2.5 py-1 rounded-xl border border-amber-300">
-                        שולם חלקית: {formatILS(paid)} מתוך {formatILS(total)} · יתרה לתשלום:{' '}
-                        <strong className="text-red-700">{formatILS(remaining)}</strong>
-                      </span>
-                    ) : (
-                      <span className="font-extrabold text-red-800 bg-red-100 px-2.5 py-1 rounded-xl border border-red-300">
-                        לא שולם כלל (₪0.00 מתוך {formatILS(total)}) · יתרה לתשלום:{' '}
-                        <strong>{formatILS(remaining)}</strong>
-                      </span>
-                    )}
-                    <span className="font-extrabold text-slate-900">
-                      סה״כ הזמנה: {formatILS(total)}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* טופס הזמנה חדשה לספק מחובר — שמות מוצרים וכמויות בלבד ללא חשיפת עלויות פנימיות */}
-      {!isPublicLinkMode && (
-        <div
-          className={`${
-            mobileTab === 'new-order' ? 'block' : 'hidden md:block'
-          } bg-white rounded-3xl border border-[#E8D5BE] shadow-soft p-4 sm:p-6`}
-        >
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-5">
-            <div>
-              <h3 className="font-serif text-2xl font-bold text-slate-900">הזמנת מוצרים לשישי</h3>
-              <p className="text-xs text-slate-500 mt-0.5">בחר מוצרים וכמויות לאספקה ביום שישי הקרוב.</p>
-            </div>
-            <FridaySelector value={fridayDate} onChange={setFridayDate} label="תאריך אספקה:" />
+      {/* ==================== לשונית 1: הזמנה חדשה (כל המוצרים במחירון הספק) ==================== */}
+      {activeTab === 'new-order' && !isPublicViewOnly && (
+        <div className="space-y-3">
+          <div className="text-xs font-bold text-slate-600 px-1">
+            הזמנה ל-{formatFridayLabel(activeFriday)} · מחירון ספק
           </div>
 
-          {successMsg && (
-            <div className="mb-4 p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm font-bold flex items-center gap-2">
-              <CheckCircle2 className="w-5 h-5 shrink-0" />
-              <span>{successMsg}</span>
-            </div>
-          )}
-          {error && (
-            <div className="mb-4 p-4 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-sm font-bold">
-              {error}
-            </div>
-          )}
-
-          <form onSubmit={handleSubmitOrder} className="space-y-5">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {loading ? (
+            <div className="py-8 text-center text-xs text-slate-500">טוען מחירון ספק...</div>
+          ) : (
+            <div className="bg-white rounded-2xl border border-[#E8D5BE] divide-y divide-[#F1E6D8] overflow-hidden">
               {products.map((p) => {
-                const qty = quantities[p.id] || 0;
+                const q = Math.max(0, Number(quantities[p.id]) || 0);
+                const unitPrice = getVendorPrice(p);
                 return (
                   <div
                     key={p.id}
-                    className={`rounded-2xl p-3.5 border transition-all flex items-center justify-between gap-3 ${
-                      qty > 0
-                        ? 'border-[#C85A17] bg-[#FFF7ED]/70 shadow-sm'
-                        : 'border-[#E8D5BE]/80 bg-[#FDFBF7]'
+                    className={`px-3.5 py-2.5 flex items-center justify-between gap-2 ${
+                      q > 0 ? 'bg-[#FFF7ED]/60' : ''
                     }`}
                   >
                     <div className="min-w-0">
-                      <div className="font-bold text-slate-900 text-sm truncate">{p.name}</div>
+                      <div className="font-bold text-sm text-slate-900 truncate">{p.name}</div>
+                      <div className="text-xs text-slate-500 tabular-nums">
+                        {formatILS(unitPrice)} ליח׳
+                        {q > 0 && (
+                          <span className="text-[#C85A17] font-extrabold mr-2">
+                            סה״כ {formatILS(q * unitPrice)}
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -379,123 +444,284 @@ export function SupplierPortal({ supplierId }: SupplierPortalProps) {
                         onClick={() =>
                           setQuantities((prev) => ({
                             ...prev,
-                            [p.id]: Math.max(0, (prev[p.id] || 0) - 1),
+                            [p.id]: Math.max(0, (Number(prev[p.id]) || 0) - 1),
                           }))
                         }
-                        className="w-9 h-9 rounded-xl bg-white border border-[#E8D5BE] flex items-center justify-center active:scale-95"
+                        className="w-8 h-8 rounded-lg bg-[#FAF6F0] border border-[#E8D5BE] flex items-center justify-center active:scale-95"
                       >
-                        <Minus className="w-4 h-4" />
+                        <Minus className="w-3.5 h-3.5" />
                       </button>
                       <input
                         type="number"
                         inputMode="numeric"
                         min="0"
-                        value={qty}
+                        dir="ltr"
+                        value={q === 0 ? '' : String(q)}
+                        placeholder="0"
                         onChange={(e) =>
                           setQuantities((prev) => ({
                             ...prev,
-                            [p.id]: Math.max(0, Math.floor(Number(e.target.value) || 0)),
+                            [p.id]: Math.max(0, Math.round(Number(e.target.value) || 0)),
                           }))
                         }
-                        className="w-14 h-9 text-center rounded-xl border border-[#E8D5BE] bg-white font-bold text-sm tabular-nums"
+                        className="w-12 h-8 text-center rounded-lg border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-extrabold tabular-nums"
                       />
                       <button
                         type="button"
                         onClick={() =>
-                          setQuantities((prev) => ({ ...prev, [p.id]: (prev[p.id] || 0) + 1 }))
+                          setQuantities((prev) => ({
+                            ...prev,
+                            [p.id]: (Number(prev[p.id]) || 0) + 1,
+                          }))
                         }
-                        className="w-9 h-9 rounded-xl bg-[#C85A17] text-white flex items-center justify-center active:scale-95"
+                        className="w-8 h-8 rounded-lg bg-[#C85A17] text-white flex items-center justify-center active:scale-95"
                       >
-                        <Plus className="w-4 h-4" />
+                        <Plus className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
                 );
               })}
             </div>
+          )}
 
-            <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-end pt-2">
-              <div className="flex-1">
-                <label className="block text-xs font-bold text-slate-600 mb-1.5">הערות להזמנה</label>
-                <input
-                  type="text"
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  placeholder="הערות לאריזה / שעת איסוף..."
-                  className="w-full px-4 py-2.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm"
-                />
-              </div>
+          <input
+            type="text"
+            value={orderNotes}
+            onChange={(e) => setOrderNotes(e.target.value)}
+            placeholder="הערה להזמנה (אופציונלי)"
+            className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8D5BE] bg-white text-xs"
+          />
 
-              <div className="flex items-center justify-between md:justify-end gap-4 bg-[#FAF6F0] px-4 py-3 rounded-2xl border border-[#E8D5BE]">
-                <div className="tabular-nums text-xs font-extrabold text-slate-700">
-                  {totalUnits} יחידות נבחרו
-                </div>
-                <button
-                  type="submit"
-                  disabled={submitting || totalUnits === 0}
-                  className="min-h-[44px] inline-flex items-center gap-2 px-5 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-50 text-white font-bold text-sm shadow-sm"
-                >
-                  <Send className="w-4 h-4" />
-                  <span>{submitting ? 'שולח...' : 'שלח הזמנה'}</span>
-                </button>
-              </div>
+          <div className="bg-[#1E242B] text-white rounded-2xl p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between text-sm tabular-nums">
+              <span>סה״כ להזמנה ({draftSummary.totalUnits} יח׳):</span>
+              <strong className="text-lg text-amber-300">
+                {formatILS(draftSummary.totalAmount)}
+              </strong>
             </div>
-          </form>
+
+            <div className={`grid gap-2 ${isAdminMode ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'}`}>
+              <button
+                type="button"
+                disabled={submittingOrder || draftSummary.totalUnits === 0}
+                onClick={() => void handleSubmitOrder(false)}
+                className="py-2.5 px-4 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{submittingOrder ? 'שומר בענן...' : 'שלח הזמנה'}</span>
+              </button>
+
+              {isAdminMode && (
+                <button
+                  type="button"
+                  disabled={submittingOrder || draftSummary.totalUnits === 0}
+                  onClick={() => void handleSubmitOrder(true)}
+                  className="py-2.5 px-4 rounded-xl bg-[#25D366] hover:bg-[#1EB958] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>שמור ושלח סיכום לספק בוואטסאפ</span>
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
-      {!isPublicLinkMode && (
-        <nav
-          aria-label="ניווט פורטל ספק"
-          className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#E8D5BE] shadow-[0_-6px_24px_rgba(30,36,43,0.1)] pb-[env(safe-area-inset-bottom)]"
-        >
-          <div className="grid grid-cols-2 px-2 py-1.5 gap-1">
-            <button
-              type="button"
-              onClick={() => setMobileTab('history')}
-              className={`min-h-[52px] flex flex-col items-center justify-center gap-1 rounded-2xl ${
-                mobileTab === 'history' ? 'text-[#C85A17] bg-[#FFF7ED]' : 'text-slate-500'
-              }`}
-            >
-              <ClipboardList className="w-5 h-5" />
-              <span className="text-xs font-bold">היסטוריה ויתרות ({orders.length})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setMobileTab('new-order')}
-              className={`min-h-[52px] flex flex-col items-center justify-center gap-1 rounded-2xl ${
-                mobileTab === 'new-order' ? 'text-[#C85A17] bg-[#FFF7ED]' : 'text-slate-500'
-              }`}
-            >
-              <ShoppingBag className="w-5 h-5" />
-              <span className="text-xs font-bold">הזמנה חדשה</span>
-            </button>
+      {/* ==================== לשונית 2: ההזמנות שלי (שבוע / חודש) ==================== */}
+      {(activeTab === 'my-orders' || isPublicViewOnly) && (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-extrabold text-slate-700">
+              הזמנות ({filteredOrders.length})
+            </span>
+            <div className="inline-flex items-center bg-white p-1 rounded-xl border border-[#E8D5BE]">
+              {(
+                [
+                  ['week', 'שבוע'],
+                  ['month', 'חודש'],
+                  ['all', 'הכל'],
+                ] as const
+              ).map(([key, lbl]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setPeriodFilter(key)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
+                    periodFilter === key
+                      ? 'bg-[#1E242B] text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
           </div>
-        </nav>
+
+          {filteredOrders.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-[#E8D5BE] py-8 text-center text-xs text-slate-500">
+              אין הזמנות בתקופה שנבחרה.
+            </div>
+          ) : (
+            <div className="bg-white rounded-2xl border border-[#E8D5BE] divide-y divide-[#F1E6D8] overflow-hidden">
+              {filteredOrders.map((o) => (
+                <div key={o.id} className="p-3.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 tabular-nums">
+                    <div>
+                      <span className="font-extrabold text-sm text-slate-900">
+                        {formatFridayLabel(o.friday_date)}
+                      </span>
+                      <span className="text-xs text-slate-400 mr-1.5">#{o.id}</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-extrabold text-sm text-[#C85A17]">
+                        {formatILS(o.total_amount)}
+                      </span>
+                      {isAdminMode && supplier && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const txt = buildOrderWhatsAppText(
+                              supplier.name,
+                              o.friday_date,
+                              (o.items || []).map((it) => ({
+                                name: it.product_name,
+                                qty: it.quantity,
+                                unitPrice: it.unit_price_snapshot,
+                              })),
+                              o.total_amount
+                            );
+                            window.open(
+                              buildWhatsAppShareUrl(txt, supplier.phone || undefined),
+                              '_blank',
+                              'noopener,noreferrer'
+                            );
+                          }}
+                          className="p-1.5 rounded-lg bg-[#25D366]/15 hover:bg-[#25D366]/25 text-emerald-900"
+                          title="שלח סיכום הזמנה לספק בוואטסאפ"
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="text-xs text-slate-600">
+                    {(o.items || [])
+                      .map((it) => `${it.quantity} × ${it.product_name}`)
+                      .join(' · ')}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ==================== לשונית 3: יתרה ותשלומים (כולל דיווח תשלום במזומן) ==================== */}
+      {activeTab === 'balance' && !isPublicViewOnly && (
+        <div className="space-y-3">
+          {/* טופס דיווח תשלום במזומן ע"י הספק */}
+          <form
+            onSubmit={handleReportCashPayment}
+            className="bg-white rounded-2xl border border-[#E8D5BE] p-4 space-y-2.5"
+          >
+            <div className="text-xs font-extrabold text-slate-900">
+              דיווח על תשלום במזומן
+            </div>
+            <p className="text-[11px] text-slate-500">
+              התשלום יישמר בסטטוס ״ממתין לאישור״ ויקוזז מהיתרה המצטברת מיד עם אישור המנהל.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <input
+                type="number"
+                inputMode="decimal"
+                min="1"
+                step="any"
+                required
+                dir="ltr"
+                value={cashAmount}
+                onChange={(e) => setCashAmount(e.target.value)}
+                placeholder="סכום ששולם במזומן (₪)"
+                className="px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm font-bold tabular-nums"
+              />
+              <input
+                type="text"
+                value={cashNotes}
+                onChange={(e) => setCashNotes(e.target.value)}
+                placeholder="הערה (אופציונלי)"
+                className="px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={submittingCash}
+              className="w-full py-2.5 rounded-xl bg-[#1E242B] hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-extrabold"
+            >
+              {submittingCash ? 'שולח דיווח...' : 'דווח על תשלום במזומן'}
+            </button>
+          </form>
+
+          {/* היסטוריית תשלומים עם סטטוס ממתין לאישור / אושר */}
+          <div className="bg-white rounded-2xl border border-[#E8D5BE] overflow-hidden">
+            <div className="px-4 py-2.5 bg-[#FAF6F0] border-b border-[#E8D5BE] text-xs font-extrabold text-slate-800">
+              היסטוריית תשלומים ({payments.length})
+            </div>
+
+            {payments.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-400">
+                טרם נרשמו תשלומים.
+              </div>
+            ) : (
+              <div className="divide-y divide-[#F1E6D8]">
+                {payments.map((rep) => {
+                  const isPending = rep.status === 'pending';
+                  return (
+                    <div
+                      key={rep.id}
+                      className="px-4 py-3 flex items-center justify-between gap-2 text-xs tabular-nums"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-extrabold text-sm text-slate-900">
+                            {formatILS(rep.amount)}
+                          </span>
+                          {isPending ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-extrabold">
+                              <Clock className="w-3 h-3" />
+                              <span>ממתין לאישור</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-800 text-[10px] font-extrabold">
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>אושר</span>
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {formatHebrewDate(rep.created_at.slice(0, 10))}
+                          {rep.notes ? ` · ${rep.notes}` : ''}
+                        </div>
+                      </div>
+
+                      {isPending && canApprovePayments && (
+                        <button
+                          type="button"
+                          disabled={approvingId === rep.id}
+                          onClick={() => void handleApprovePayment(rep.id)}
+                          className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold shrink-0"
+                        >
+                          {approvingId === rep.id ? 'מאשר...' : '✓ אשר תשלום'}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
       )}
     </div>
   );
-
-  if (isPublicLinkMode) {
-    return (
-      <div className="min-h-screen bg-[#FAF6F0] text-[#1E242B]">
-        <header className="sticky top-0 z-40 bg-[#1E242B] text-white px-4 py-3.5 shadow-md">
-          <div className="max-w-3xl mx-auto flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-[#C85A17] flex items-center justify-center">
-                <Flame className="w-5 h-5 text-white" />
-              </div>
-              <div>
-                <h1 className="font-serif text-lg font-extrabold">{APP_BRAND_NAME}</h1>
-                <p className="text-xs text-amber-300">כרטסת ספק · {supplierName}</p>
-              </div>
-            </div>
-          </div>
-        </header>
-        <main className="max-w-3xl mx-auto p-4">{content}</main>
-      </div>
-    );
-  }
-
-  return content;
 }

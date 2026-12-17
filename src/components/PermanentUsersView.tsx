@@ -196,7 +196,8 @@ export function PermanentUsersView() {
   };
 
   const handleSendWhatsAppLogin = (u: User) => {
-    const appUrl = getAppBaseUrl();
+    const baseUrl = getAppBaseUrl();
+    const appUrl = u.role === 'supplier' ? `${baseUrl}#/vendor` : baseUrl;
     const loginIdentifier = u.phone || u.name;
     const pwLine = u.mustChangePassword
       ? 'סיסמה ראשונית: *20272027*\n(בכניסה הראשונה תתבקש לבחור סיסמה אישית חדשה)'

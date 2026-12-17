@@ -146,6 +146,19 @@ export interface OrderItemSnapshot {
 
 export type PaymentMethod = 'cash' | 'paybox' | 'transfer';
 
+export interface SupplierPaymentReport {
+  id: number;
+  supplier_id: number;
+  supplier_name: string;
+  amount: number;
+  payment_method: PaymentMethod;
+  status: 'pending' | 'approved';
+  notes: string;
+  created_at: string;
+  approved_at?: string | null;
+  approved_by?: string | null;
+}
+
 export interface Transaction {
   id: number;
   date: string;
