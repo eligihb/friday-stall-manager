@@ -110,6 +110,7 @@ interface LocalDb {
   wastePctV229?: boolean;
   supplierGiatV234?: boolean;
   catalogUnifiedV236?: boolean;
+  catalogV2361?: boolean;
   settings: BusinessSettings;
 }
 
@@ -1028,6 +1029,31 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     }
 
     db.catalogUnifiedV236 = true;
+    dbMutated = true;
+  }
+
+  // מיגרציה v2.36.1: תמחור מדויק לסאלוף/לחוח (₪6 בודד, ₪18 שלישייה, ₪27 חמישייה רגיל / ₪22 מוקדמת)
+  // ואכיפה ש"מגש" (tray) קיים בלעדית בג'חנון
+  if (!db.catalogV2361) {
+    for (const p of db.products) {
+      const name = p.name.trim();
+      const isJachnun = name.includes("ג'חנון") || name.includes('גחנון');
+      if (p.sale_format === 'tray' && !isJachnun) {
+        p.sale_format = 'pack';
+      }
+
+      if (p.sku === 'SAL-1' || p.sku === 'LAH-1') {
+        p.customer_price = 6;
+        p.preorder_price = 6;
+      } else if (p.sku === 'SAL-P3' || p.sku === 'LAH-P3') {
+        p.customer_price = 18;
+        p.preorder_price = 18;
+      } else if (p.sku === 'SAL-P5' || p.sku === 'LAH-P5') {
+        p.customer_price = 27;
+        p.preorder_price = 22;
+      }
+    }
+    db.catalogV2361 = true;
     dbMutated = true;
   }
 
@@ -2018,8 +2044,15 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     if (rawSku && db.products.some((p) => (p.sku || '').toUpperCase() === rawSku)) {
       throwErr(`מזהה מוצר (SKU) "${rawSku}" כבר קיים במערכת`, 409);
     }
+    const isJachnun = name.includes("ג'חנון") || name.includes('גחנון');
     const sale_format: SaleFormat =
-      body.sale_format === 'pack' || body.sale_format === 'tray' ? body.sale_format : 'unit';
+      body.sale_format === 'tray'
+        ? isJachnun
+          ? 'tray'
+          : 'pack'
+        : body.sale_format === 'pack'
+        ? 'pack'
+        : 'unit';
     const rawBaseId = body.base_product_id ? Number(body.base_product_id) : null;
     const base_product_id =
       sale_format !== 'unit' && rawBaseId && db.products.some((p) => p.id === rawBaseId)
@@ -2161,8 +2194,15 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         prod.name = cleanName;
       }
       if (body.sale_format !== undefined) {
+        const isJachnun = prod.name.includes("ג'חנון") || prod.name.includes('גחנון');
         prod.sale_format =
-          body.sale_format === 'pack' || body.sale_format === 'tray' ? body.sale_format : 'unit';
+          body.sale_format === 'tray'
+            ? isJachnun
+              ? 'tray'
+              : 'pack'
+            : body.sale_format === 'pack'
+            ? 'pack'
+            : 'unit';
       }
       if (body.base_product_id !== undefined || prod.sale_format === 'unit') {
         if (prod.sale_format === 'unit') {
@@ -2340,7 +2380,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       recipient_name = me.name;
       tier = 'supplier_price';
     } else {
-      order_type = body.order_type === 'supplier' || body.order_type === 'charity' ? body.order_type : 'customer';
+      order_type =
+        body.order_type === 'supplier' ||
+        body.order_type === 'charity' ||
+        body.order_type === 'special_sale'
+          ? body.order_type
+          : 'customer';
       user_id = body.user_id ? Number(body.user_id) : null;
       const subEntId =
         order_type === 'charity' && body.subsidized_entity_id ? Number(body.subsidized_entity_id) : null;
