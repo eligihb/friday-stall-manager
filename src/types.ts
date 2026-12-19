@@ -36,13 +36,19 @@ export interface User {
 }
 
 export type WasteType = 'none' | 'full' | 'partial';
+export type SaleFormat = 'unit' | 'pack' | 'tray';
 
 export interface Product {
   id: number;
+  sku?: string;
   name: string;
+  sale_format?: SaleFormat;
+  base_product_id?: number | null;
+  units_per_pack?: number;
   cost_price?: number;
   supplier_price?: number;
   preorder_price?: number;
+  subsidized_price?: number;
   customer_price?: number;
   image_url?: string | null;
   sort_order?: number;
@@ -53,7 +59,11 @@ export interface Product {
 
 export interface AdminProduct {
   id: number;
+  sku?: string;
   name: string;
+  sale_format?: SaleFormat;
+  base_product_id?: number | null;
+  units_per_pack?: number;
   cost_price: number;
   supplier_price: number;
   preorder_price: number;
@@ -74,6 +84,7 @@ export interface ProductPriceHistoryEntry {
   cost_price: number;
   supplier_price: number;
   preorder_price: number;
+  subsidized_price?: number;
   customer_price: number;
   created_at: string;
 }

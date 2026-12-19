@@ -8,6 +8,7 @@ import type {
   OrderType,
   PaymentMethod,
   ProductPriceHistoryEntry,
+  SaleFormat,
   SupplierPaymentReport,
   Transaction,
   User,
@@ -108,6 +109,7 @@ interface LocalDb {
   catalogUpdatedV228?: boolean;
   wastePctV229?: boolean;
   supplierGiatV234?: boolean;
+  catalogUnifiedV236?: boolean;
   settings: BusinessSettings;
 }
 
@@ -738,11 +740,302 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     dbMutated = true;
   }
 
+  // מיגרציה v2.36.0: מקור אמת יחיד למוצרים ומחירון — SKU, תצורת מכירה (יחידה/מארז/מגש), base_product_id, units_per_pack, 4 רמות מחיר ומארזים
+  if (!db.catalogUnifiedV236) {
+    let legacySubPrices: Record<string, number> = {};
+    try {
+      const rawSub = safeGetItem('fsm_product_subsidized_prices');
+      if (rawSub) legacySubPrices = JSON.parse(rawSub) || {};
+    } catch {
+      // ignore
+    }
+
+    const findBase = (pred: (n: string) => boolean) =>
+      db.products.find((p) => !p.base_product_id && pred(p.name.trim())) || null;
+
+    const lahohBase = findBase((n) => n === 'לחוח');
+    const salufBase = findBase((n) => n === 'סאלוף' || n === 'סלוף');
+    const lafaBase = findBase((n) => n === 'לאפה');
+    const kubaneBase = findBase((n) => n === 'קובנה');
+    const kubanitBase = findBase((n) => n === 'קובנית' || n === 'כובנית');
+    const zalabiaBase = findBase((n) => n === 'זלביה');
+    const pitaZaatarBase = findBase((n) => n === 'פיתה זעתר');
+    const falafelBase = findBase((n) => n.includes('פלאפל'));
+    const jachnunBase = findBase((n) => n === "ג'חנון" || n === 'גחנון');
+    const frenaSmallBase = findBase((n) => n === 'פרנה' || n === 'פרנה קטנה');
+    const frenaLargeBase = findBase((n) => n === 'פרנה גדולה');
+    const frenaGarlicBase = findBase((n) => n === 'פרנה שום' || n === 'פיתה שום');
+    const shugBase = findBase((n) => n === 'סחוג');
+    const hilbe250Base = findBase((n) => n.includes('חילבה') && n.includes('250'));
+    const hilbe500Base = findBase((n) => n.includes('חילבה') && n.includes('500'));
+
+    const assignBaseMeta = (p: AdminProduct | null, sku: string, format: SaleFormat = 'unit', units = 1) => {
+      if (!p) return;
+      if (!p.sku) p.sku = sku;
+      if (!p.sale_format) p.sale_format = format;
+      if (!p.units_per_pack) p.units_per_pack = units;
+      if (p.base_product_id === undefined) p.base_product_id = null;
+      if (p.waste_percentage === undefined || p.waste_percentage === null) {
+        p.waste_percentage = getDefaultWastePercentage(p.name);
+      }
+      if (p.subsidized_price === undefined || p.subsidized_price === null) {
+        const leg = legacySubPrices[String(p.id)];
+        p.subsidized_price = leg !== undefined && !Number.isNaN(Number(leg)) ? Number(leg) : p.cost_price;
+      }
+    };
+
+    assignBaseMeta(lahohBase, 'LAH-1');
+    assignBaseMeta(salufBase, 'SAL-1');
+    assignBaseMeta(lafaBase, 'LAF-1');
+    assignBaseMeta(kubaneBase, 'KUB-1');
+    assignBaseMeta(kubanitBase, 'KUBN-1');
+    assignBaseMeta(zalabiaBase, 'ZAL-1');
+    assignBaseMeta(pitaZaatarBase, 'PITA-Z-1');
+    assignBaseMeta(falafelBase, 'FAL-P10', 'pack', 10);
+    assignBaseMeta(jachnunBase, 'JAC-1');
+    assignBaseMeta(frenaSmallBase, 'FRN-S-1');
+    assignBaseMeta(frenaLargeBase, 'FRN-L-1');
+    assignBaseMeta(frenaGarlicBase, 'PITA-G-1');
+    assignBaseMeta(shugBase, 'SHUG-1');
+    assignBaseMeta(hilbe250Base, 'HIL-250');
+    assignBaseMeta(hilbe500Base, 'HIL-500');
+
+    // שיוך או יצירה של כל מארזי המחירון העתידי (מקושרים למוצר הבסיס עם units_per_pack מדויק)
+    const packDefinitions: Array<{
+      sku: string;
+      name: string;
+      aliases?: string[];
+      sale_format: SaleFormat;
+      base: AdminProduct | null;
+      units_per_pack: number;
+      cost_price: number;
+      supplier_price: number;
+      preorder_price: number;
+      customer_price: number;
+      subsidized_price: number;
+    }> = [
+      {
+        sku: 'SAL-P3',
+        name: 'סאלוף — מארז 3',
+        sale_format: 'pack',
+        base: salufBase,
+        units_per_pack: 3,
+        cost_price: 7.5,
+        supplier_price: 11.1,
+        preorder_price: 12,
+        customer_price: 13,
+        subsidized_price: 7.5,
+      },
+      {
+        sku: 'SAL-P5',
+        name: 'סאלוף — מארז 5',
+        sale_format: 'pack',
+        base: salufBase,
+        units_per_pack: 5,
+        cost_price: 12.5,
+        supplier_price: 18.5,
+        preorder_price: 20,
+        customer_price: 25,
+        subsidized_price: 12.5,
+      },
+      {
+        sku: 'LAH-P3',
+        name: 'לחוח — מארז 3',
+        sale_format: 'pack',
+        base: lahohBase,
+        units_per_pack: 3,
+        cost_price: 7.5,
+        supplier_price: 11.1,
+        preorder_price: 12,
+        customer_price: 13,
+        subsidized_price: 7.5,
+      },
+      {
+        sku: 'LAH-P5',
+        name: 'לחוח — מארז 5',
+        sale_format: 'pack',
+        base: lahohBase,
+        units_per_pack: 5,
+        cost_price: 12.5,
+        supplier_price: 18.5,
+        preorder_price: 20,
+        customer_price: 25,
+        subsidized_price: 12.5,
+      },
+      {
+        sku: 'JAC-T5',
+        name: "ג'חנון — מגש 5",
+        sale_format: 'tray',
+        base: jachnunBase,
+        units_per_pack: 5,
+        cost_price: 25,
+        supplier_price: 35,
+        preorder_price: 40,
+        customer_price: 45,
+        subsidized_price: 25,
+      },
+      {
+        sku: 'ZAL-P3',
+        name: 'זלביה — מארז 3',
+        aliases: ['מארז זלביה'],
+        sale_format: 'pack',
+        base: zalabiaBase,
+        units_per_pack: 3,
+        cost_price: 7.0,
+        supplier_price: 9.5,
+        preorder_price: 12,
+        customer_price: 12,
+        subsidized_price: 7.0,
+      },
+      {
+        sku: 'FRN-S-P3',
+        name: 'פרנה קטנה — מארז 3',
+        sale_format: 'pack',
+        base: frenaSmallBase,
+        units_per_pack: 3,
+        cost_price: 6.9,
+        supplier_price: 6.9,
+        preorder_price: 12,
+        customer_price: 12,
+        subsidized_price: 6.9,
+      },
+      {
+        sku: 'FRN-L-P2',
+        name: 'פרנה גדולה — מארז 2',
+        sale_format: 'pack',
+        base: frenaLargeBase,
+        units_per_pack: 2,
+        cost_price: 10.0,
+        supplier_price: 18.0,
+        preorder_price: 25,
+        customer_price: 25,
+        subsidized_price: 10.0,
+      },
+      {
+        sku: 'PITA-Z-P3',
+        name: 'פיתה זעתר — מארז 3',
+        aliases: ['מארז פיתה זעתר'],
+        sale_format: 'pack',
+        base: pitaZaatarBase,
+        units_per_pack: 3,
+        cost_price: 6.6,
+        supplier_price: 9.99,
+        preorder_price: 12,
+        customer_price: 12,
+        subsidized_price: 6.6,
+      },
+      {
+        sku: 'PITA-G-P3',
+        name: 'פיתה שום — מארז 3',
+        aliases: ['מארז לחם שום'],
+        sale_format: 'pack',
+        base: frenaGarlicBase || pitaZaatarBase,
+        units_per_pack: 3,
+        cost_price: 6.5,
+        supplier_price: 9.5,
+        preorder_price: 12,
+        customer_price: 12,
+        subsidized_price: 6.5,
+      },
+      {
+        sku: 'PITA-S-P3',
+        name: 'פיתה שומשום — מארז 3',
+        aliases: ['מארז פיתה שומשום'],
+        sale_format: 'pack',
+        base: pitaZaatarBase,
+        units_per_pack: 3,
+        cost_price: 6.6,
+        supplier_price: 9.99,
+        preorder_price: 12,
+        customer_price: 12,
+        subsidized_price: 6.6,
+      },
+    ];
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    for (const def of packDefinitions) {
+      const namesToMatch = [def.name, ...(def.aliases || [])];
+      const existing = db.products.find(
+        (p) => p.sku === def.sku || namesToMatch.includes(p.name.trim())
+      );
+      if (existing) {
+        if (!existing.sku) existing.sku = def.sku;
+        existing.sale_format = def.sale_format;
+        existing.base_product_id = def.base ? def.base.id : null;
+        existing.units_per_pack = def.units_per_pack;
+        if (existing.waste_percentage === undefined || existing.waste_percentage === null) {
+          existing.waste_percentage = def.base?.waste_percentage ?? getDefaultWastePercentage(existing.name);
+        }
+        if (existing.subsidized_price === undefined || existing.subsidized_price === null) {
+          existing.subsidized_price = def.subsidized_price;
+        }
+      } else {
+        const nextId = Math.max(
+          Number(db.nextIds.products) || 1,
+          db.products.reduce((m, p) => Math.max(m, Number(p.id) || 0), 0) + 1
+        );
+        db.nextIds.products = nextId + 1;
+        const nextSort =
+          db.products.reduce((m, p) => Math.max(m, Number(p.sort_order ?? p.id) || 0), 0) + 1;
+        const createdPack: AdminProduct = {
+          id: nextId,
+          sku: def.sku,
+          name: def.name,
+          sale_format: def.sale_format,
+          base_product_id: def.base ? def.base.id : null,
+          units_per_pack: def.units_per_pack,
+          cost_price: def.cost_price,
+          supplier_price: def.supplier_price,
+          preorder_price: def.preorder_price,
+          customer_price: def.customer_price,
+          subsidized_price: def.subsidized_price,
+          waste_percentage: def.base?.waste_percentage ?? getDefaultWastePercentage(def.name),
+          sort_order: nextSort,
+          is_active: true,
+        };
+        db.products.push(createdPack);
+        db.product_price_history!.push({
+          id: db.nextIds.price_history!++,
+          product_id: createdPack.id,
+          effective_date: '2020-01-01',
+          cost_price: createdPack.cost_price,
+          supplier_price: createdPack.supplier_price,
+          preorder_price: createdPack.preorder_price,
+          subsidized_price: createdPack.subsidized_price,
+          customer_price: createdPack.customer_price,
+          created_at: todayStr,
+        });
+      }
+    }
+
+    // השלמת שדות חסרים לכל מוצר מותאם אישית אחר שקיים במאגר
+    for (const p of db.products) {
+      if (!p.sku) p.sku = `PRD-${p.id}`;
+      if (!p.sale_format) {
+        p.sale_format = p.name.includes('מגש') ? 'tray' : p.name.includes('מארז') ? 'pack' : 'unit';
+      }
+      if (!p.units_per_pack || p.units_per_pack < 1) {
+        p.units_per_pack = 1;
+      }
+      if (p.base_product_id === undefined) p.base_product_id = null;
+      if (p.waste_percentage === undefined || p.waste_percentage === null) {
+        p.waste_percentage = getDefaultWastePercentage(p.name);
+      }
+      if (p.subsidized_price === undefined || p.subsidized_price === null) {
+        const leg = legacySubPrices[String(p.id)];
+        p.subsidized_price = leg !== undefined && !Number.isNaN(Number(leg)) ? Number(leg) : p.cost_price;
+      }
+    }
+
+    db.catalogUnifiedV236 = true;
+    dbMutated = true;
+  }
+
   if (dbMutated) {
     saveDb(db, false, false);
   }
 
-  // --- PUBLIC STOREFRONT (ללא התחברות) ---
+  // --- PUBLIC STOREFRONT (ללא התחברות — מחיר עלות ומחיר סבסוד חסויים לחלוטין) ---
   const sortProducts = (list: AdminProduct[]) =>
     [...list].sort((a, b) => (a.sort_order ?? a.id) - (b.sort_order ?? b.id) || a.id - b.id);
 
@@ -755,7 +1048,11 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         .filter((p) => p.is_active)
         .map((p) => ({
           id: p.id,
+          sku: p.sku || `PRD-${p.id}`,
           name: p.name,
+          sale_format: p.sale_format || 'unit',
+          base_product_id: p.base_product_id ?? null,
+          units_per_pack: p.units_per_pack ?? 1,
           preorder_price: p.preorder_price,
           customer_price: p.customer_price,
           image_url: p.image_url || null,
@@ -1658,7 +1955,11 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
               : Number(p.customer_price) || 0;
           return {
             id: p.id,
+            sku: p.sku || `PRD-${p.id}`,
             name: p.name,
+            sale_format: p.sale_format || 'unit',
+            base_product_id: p.base_product_id ?? null,
+            units_per_pack: p.units_per_pack ?? 1,
             supplier_price: effectiveVendorPrice,
             image_url: p.image_url || null,
             sort_order: p.sort_order ?? p.id,
@@ -1670,7 +1971,11 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     return {
       products: active.map((p) => ({
         id: p.id,
+        sku: p.sku || `PRD-${p.id}`,
         name: p.name,
+        sale_format: p.sale_format || 'unit',
+        base_product_id: p.base_product_id ?? null,
+        units_per_pack: p.units_per_pack ?? 1,
         preorder_price: p.preorder_price,
         customer_price: p.customer_price,
         image_url: p.image_url || null,
@@ -1708,14 +2013,46 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       db.products.reduce((m, p) => Math.max(m, Number(p.id) || 0), 0) + 1
     );
     db.nextIds.products = nextUniqueId + 1;
+    const rawSku = String(body.sku || '').trim().toUpperCase();
+    const sku = rawSku || `PRD-${nextUniqueId}`;
+    if (rawSku && db.products.some((p) => (p.sku || '').toUpperCase() === rawSku)) {
+      throwErr(`מזהה מוצר (SKU) "${rawSku}" כבר קיים במערכת`, 409);
+    }
+    const sale_format: SaleFormat =
+      body.sale_format === 'pack' || body.sale_format === 'tray' ? body.sale_format : 'unit';
+    const rawBaseId = body.base_product_id ? Number(body.base_product_id) : null;
+    const base_product_id =
+      sale_format !== 'unit' && rawBaseId && db.products.some((p) => p.id === rawBaseId)
+        ? rawBaseId
+        : null;
+    const units_per_pack =
+      sale_format === 'unit' ? 1 : Math.max(1, Math.round(Number(body.units_per_pack) || 1));
+    const cost_price = Math.max(0, Number(body.cost_price || 0));
+    const supplier_price = Math.max(0, Number(body.supplier_price || 0));
+    const customer_price = Math.max(0, Number(body.customer_price ?? body.preorder_price ?? 0));
+    const preorder_price = Math.max(0, Number(body.preorder_price ?? customer_price));
+    const subsidized_price =
+      body.subsidized_price !== undefined
+        ? Math.max(0, Number(body.subsidized_price || 0))
+        : cost_price;
+    const waste_percentage =
+      body.waste_percentage !== undefined
+        ? Math.max(0, Math.min(100, Math.round(Number(body.waste_percentage) || 0)))
+        : getDefaultWastePercentage(name);
     const nextSortOrder = db.products.reduce((m, p) => Math.max(m, Number(p.sort_order ?? p.id) || 0), 0) + 1;
     const prod: AdminProduct = {
       id: nextUniqueId,
+      sku,
       name,
-      cost_price: Number(body.cost_price || 0),
-      supplier_price: Number(body.supplier_price || 0),
-      preorder_price: Number(body.preorder_price || 0),
-      customer_price: Number(body.customer_price || 0),
+      sale_format,
+      base_product_id,
+      units_per_pack,
+      cost_price,
+      supplier_price,
+      preorder_price,
+      subsidized_price,
+      customer_price,
+      waste_percentage,
       image_url: body.image_url ? String(body.image_url).trim() : null,
       sort_order: nextSortOrder,
       is_active: body.is_active !== undefined ? Boolean(body.is_active) : true,
@@ -1728,10 +2065,22 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       cost_price: prod.cost_price,
       supplier_price: prod.supplier_price,
       preorder_price: prod.preorder_price,
+      subsidized_price: prod.subsidized_price,
       customer_price: prod.customer_price,
       created_at: new Date().toISOString().slice(0, 10),
     });
-    saveDb(db);
+    appendActivityLog(
+      {
+        actorId: me.id,
+        actorName: me.name,
+        actorRole: me.role,
+        action: 'הוספת מוצר למחירון',
+        targetLabel: `${prod.name} (${prod.sku})`,
+      },
+      false
+    );
+    saveDb(db, false);
+    await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
     return { product: prod } as T;
   }
 
@@ -1749,20 +2098,26 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     }
     if (prodMatch[2] === '/toggle' && method === 'PATCH') {
       prod.is_active = !prod.is_active;
-      saveDb(db);
+      saveDb(db, false);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
       return { product: prod } as T;
     }
     if (method === 'PUT') {
       const today = new Date().toISOString().slice(0, 10);
       const effective_date = String(body.effective_date || today).slice(0, 10);
-      const nextCost = body.cost_price !== undefined ? Number(body.cost_price) : prod.cost_price;
-      const nextSup = body.supplier_price !== undefined ? Number(body.supplier_price) : prod.supplier_price;
-      const nextPre = body.preorder_price !== undefined ? Number(body.preorder_price) : prod.preorder_price;
-      const nextCust = body.customer_price !== undefined ? Number(body.customer_price) : prod.customer_price;
+      const nextCost = body.cost_price !== undefined ? Math.max(0, Number(body.cost_price)) : prod.cost_price;
+      const nextSup = body.supplier_price !== undefined ? Math.max(0, Number(body.supplier_price)) : prod.supplier_price;
+      const nextCust = body.customer_price !== undefined ? Math.max(0, Number(body.customer_price)) : prod.customer_price;
+      const nextPre = body.preorder_price !== undefined ? Math.max(0, Number(body.preorder_price)) : prod.preorder_price;
+      const nextSub =
+        body.subsidized_price !== undefined
+          ? Math.max(0, Number(body.subsidized_price))
+          : prod.subsidized_price ?? prod.cost_price;
       const pricesChanged =
         nextCost !== prod.cost_price ||
         nextSup !== prod.supplier_price ||
         nextPre !== prod.preorder_price ||
+        nextSub !== (prod.subsidized_price ?? prod.cost_price) ||
         nextCust !== prod.customer_price;
 
       if (pricesChanged) {
@@ -1773,6 +2128,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
           existingHist.cost_price = nextCost;
           existingHist.supplier_price = nextSup;
           existingHist.preorder_price = nextPre;
+          existingHist.subsidized_price = nextSub;
           existingHist.customer_price = nextCust;
         } else {
           db.product_price_history!.push({
@@ -1782,13 +2138,45 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             cost_price: nextCost,
             supplier_price: nextSup,
             preorder_price: nextPre,
+            subsidized_price: nextSub,
             customer_price: nextCust,
             created_at: today,
           });
         }
       }
 
-      if (body.name !== undefined) prod.name = String(body.name).trim();
+      if (body.sku !== undefined) {
+        const nextSku = String(body.sku).trim().toUpperCase() || `PRD-${prod.id}`;
+        if (db.products.some((p) => p.id !== pid && (p.sku || '').toUpperCase() === nextSku)) {
+          throwErr(`מזהה מוצר (SKU) "${nextSku}" כבר בשימוש במוצר אחר`, 409);
+        }
+        prod.sku = nextSku;
+      }
+      if (body.name !== undefined) {
+        const cleanName = String(body.name).trim();
+        if (!cleanName) throwErr('יש להזין שם מוצר', 400);
+        if (db.products.some((p) => p.id !== pid && p.name.trim() === cleanName)) {
+          throwErr('מוצר אחר בשם זה כבר קיים במחירון', 409);
+        }
+        prod.name = cleanName;
+      }
+      if (body.sale_format !== undefined) {
+        prod.sale_format =
+          body.sale_format === 'pack' || body.sale_format === 'tray' ? body.sale_format : 'unit';
+      }
+      if (body.base_product_id !== undefined || prod.sale_format === 'unit') {
+        if (prod.sale_format === 'unit') {
+          prod.base_product_id = null;
+          prod.units_per_pack = 1;
+        } else {
+          const bId = body.base_product_id ? Number(body.base_product_id) : null;
+          prod.base_product_id =
+            bId && bId !== pid && db.products.some((p) => p.id === bId) ? bId : null;
+        }
+      }
+      if (body.units_per_pack !== undefined && prod.sale_format !== 'unit') {
+        prod.units_per_pack = Math.max(1, Math.round(Number(body.units_per_pack) || 1));
+      }
       if (body.image_url !== undefined) prod.image_url = String(body.image_url || '').trim() || null;
       if (body.is_active !== undefined) prod.is_active = Boolean(body.is_active);
       if (body.waste_percentage !== undefined) {
@@ -1799,9 +2187,21 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         prod.cost_price = nextCost;
         prod.supplier_price = nextSup;
         prod.preorder_price = nextPre;
+        prod.subsidized_price = nextSub;
         prod.customer_price = nextCust;
       }
-      saveDb(db);
+      appendActivityLog(
+        {
+          actorId: me.id,
+          actorName: me.name,
+          actorRole: me.role,
+          action: 'עדכון מוצר במחירון',
+          targetLabel: `${prod.name} (${prod.sku || pid})`,
+        },
+        false
+      );
+      saveDb(db, false);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
       return { product: prod, scheduled: !applyNow, effective_date } as T;
     }
     if (method === 'DELETE' && !prodMatch[2]) {
@@ -1812,11 +2212,15 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
           409
         );
       }
+      for (const child of db.products) {
+        if (child.base_product_id === pid) child.base_product_id = null;
+      }
       db.products = db.products.filter((p) => p.id !== pid);
       db.product_price_history = (db.product_price_history || []).filter((h) => h.product_id !== pid);
       db.friday_inventory = db.friday_inventory.filter((fi) => fi.product_id !== pid);
       db.waste_logs = (db.waste_logs || []).filter((w) => w.product_id !== pid);
-      saveDb(db);
+      saveDb(db, false);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
       return { ok: true } as T;
     }
   }
@@ -2981,17 +3385,21 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     );
     const orderTypeById = new Map(friOrders.map((o) => [o.id, o.order_type]));
     const items = sortProducts(db.products)
-      .filter((p) => p.is_active)
+      .filter((p) => p.is_active && !p.base_product_id)
       .map((p) => {
         let supplier_qty = 0;
         let customer_qty = 0;
         let charity_qty = 0;
         for (const oi of db.order_items) {
-          if (oi.product_id !== p.id) continue;
+          const itemProd = prodMap.get(oi.product_id);
+          const resolvedBaseId = itemProd?.base_product_id || oi.product_id;
+          if (resolvedBaseId !== p.id) continue;
+          const mult = itemProd?.base_product_id ? Math.max(1, Number(itemProd.units_per_pack) || 1) : 1;
+          const totalUnits = oi.quantity * mult;
           const ot = orderTypeById.get(oi.order_id);
-          if (ot === 'supplier') supplier_qty += oi.quantity;
-          else if (ot === 'customer') customer_qty += oi.quantity;
-          else if (ot === 'charity') charity_qty += oi.quantity;
+          if (ot === 'supplier') supplier_qty += totalUnits;
+          else if (ot === 'customer') customer_qty += totalUnits;
+          else if (ot === 'charity') charity_qty += totalUnits;
         }
         const extra =
           db.friday_inventory.find((f) => f.friday_date === fri && f.product_id === p.id)?.extra_stall_qty ?? 0;
@@ -3054,17 +3462,21 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       .slice(0, 4);
 
     const items = sortProducts(db.products)
-      .filter((p) => p.is_active)
+      .filter((p) => p.is_active && !p.base_product_id)
       .map((p) => {
         let customer_qty = 0;
         let supplier_qty = 0;
         let package_qty = 0;
         for (const oi of db.order_items) {
-          if (oi.product_id !== p.id) continue;
+          const itemProd = prodMap.get(oi.product_id);
+          const resolvedBaseId = itemProd?.base_product_id || oi.product_id;
+          if (resolvedBaseId !== p.id) continue;
+          const mult = itemProd?.base_product_id ? Math.max(1, Number(itemProd.units_per_pack) || 1) : 1;
+          const totalUnits = oi.quantity * mult;
           const ot = orderTypeById.get(oi.order_id);
-          if (ot === 'customer') customer_qty += oi.quantity;
-          else if (ot === 'supplier') supplier_qty += oi.quantity;
-          else if (ot === 'charity') package_qty += oi.quantity;
+          if (ot === 'customer') customer_qty += totalUnits;
+          else if (ot === 'supplier') supplier_qty += totalUnits;
+          else if (ot === 'charity') package_qty += totalUnits;
         }
         const closed_total = customer_qty + supplier_qty + package_qty;
 

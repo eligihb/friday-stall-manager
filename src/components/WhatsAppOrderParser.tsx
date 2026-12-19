@@ -13,6 +13,7 @@ import {
 import { apiFetch } from '../lib/api';
 import { formatILS, PAYMENT_METHOD_LABELS } from '../lib/format';
 import { getFridayPricingStatus } from '../lib/pricingCutoff';
+import { isProductActiveForPricingMode } from '../lib/storefrontConfig';
 import { filterUsersByNameOrPhone, getPhoneLast4, parseWhatsAppMessage } from '../lib/whatsappParser';
 import type { AdminProduct, OrderType, PaymentMethod, User } from '../types';
 
@@ -117,7 +118,10 @@ export function WhatsAppOrderParser({
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
-  const activeProducts = useMemo(() => products.filter((p) => p.is_active), [products]);
+  const activeProducts = useMemo(
+    () => products.filter((p) => isProductActiveForPricingMode(p)),
+    [products]
+  );
   const productMap = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
   const selectedUser = useMemo(
     () => users.find((u) => String(u.id) === selectedUserId) || null,

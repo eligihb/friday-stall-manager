@@ -308,10 +308,14 @@ export function computeSubsidySettlement(
       totalCost += qty * unitCost;
 
       const customCharge = cfg.perProductCharge[it.product_id];
+      const catalogSubsidized =
+        prod?.subsidized_price !== undefined && !Number.isNaN(Number(prod.subsidized_price))
+          ? Number(prod.subsidized_price)
+          : unitCost;
       const unitBilled =
         customCharge !== undefined && !Number.isNaN(Number(customCharge)) && Number(customCharge) >= 0
           ? Number(customCharge)
-          : unitCost;
+          : catalogSubsidized;
       perProductBilled += qty * unitBilled;
     }
   }

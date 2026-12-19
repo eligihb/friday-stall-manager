@@ -14,6 +14,7 @@ import { formatFridayLabel, formatILS } from '../lib/format';
 import { filterUsersByNameOrPhone, getPhoneLast4 } from '../lib/whatsappParser';
 import { getCurrentHHMM, saveOrderPaymentMeta, type PaymentMethodLabel } from '../lib/paymentMeta';
 import { pushLocalStateToCloud } from '../lib/supabaseSync';
+import { isProductActiveForPricingMode } from '../lib/storefrontConfig';
 import { useFriday } from '../context/FridayContext';
 import type { AdminProduct, OrderType, PaymentMethod, User } from '../types';
 
@@ -80,7 +81,7 @@ export function QuickAdminOrderModal({
       apiFetch<{ users: User[] }>('/api/users'),
     ])
       .then(([prodRes, usrRes]) => {
-        setProducts(prodRes.products.filter((p) => p.is_active));
+        setProducts(prodRes.products.filter((p) => isProductActiveForPricingMode(p)));
         setUsers(usrRes.users.filter((u) => u.role !== 'admin'));
       })
       .catch((err) => {
@@ -304,8 +305,8 @@ export function QuickAdminOrderModal({
             {(
               [
                 ['customer', 'לקוח פרטי'],
-                ['supplier', 'ספק (סיטונאי)'],
-                ['charity', 'מארז מיוחד'],
+                ['supplier', 'לקוח גדול / ספק'],
+                ['charity', 'מסובסד'],
               ] as Array<[OrderType, string]>
             ).map(([typeKey, label]) => (
               <button

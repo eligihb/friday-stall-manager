@@ -14,6 +14,7 @@ import {
   FileText,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { isProductActiveForPricingMode } from '../lib/storefrontConfig';
 import { filterUsersByNameOrPhone, getPhoneLast4 } from '../lib/whatsappParser';
 import {
   formatFridayLabel,
@@ -114,7 +115,7 @@ export function SupplierOrdersPage() {
       const sups = usrRes.users.filter((u) => u.role === 'supplier');
       setSuppliers(sups);
       setRecentSupplierOrders(ordRes.orders);
-      setProducts(prodRes.products.filter((p) => p.is_active));
+      setProducts(prodRes.products.filter((p) => isProductActiveForPricingMode(p)));
       setBizSettings(setRes.settings);
       setSelectedSupplierId((cur) => cur ?? (sups[0]?.id ?? null));
     } catch (err) {

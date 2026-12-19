@@ -22,6 +22,7 @@ import { formatFridayLabel, formatILS, getActiveWeekRange, ORDER_STATUS_LABELS }
 import { isProductInStock, loadStockMap } from '../lib/stockState';
 import {
   DEFAULT_ADMIN_WHATSAPP,
+  SALE_FORMAT_LABELS,
   isCustomerPreorderActive,
   isProductVisibleToCustomers,
   loadStorefrontConfig,
@@ -34,11 +35,15 @@ import {
   type CustomerPaymentChoice,
   type PrepayMethod,
 } from '../components/QuickCustomerPayBox';
-import type { Order, OrderStatus } from '../types';
+import type { Order, OrderStatus, SaleFormat } from '../types';
 
 interface StorefrontProduct {
   id: number;
+  sku?: string;
   name: string;
+  sale_format?: SaleFormat;
+  base_product_id?: number | null;
+  units_per_pack?: number;
   preorder_price: number;
   customer_price: number;
   image_url?: string | null;
@@ -83,6 +88,7 @@ interface CatalogCardItem {
   id: string;
   category: Exclude<MenuCategory, 'all'>;
   emoji: string;
+  imageUrl?: string | null;
   title: string;
   description: string;
   priceSummary: string;
@@ -271,276 +277,183 @@ export function DigitalMenuPage() {
     [data, storefrontCfg]
   );
 
-  // בניית רשימת כרטיסיות מוצר מאוחדות ונקיות (כרטיסייה אחת לכל מוצר)
+  // בניית כרטיסיות תפריט מתוך קטלוג המוצרים בלבד (מקור אמת יחיד — תומך גם במחירון רגיל וגם במחירון מארזים)
   const catalogCards = useMemo<CatalogCardItem[]>(() => {
     const cards: CatalogCardItem[] = [];
-    const find = (fn: (n: string) => boolean) => visibleProducts.find((p) => fn(p.name)) || null;
+    const pricingMode = storefrontCfg.catalogPricingMode || 'standard_unit';
+    const effPriceOf = (p: StorefrontProduct) =>
+      preorderOpen ? p.preorder_price : p.customer_price;
 
-    const saluf = find((n) => n.includes('סאלוף') || n.includes('סלוף'));
-    const lahoh = find((n) => n.includes('לחוח'));
-    const jachnun = find((n) => n.includes("ג'חנון") || n.includes('גחנון'));
-    const ciabatta = find(
-      (n) =>
-        n.includes('מארז פיתה זעתר') ||
-        n.includes('פיתה מלבנית') ||
-        n.includes('מארז לחם שום') ||
-        n.includes('פיתה זעתר') ||
-        n.includes("ג'בטה")
-    );
-    const zalabia = find((n) => n.includes('זלביה'));
-    const hilbeS = find((n) => n.includes('חילבה') && (n.includes('250') || n.includes('קטנ') || n.includes('קטן')));
-    const hilbeL = find((n) => n.includes('חילבה') && (n.includes('500') || n.includes('גדול')));
-
-    if (saluf) {
-      const packPrice = preorderOpen ? 20 : 25;
-      cards.push({
-        id: 'saluf',
-        category: 'pastries',
-        emoji: '🫓',
-        title: 'סאלוף',
-        description: 'פיתה תימנית רכה ואוורירית מהטאבון',
-        priceSummary: preorderOpen
-          ? 'מארז 5 ב-20 ₪ (במקום 25 ₪) | יחידה 5 ₪'
-          : 'מארז 5 ב-25 ₪ | יחידה 5 ₪',
-        promoBadgePct: preorderOpen ? Math.round(((25 - 20) / 25) * 100) : undefined,
-        inStock: isProductInStock(saluf.id, stockMap),
-        options: [
-          {
-            id: 'pack5',
-            label: 'מארז חמישייה (5 יח׳)',
-            sublabel: preorderOpen ? 'מחיר הזמנה מוקדמת' : undefined,
-            price: packPrice,
-            regularPrice: 25,
-            unitsPerQty: 5,
-            productId: saluf.id,
-          },
-          {
-            id: 'single',
-            label: 'יחידה בודדת',
-            price: 5,
-            regularPrice: 5,
-            unitsPerQty: 1,
-            productId: saluf.id,
-          },
-        ],
-      });
-    }
-
-    if (lahoh) {
-      const packPrice = preorderOpen ? 20 : 25;
-      cards.push({
-        id: 'lahoh',
-        category: 'pastries',
-        emoji: '🫓',
-        title: 'לחוח',
-        description: 'לחוח תימני מסורתי ורך במיוחד',
-        priceSummary: preorderOpen
-          ? 'מארז 5 ב-20 ₪ (במקום 25 ₪) | יחידה 5 ₪'
-          : 'מארז 5 ב-25 ₪ | יחידה 5 ₪',
-        promoBadgePct: preorderOpen ? Math.round(((25 - 20) / 25) * 100) : undefined,
-        inStock: isProductInStock(lahoh.id, stockMap),
-        options: [
-          {
-            id: 'pack5',
-            label: 'מארז חמישייה (5 יח׳)',
-            sublabel: preorderOpen ? 'מחיר הזמנה מוקדמת' : undefined,
-            price: packPrice,
-            regularPrice: 25,
-            unitsPerQty: 5,
-            productId: lahoh.id,
-          },
-          {
-            id: 'single',
-            label: 'יחידה בודדת',
-            price: 5,
-            regularPrice: 5,
-            unitsPerQty: 1,
-            productId: lahoh.id,
-          },
-        ],
-      });
-    }
-
-    if (jachnun) {
-      cards.push({
-        id: 'jachnun',
-        category: 'jachnun',
-        emoji: '🍯',
-        title: "ג'חנון ביתי",
-        description: 'ג׳חנון אפוי לילה שלם, חם וריחני לשבת',
-        priceSummary: preorderOpen
-          ? 'מגש 5 ב-40 ₪ | יחידה 8 ₪ (במקום 9 ₪)'
-          : 'מגש 5 ב-45 ₪ | יחידה 9 ₪',
-        promoBadgePct: preorderOpen ? Math.round(((45 - 40) / 45) * 100) : undefined,
-        inStock: isProductInStock(jachnun.id, stockMap),
-        options: [
-          {
-            id: 'tray5',
-            label: 'מגש חמישייה (5 יח׳)',
-            sublabel: preorderOpen ? 'מחיר הזמנה מוקדמת' : undefined,
-            price: preorderOpen ? 40 : 45,
-            regularPrice: 45,
-            unitsPerQty: 5,
-            productId: jachnun.id,
-          },
-          {
-            id: 'single',
-            label: 'יחידה בודדת',
-            sublabel: preorderOpen ? 'מחיר הזמנה מוקדמת' : undefined,
-            price: preorderOpen ? 8 : 9,
-            regularPrice: 9,
-            unitsPerQty: 1,
-            productId: jachnun.id,
-          },
-        ],
-      });
-    }
-
-    if (ciabatta) {
-      cards.push({
-        id: 'ciabatta',
-        category: 'ciabatta',
-        emoji: '🥖',
-        title: "ג'בטה מאורכת בטעמים",
-        description: 'טרייה ופריכה — ניתן לשלב בין טעמי שום, זעתר, שומשום ורגיל!',
-        priceSummary: 'שלישייה 12 ₪ | מבצע: 2 שלישיות ב-20 ₪ | יחידה 5 ₪',
-        promoBadgePct: Math.round(((24 - 20) / 24) * 100),
-        inStock: isProductInStock(ciabatta.id, stockMap),
-        hasFlavors: true,
-        options: [
-          {
-            id: 'trio',
-            label: 'מארז שלישייה (3 יח׳)',
-            sublabel: 'מבצע: 2 מארזים (6 יח׳) ב-20 ₪ — ניתן לשלב טעמים!',
-            price: 12,
-            regularPrice: 12,
-            unitsPerQty: 1,
-            productId: ciabatta.id,
-            mixGroup: 'ciabatta_trio',
-          },
-          {
-            id: 'single',
-            label: 'יחידה בודדת',
-            price: 5,
-            regularPrice: 5,
-            unitsPerQty: 1,
-            productId: ciabatta.id,
-          },
-        ],
-      });
-    }
-
-    if (zalabia) {
-      cards.push({
-        id: 'zalabia',
-        category: 'sweets',
-        emoji: '🍩',
-        title: 'זלביה',
-        description: 'מאפה מטוגן פריך וזהוב — נמכר במארז שלישייה',
-        priceSummary: 'מארז שלישייה 12 ₪ | מבצע: 2 מארזים ב-20 ₪',
-        promoBadgePct: Math.round(((24 - 20) / 24) * 100),
-        inStock: isProductInStock(zalabia.id, stockMap),
-        options: [
-          {
-            id: 'trio',
-            label: 'מארז שלישייה (3 יח׳)',
-            sublabel: 'מבצע: 2 מארזים ב-20 ₪',
-            price: 12,
-            regularPrice: 12,
-            unitsPerQty: 1,
-            productId: zalabia.id,
-            mixGroup: 'zalabia_trio',
-          },
-        ],
-      });
-    }
-
-    if (hilbeS || hilbeL) {
-      const opts: CatalogOption[] = [];
-      if (hilbeS) {
-        opts.push({
-          id: 'small',
-          label: "קטן (250 גר')",
-          price: 12,
-          regularPrice: 12,
-          unitsPerQty: 1,
-          productId: hilbeS.id,
-        });
+    const inferCategoryAndEmoji = (name: string): { category: Exclude<MenuCategory, 'all'>; emoji: string } => {
+      if (name.includes("ג'חנון") || name.includes('גחנון')) return { category: 'jachnun', emoji: '🍯' };
+      if (name.includes("ג'בטה") || name.includes('זעתר') || name.includes('שום') || name.includes('שומשום')) {
+        return { category: 'ciabatta', emoji: '🥖' };
       }
-      if (hilbeL) {
-        opts.push({
-          id: 'large',
-          label: "גדול (500 גר')",
-          price: 20,
-          regularPrice: 20,
-          unitsPerQty: 1,
-          productId: hilbeL.id,
-        });
-      }
-      cards.push({
-        id: 'hilbe',
-        category: 'sweets',
-        emoji: '🥣',
-        title: 'חילבה טרייה',
-        description: 'חילבה תימנית מוקצפת וטרייה',
-        priceSummary: "קטן (250 גר') 12 ₪ | גדול (500 גר') 20 ₪",
-        inStock:
-          (hilbeS ? isProductInStock(hilbeS.id, stockMap) : true) ||
-          (hilbeL ? isProductInStock(hilbeL.id, stockMap) : true),
-        options: opts,
-      });
-    }
-
-    // כל השאר (פרנות, קובנה, סחוג, כובנית וכו')
-    const usedIds = new Set(
-      [saluf?.id, lahoh?.id, jachnun?.id, ciabatta?.id, zalabia?.id, hilbeS?.id, hilbeL?.id].filter(Boolean)
-    );
-    for (const p of visibleProducts) {
-      if (usedIds.has(p.id)) continue;
-      const n = p.name;
       if (
-        n.includes('זלביה') ||
-        n.includes('מארז פיתה') ||
-        n.includes('מארז לחם שום') ||
-        n.includes('פיתה זעתר') ||
-        n.includes('פיתה מלבנית') ||
-        n.includes('חילבה')
+        name.includes('זלביה') ||
+        name.includes('סחוג') ||
+        name.includes('חילבה') ||
+        name.includes('רוטב') ||
+        name.includes('מתוק')
       ) {
-        continue;
+        return {
+          category: 'sweets',
+          emoji: name.includes('חילבה') ? '🥣' : name.includes('זלביה') ? '🍩' : '🌶️',
+        };
       }
-      const isFrena = n.includes('פרנה');
-      const isSweetOrSide =
-        n.includes('סחוג') ||
-        n.includes('רוטב') ||
-        n.includes('סלסה') ||
-        n.includes('מתוק') ||
-        n.includes('עוג') ||
-        n.includes('כבד') ||
-        n.includes('חילבה');
-      cards.push({
-        id: `other_${p.id}`,
-        category: isSweetOrSide ? 'sweets' : 'pastries',
-        emoji: '🥖',
-        title: p.name,
-        description: isFrena ? 'מאפה מרוקאי/תימני טרי וחם מהתנור' : 'טרי וחם מהמאפייה לשבת',
-        priceSummary: formatILS(p.customer_price),
-        inStock: isProductInStock(p.id, stockMap),
-        hasFlavors: n.includes('פרנה גדולה'),
-        options: [
-          {
-            id: 'std',
-            label: p.name,
-            price: p.customer_price,
-            regularPrice: p.customer_price,
-            unitsPerQty: 1,
-            productId: p.id,
-          },
-        ],
+      return { category: 'pastries', emoji: '🫓' };
+    };
+
+    const baseProducts = visibleProducts.filter((p) => !p.base_product_id);
+    const packChildrenByBaseId = new Map<number, StorefrontProduct[]>();
+    if (pricingMode === 'packs') {
+      for (const p of visibleProducts) {
+        if (p.base_product_id) {
+          const arr = packChildrenByBaseId.get(p.base_product_id) || [];
+          arr.push(p);
+          packChildrenByBaseId.set(p.base_product_id, arr);
+        }
+      }
+    }
+
+    const handledIds = new Set<number>();
+
+    for (const base of baseProducts) {
+      handledIds.add(base.id);
+      const children = (packChildrenByBaseId.get(base.id) || []).sort(
+        (a, b) => (a.units_per_pack || 1) - (b.units_per_pack || 1)
+      );
+      for (const ch of children) handledIds.add(ch.id);
+
+      const { category, emoji } = inferCategoryAndEmoji(base.name);
+      const basePrice = effPriceOf(base);
+      const baseRegPrice = Math.max(base.customer_price, basePrice);
+      const baseFormatLabel = SALE_FORMAT_LABELS[base.sale_format || 'unit'];
+      const baseUnits = base.units_per_pack || 1;
+
+      const options: CatalogOption[] = [];
+
+      // אם במצב מארזים ויש מארזים משויכים למוצר הבסיס — מציגים גם את המארזים וגם את היחידה
+      for (const ch of [...children].reverse()) {
+        const chPrice = effPriceOf(ch);
+        const chUnits = Math.max(1, ch.units_per_pack || 1);
+        const fullFromUnits = baseRegPrice * chUnits;
+        const chRegPrice = Math.max(ch.customer_price, fullFromUnits, chPrice);
+        const fmtLbl = SALE_FORMAT_LABELS[ch.sale_format || 'pack'];
+        const isTrioMix =
+          chUnits === 3 &&
+          (ch.name.includes('זעתר') || ch.name.includes('שום') || ch.name.includes('שומשום') || ch.name.includes("ג'בטה"))
+            ? ('ciabatta_trio' as const)
+            : chUnits === 3 && ch.name.includes('זלביה')
+            ? ('zalabia_trio' as const)
+            : undefined;
+
+        options.push({
+          id: `pack_${ch.id}`,
+          label: `${fmtLbl} (${chUnits} יח׳)`,
+          sublabel:
+            chRegPrice > chPrice
+              ? `במקום ${formatILS(chRegPrice)}`
+              : undefined,
+          price: chPrice,
+          regularPrice: chRegPrice,
+          unitsPerQty: 1,
+          productId: ch.id,
+          mixGroup: isTrioMix,
+        });
+      }
+
+      options.push({
+        id: `base_${base.id}`,
+        label:
+          children.length > 0
+            ? baseUnits > 1
+              ? `${baseFormatLabel} (${baseUnits} יח׳)`
+              : 'יחידה בודדת'
+            : base.name,
+        sublabel:
+          baseRegPrice > basePrice ? `מחיר הזמנה מוקדמת (במקום ${formatILS(baseRegPrice)})` : undefined,
+        price: basePrice,
+        regularPrice: baseRegPrice,
+        unitsPerQty: 1,
+        productId: base.id,
       });
+
+      let maxPromoPct = 0;
+      for (const opt of options) {
+        if (opt.regularPrice > opt.price && opt.regularPrice > 0) {
+          const pct = Math.round(((opt.regularPrice - opt.price) / opt.regularPrice) * 100);
+          if (pct > maxPromoPct) maxPromoPct = pct;
+        }
+      }
+
+      const summaryParts =
+        options.length === 1
+          ? [
+              baseRegPrice > basePrice
+                ? `${formatILS(basePrice)} (במקום ${formatILS(baseRegPrice)})`
+                : formatILS(basePrice),
+            ]
+          : options.map((o) => `${o.label}: ${formatILS(o.price)}`);
+
+      cards.push({
+        id: `prod_${base.id}`,
+        category,
+        emoji,
+        imageUrl: base.image_url || children.find((c) => c.image_url)?.image_url || null,
+        title: base.name,
+        description:
+          children.length > 0
+            ? 'בחר יחידה או מארז'
+            : baseUnits > 1
+            ? `${baseFormatLabel} (${baseUnits} יח׳)`
+            : 'טרי מהמאפייה לשבת',
+        priceSummary: summaryParts.join(' | '),
+        promoBadgePct: maxPromoPct > 0 ? maxPromoPct : undefined,
+        inStock:
+          isProductInStock(base.id, stockMap) ||
+          children.some((c) => isProductInStock(c.id, stockMap)),
+        hasFlavors: base.name.includes('פרנה גדולה'),
+        options,
+      });
+    }
+
+    // מארזים עצמאיים במצב מארזים שלמוצר הבסיס שלהם אין שורה גלויה
+    if (pricingMode === 'packs') {
+      for (const p of visibleProducts) {
+        if (handledIds.has(p.id)) continue;
+        const { category, emoji } = inferCategoryAndEmoji(p.name);
+        const price = effPriceOf(p);
+        const reg = Math.max(p.customer_price, price);
+        const units = Math.max(1, p.units_per_pack || 1);
+        const fmtLbl = SALE_FORMAT_LABELS[p.sale_format || 'pack'];
+        const promoPct = reg > price && reg > 0 ? Math.round(((reg - price) / reg) * 100) : 0;
+        cards.push({
+          id: `prod_${p.id}`,
+          category,
+          emoji,
+          imageUrl: p.image_url || null,
+          title: p.name,
+          description: units > 1 ? `${fmtLbl} (${units} יח׳)` : 'טרי מהמאפייה לשבת',
+          priceSummary: reg > price ? `${formatILS(price)} (במקום ${formatILS(reg)})` : formatILS(price),
+          promoBadgePct: promoPct > 0 ? promoPct : undefined,
+          inStock: isProductInStock(p.id, stockMap),
+          options: [
+            {
+              id: `pack_${p.id}`,
+              label: p.name,
+              price,
+              regularPrice: reg,
+              unitsPerQty: 1,
+              productId: p.id,
+            },
+          ],
+        });
+      }
     }
 
     return cards;
-  }, [visibleProducts, preorderOpen, stockMap]);
+  }, [visibleProducts, preorderOpen, stockMap, storefrontCfg.catalogPricingMode]);
 
   const openProductModal = (card: CatalogCardItem) => {
     if (!card.inStock) return;
@@ -1320,9 +1233,17 @@ export function DigitalMenuPage() {
                         }`}
                       >
                         <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                          <div className="w-9 h-9 rounded-xl bg-[#FAF3E8] border border-[#E8D5BE] flex items-center justify-center text-lg shrink-0">
-                            {card.emoji}
-                          </div>
+                          {card.imageUrl ? (
+                            <img
+                              src={card.imageUrl}
+                              alt={card.title}
+                              className="w-9 h-9 rounded-xl object-cover border border-[#E8D5BE] shrink-0"
+                            />
+                          ) : (
+                            <div className="w-9 h-9 rounded-xl bg-[#FAF3E8] border border-[#E8D5BE] flex items-center justify-center text-lg shrink-0">
+                              {card.emoji}
+                            </div>
+                          )}
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <span className="font-extrabold text-sm text-slate-900">{card.title}</span>

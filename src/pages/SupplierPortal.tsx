@@ -12,6 +12,7 @@ import {
   Share2,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { isProductActiveForPricingMode } from '../lib/storefrontConfig';
 import { useAuth } from '../context/AuthContext';
 import {
   formatFridayLabel,
@@ -118,7 +119,7 @@ export function SupplierPortal({
           payments: SupplierPaymentReport[];
         }>(`/api/supplier/portal${qs}`);
         setSupplier(res.supplier);
-        setProducts(res.products || []);
+        setProducts((res.products || []).filter((p) => isProductActiveForPricingMode(p)));
         setOrders(res.orders || []);
         setPayments(res.payments || []);
       }

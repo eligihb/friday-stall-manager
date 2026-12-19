@@ -1,6 +1,14 @@
 import { scheduleCloudPush } from './supabaseSync';
+import type { SaleFormat } from '../types';
 
 export type CustomerPriceMode = 'auto' | 'preorder' | 'stall';
+export type CatalogPricingMode = 'standard_unit' | 'packs';
+
+export const SALE_FORMAT_LABELS: Record<SaleFormat, string> = {
+  unit: 'יחידה',
+  pack: 'מארז',
+  tray: 'מגש',
+};
 
 export const DEFAULT_ADMIN_NAME = 'אליאב מנהל';
 export const DEFAULT_ADMIN_WHATSAPP = '0542452100';
@@ -30,6 +38,7 @@ export const DEFAULT_PAYMENT_PHONE = '054-2452100';
 
 export interface StorefrontConfig {
   customerPriceMode: CustomerPriceMode;
+  catalogPricingMode: CatalogPricingMode;
   hiddenProductIds: Record<number, boolean>;
   menuShareTemplate: string;
   customerOrderTemplate: string;
@@ -66,6 +75,7 @@ export function loadStorefrontConfig(): StorefrontConfig {
       );
       return {
         customerPriceMode: parsed.customerPriceMode || 'auto',
+        catalogPricingMode: parsed.catalogPricingMode === 'packs' ? 'packs' : 'standard_unit',
         hiddenProductIds: parsed.hiddenProductIds || {},
         menuShareTemplate: shareTpl,
         customerOrderTemplate: orderTpl,
@@ -79,6 +89,7 @@ export function loadStorefrontConfig(): StorefrontConfig {
   }
   return {
     customerPriceMode: 'auto',
+    catalogPricingMode: 'standard_unit',
     hiddenProductIds: {},
     menuShareTemplate: DEFAULT_MENU_SHARE_TEMPLATE,
     customerOrderTemplate: DEFAULT_CUSTOMER_ORDER_TEMPLATE,
@@ -113,6 +124,16 @@ export function setProductCustomerVisibility(productId: number, visible: boolean
   const next: StorefrontConfig = { ...cfg, hiddenProductIds: nextHidden };
   saveStorefrontConfig(next);
   return next;
+}
+
+export function isProductActiveForPricingMode(
+  p: { is_active: boolean; base_product_id?: number | null; sale_format?: SaleFormat },
+  mode?: CatalogPricingMode
+): boolean {
+  if (!p.is_active) return false;
+  const effectiveMode = mode || loadStorefrontConfig().catalogPricingMode;
+  if (effectiveMode === 'packs') return true;
+  return !p.base_product_id;
 }
 
 /**

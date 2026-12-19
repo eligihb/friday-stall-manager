@@ -132,19 +132,26 @@ export function CashAndWastePage() {
     void loadData();
   }, [loadData, refreshTick]);
 
-  // --- חישובי שלב 1: טבלת הזמנה קומפקטית לפי נמען (מאפייה / פיצוחי גיאת) ---
+  // --- חישובי שלב 1: טבלת הזמנה קומפקטית (ממיר אוטומטית מארזים/מגשים ליחידות מוצר הבסיס) ---
   const step1Rows = useMemo(() => {
+    const prodById = new Map(products.map((p) => [p.id, p]));
     const charityQtyByProd = new Map<number, number>();
     const fridayQtyByProd = new Map<number, number>();
 
     for (const o of weekOrders) {
       const targetMap = o.order_type === 'charity' ? charityQtyByProd : fridayQtyByProd;
       for (const it of o.items) {
-        targetMap.set(it.product_id, (targetMap.get(it.product_id) || 0) + Number(it.quantity || 0));
+        const itemProd = prodById.get(it.product_id);
+        const resolvedBaseId = itemProd?.base_product_id || it.product_id;
+        const mult = itemProd?.base_product_id ? Math.max(1, Number(itemProd.units_per_pack) || 1) : 1;
+        const units = Number(it.quantity || 0) * mult;
+        targetMap.set(resolvedBaseId, (targetMap.get(resolvedBaseId) || 0) + units);
       }
     }
 
-    return products.map((p) => {
+    return products
+      .filter((p) => !p.base_product_id)
+      .map((p) => {
       const recurringQty = charityQtyByProd.get(p.id) || 0;
       const fridayQty = fridayQtyByProd.get(p.id) || 0;
       const closedTotal = recurringQty + fridayQty;
@@ -379,7 +386,9 @@ export function CashAndWastePage() {
     let weightedWasteCost = 0;
     let savedNextWeekValue = 0;
 
-    const rows = products.map((p) => {
+    const rows = products
+      .filter((p) => !p.base_product_id)
+      .map((p) => {
       const wastePct =
         p.waste_percentage !== undefined && p.waste_percentage !== null
           ? p.waste_percentage

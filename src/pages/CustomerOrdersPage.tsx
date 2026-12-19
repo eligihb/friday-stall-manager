@@ -2,6 +2,7 @@ import React, { useEffect, useState, useMemo, useCallback } from 'react';
 import { Plus, Minus, Search, ChevronDown, ChevronUp, LayoutGrid, List, ArrowDownWideNarrow, RefreshCw, Zap, Trash2, X, Edit3, Share2 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { ensureInitialCloudHydration } from '../lib/supabaseSync';
+import { isProductActiveForPricingMode } from '../lib/storefrontConfig';
 import { filterUsersByNameOrPhone, getPhoneLast4 } from '../lib/whatsappParser';
 import { buildWhatsAppShareUrl, formatOrderWhatsApp } from '../lib/whatsappFormat';
 import {
@@ -120,7 +121,7 @@ export function CustomerOrdersPage() {
       setAllTypesWeekOrders(allTypesRes.orders);
       setDeletedOrders(deletedRes.orders);
       setRecentOrdersHistory(allCustOrdRes.orders);
-      setProducts(prodRes.products.filter((p) => p.is_active));
+      setProducts(prodRes.products.filter((p) => isProductActiveForPricingMode(p)));
       setAllNonAdminUsers(usrRes.users.filter((u) => u.role !== 'admin'));
       setUsers(usrRes.users.filter((u) => u.role === 'customer'));
       setBizSettings(setRes.settings);
