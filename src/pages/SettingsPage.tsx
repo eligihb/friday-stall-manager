@@ -69,12 +69,19 @@ export function SettingsPage() {
   const [newPassword, setNewPassword] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
 
-  // ניהול חשבונות משתמשים קבועים (role: 'staff') — למנהל ראשי בלבד
+  // ניהול כל חשבונות המשתמשים עם גישת כניסה (מנהלים, עובדים, לקוחות גדולים/ספקים)
   const [staffAccounts, setStaffAccounts] = useState<User[]>([]);
   const [staffName, setStaffName] = useState('');
   const [staffPhone, setStaffPhone] = useState('');
+  const [staffRole, setStaffRole] = useState<'admin' | 'staff' | 'supplier'>('staff');
   const [staffPassword, setStaffPassword] = useState('20272027');
   const [savingStaff, setSavingStaff] = useState(false);
+  const [editAccountId, setEditAccountId] = useState<number | null>(null);
+  const [editAccName, setEditAccName] = useState('');
+  const [editAccPhone, setEditAccPhone] = useState('');
+  const [editAccEmail, setEditAccEmail] = useState('');
+  const [editAccRole, setEditAccRole] = useState<'admin' | 'staff' | 'supplier'>('staff');
+  const [savingAccountEdit, setSavingAccountEdit] = useState(false);
   const [resetStaffId, setResetStaffId] = useState<number | null>(null);
   const [resetStaffPw, setResetStaffPw] = useState('');
   const [deleteStaffTarget, setDeleteStaffTarget] = useState<User | null>(null);
@@ -131,10 +138,12 @@ export function SettingsPage() {
       setSettings({ ...extra, ...setRes.settings });
       const allUsers = usrRes.users || [];
       setUsersCount(allUsers.filter((u) => u.role !== 'admin' && u.role !== 'staff').length);
+      const roleRank = (u: User) =>
+        u.id === 1 ? 0 : u.role === 'admin' ? 1 : u.role === 'staff' ? 2 : 3;
       setStaffAccounts(
         allUsers
-          .filter((u) => u.role === 'admin' || u.role === 'staff')
-          .sort((a, b) => (a.id === 1 ? -1 : b.id === 1 ? 1 : a.id - b.id))
+          .filter((u) => u.role === 'admin' || u.role === 'staff' || u.role === 'supplier')
+          .sort((a, b) => roleRank(a) - roleRank(b) || a.id - b.id)
       );
       setError('');
     } catch (err) {
@@ -208,26 +217,70 @@ export function SettingsPage() {
     setError('');
     try {
       const slug = cleanName.toLowerCase().replace(/[^a-z0-9]/g, '') || `user${Date.now()}`;
+      const domain = staffRole === 'supplier' ? 'supplier.local' : 'staff.local';
       await apiFetch('/api/users', {
         method: 'POST',
         body: JSON.stringify({
           name: cleanName,
           phone: cleanPhone,
-          email: `${slug}@staff.local`,
+          email: `${slug}@${domain}`,
           password: cleanPw,
-          role: 'staff',
-          notes: 'חשבון משתמש / מנהל דוכן',
+          role: staffRole,
+          notes:
+            staffRole === 'admin'
+              ? 'מנהל דוכן — הרשאות מלאות'
+              : staffRole === 'supplier'
+              ? 'לקוח גדול / ספק'
+              : 'חשבון משתמש תפעול',
         }),
       });
       setStaffName('');
       setStaffPhone('');
+      setStaffRole('staff');
       setStaffPassword('20272027');
       await loadBase();
-      notify(`✓ חשבון המשתמש "${cleanName}" נוצר (סיסמה ראשונית: ${cleanPw}) וסונכרן לענן`);
+      notify(`✓ החשבון "${cleanName}" נוצר (סיסמה ראשונית: ${cleanPw}) וסונכרן לענן`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה ביצירת חשבון המשתמש');
     } finally {
       setSavingStaff(false);
+    }
+  };
+
+  const startEditAccount = (st: User) => {
+    setEditAccountId(st.id);
+    setEditAccName(st.name || '');
+    setEditAccPhone(st.phone || '');
+    setEditAccEmail(st.email || '');
+    setEditAccRole(st.role === 'admin' || st.role === 'supplier' ? st.role : 'staff');
+    setResetStaffId(null);
+  };
+
+  const handleSaveAccountEdit = async (st: User) => {
+    if (!isSuperAdmin) return;
+    if (!editAccName.trim()) {
+      setError('יש להזין שם');
+      return;
+    }
+    setSavingAccountEdit(true);
+    setError('');
+    try {
+      await apiFetch(`/api/users/${st.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: editAccName.trim(),
+          phone: editAccPhone.trim(),
+          ...(editAccEmail.trim() ? { email: editAccEmail.trim() } : {}),
+          role: st.id === 1 ? 'admin' : editAccRole,
+        }),
+      });
+      setEditAccountId(null);
+      await loadBase();
+      notify(`✓ פרטי המשתמש "${editAccName.trim()}" עודכנו וסונכרנו לענן`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה בעדכון פרטי המשתמש');
+    } finally {
+      setSavingAccountEdit(false);
     }
   };
 
@@ -599,17 +652,17 @@ export function SettingsPage() {
             )}
           </form>
 
-          {/* ניהול חשבונות עובדים (role: 'staff') — למנהל ראשי בלבד */}
+          {/* ניהול כל חשבונות המשתמשים עם כניסה למערכת (מנהלים, עובדים, לקוחות גדולים/ספקים) */}
           {isSuperAdmin && (
             <div className="bg-white rounded-2xl border border-[#E8D5BE] p-4 space-y-3">
               <div className="flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-[#C85A17]" />
                 <div>
                   <div className="text-sm font-extrabold text-slate-900">
-                    חשבונות משתמשים (הרשאות תפעול)
+                    ניהול חשבונות משתמשים וכניסה למערכת
                   </div>
                   <div className="text-xs text-slate-500">
-                    משתמש יכול לתפעל הזמנות, מסובסדות, מאפייה, קופה ופחת — ללא שינוי הגדרות עסק.
+                    הוספה, עריכת שם/טלפון/תפקיד ואיפוס סיסמה לכל המנהלים, העובדים והלקוחות הגדולים (ספקים).
                   </div>
                 </div>
               </div>
@@ -618,7 +671,7 @@ export function SettingsPage() {
                 <div className="border border-[#EFE4D6] rounded-xl divide-y divide-[#F1E6D8]">
                   {staffAccounts.map((st) => (
                     <div key={st.id} className="px-3 py-2.5 space-y-2">
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="min-w-0">
                           <div className="font-bold text-sm text-slate-900 flex items-center gap-1.5 flex-wrap">
                             <span>{st.name}</span>
@@ -630,19 +683,33 @@ export function SettingsPage() {
                               <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-extrabold">
                                 מנהל
                               </span>
+                            ) : st.role === 'supplier' ? (
+                              <span className="px-1.5 py-0.5 rounded bg-purple-50 border border-purple-200 text-purple-800 text-[10px] font-extrabold">
+                                לקוח גדול / ספק
+                              </span>
                             ) : (
                               <span className="px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-800 text-[10px] font-bold">
-                                משתמש
+                                משתמש תפעול
                               </span>
                             )}
                           </div>
-                          <div className="text-[11px] text-slate-500" dir="ltr">
-                            {st.phone ? `טלפון: ${st.phone} · ` : ''}
-                            {st.mustChangePassword ? 'ממתין להחלפת סיסמה בכניסה' : 'סיסמה אישית פעילה'}
+                          <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-1.5" dir="ltr">
+                            <span>{st.phone ? `טלפון: ${st.phone}` : 'ללא טלפון'}</span>
+                            {st.email && <span>· {st.email}</span>}
+                            <span>· {st.mustChangePassword ? 'חובת החלפת סיסמה בכניסה' : 'סיסמה אישית פעילה'}</span>
                           </div>
                         </div>
                         {!(st.id === 1 && currentUser?.id !== 1) && (
-                        <div className="flex items-center gap-1 shrink-0">
+                        <div className="flex items-center gap-1 flex-wrap shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              editAccountId === st.id ? setEditAccountId(null) : startEditAccount(st)
+                            }
+                            className="px-2.5 py-1 rounded-lg border border-sky-300 bg-sky-50 hover:bg-sky-100 text-[11px] font-extrabold text-sky-900"
+                          >
+                            {editAccountId === st.id ? 'סגור עריכה' : 'ערוך פרטים'}
+                          </button>
                           <button
                             type="button"
                             onClick={() => void handleResetStaffPassword(st.id, '20272027')}
@@ -655,6 +722,7 @@ export function SettingsPage() {
                             type="button"
                             onClick={() => {
                               setResetStaffId(resetStaffId === st.id ? null : st.id);
+                              setEditAccountId(null);
                               setResetStaffPw('');
                             }}
                             className="px-2 py-1 rounded-lg border border-[#E8D5BE] bg-[#FAF6F0] text-[11px] font-bold text-slate-700"
@@ -674,6 +742,75 @@ export function SettingsPage() {
                         </div>
                         )}
                       </div>
+
+                      {editAccountId === st.id && (
+                        <div className="p-3 rounded-xl bg-[#FDFBF7] border border-[#E8D5BE] space-y-2">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div>
+                              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">שם מלא</label>
+                              <input
+                                type="text"
+                                value={editAccName}
+                                onChange={(e) => setEditAccName(e.target.value)}
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-[#E8D5BE] bg-white text-xs font-bold"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">טלפון להתחברות</label>
+                              <input
+                                type="tel"
+                                dir="ltr"
+                                value={editAccPhone}
+                                onChange={(e) => setEditAccPhone(e.target.value)}
+                                placeholder="05X-XXX-XXXX"
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-[#E8D5BE] bg-white text-left text-xs font-bold tabular-nums"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">אימייל / מזהה חלופי</label>
+                              <input
+                                type="text"
+                                dir="ltr"
+                                value={editAccEmail}
+                                onChange={(e) => setEditAccEmail(e.target.value)}
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-[#E8D5BE] bg-white text-left text-xs"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">תפקיד והרשאה</label>
+                              <select
+                                disabled={st.id === 1}
+                                value={editAccRole}
+                                onChange={(e) =>
+                                  setEditAccRole(e.target.value as 'admin' | 'staff' | 'supplier')
+                                }
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-[#E8D5BE] bg-white disabled:bg-slate-100 text-xs font-bold"
+                              >
+                                <option value="admin">מנהל (הרשאות מלאות)</option>
+                                <option value="staff">משתמש תפעול</option>
+                                <option value="supplier">לקוח גדול / ספק</option>
+                              </select>
+                            </div>
+                          </div>
+                          <div className="flex justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setEditAccountId(null)}
+                              className="px-3 py-1.5 rounded-lg border border-[#E8D5BE] bg-white text-xs font-bold text-slate-600"
+                            >
+                              ביטול
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingAccountEdit}
+                              onClick={() => void handleSaveAccountEdit(st)}
+                              className="px-4 py-1.5 rounded-lg bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-60 text-white text-xs font-extrabold"
+                            >
+                              {savingAccountEdit ? 'שומר...' : 'שמור שינויים'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
                       {resetStaffId === st.id && (
                         <div className="flex items-center gap-2 pt-1">
@@ -701,9 +838,9 @@ export function SettingsPage() {
               <form onSubmit={handleCreateStaff} className="pt-2 border-t border-[#F1E6D8] space-y-2.5">
                 <div className="text-xs font-extrabold text-slate-700 inline-flex items-center gap-1.5">
                   <UserPlus className="w-3.5 h-3.5 text-[#C85A17]" />
-                  <span>הוסף חשבון משתמש קבוע (ברירת מחדל: 20272027 — יחויב להחליף בכניסה)</span>
+                  <span>הוסף משתמש חדש (ברירת מחדל: 20272027 — יחויב להחליף בכניסה הראשונה)</span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
                   <input
                     type="text"
                     value={staffName}
@@ -720,6 +857,15 @@ export function SettingsPage() {
                     placeholder="טלפון להתחברות *"
                     className="px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-xs tabular-nums"
                   />
+                  <select
+                    value={staffRole}
+                    onChange={(e) => setStaffRole(e.target.value as 'admin' | 'staff' | 'supplier')}
+                    className="px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-bold text-slate-800"
+                  >
+                    <option value="staff">משתמש תפעול</option>
+                    <option value="admin">מנהל (הרשאות מלאות)</option>
+                    <option value="supplier">לקוח גדול / ספק</option>
+                  </select>
                   <input
                     type="text"
                     dir="ltr"
