@@ -23,6 +23,7 @@ import {
   History,
   ChefHat,
   TrendingUp,
+  Send,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useFriday } from '../context/FridayContext';
@@ -57,6 +58,7 @@ export type AdminTab =
   | 'finance'
   | 'cash-waste'
   | 'profitability'
+  | 'eliyah-handoff'
   | 'reports'
   | 'settings';
 
@@ -79,6 +81,7 @@ const ADMIN_NAV: NavItem[] = [
   { id: 'finance', label: 'כספים', icon: Wallet },
   { id: 'cash-waste', label: 'ניהול שישי', icon: Coins },
   { id: 'profitability', label: 'חישובים ותובנות רווחיות', icon: TrendingUp },
+  { id: 'eliyah-handoff', label: 'העברת לקוחות לאליה', icon: Send },
   { id: 'reports', label: 'דוחות וניתוח נתונים', icon: BarChart3 },
   { id: 'settings', label: 'הגדרות ומשתמשים', icon: Settings },
 ];
@@ -96,6 +99,7 @@ const TAB_TITLES: Record<AdminTab, string> = {
   finance: 'כספים',
   'cash-waste': 'ניהול שישי',
   profitability: 'תובנות רווחיות',
+  'eliyah-handoff': 'העברת לקוחות לאליה',
   reports: 'דוחות ורווח והפסד',
   settings: 'הגדרות ומשתמשים',
 };

@@ -16,6 +16,7 @@ import {
   Clock,
   PackageCheck,
   Truck,
+  Send,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { computeEffectiveOrderTotal, formatFridayLabel, formatILS } from '../lib/format';
@@ -158,6 +159,14 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
           <p className="text-xs text-slate-500">{formatFridayLabel(fridayDate)}</p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => onNavigate('eliyah-handoff')}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold"
+          >
+            <Send className="w-3.5 h-3.5" />
+            <span>העברת לקוחות לאליה</span>
+          </button>
           <button
             type="button"
             onClick={() => setWaShareOpen(true)}
@@ -484,6 +493,10 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
       <WhatsAppShareModal
         open={waShareOpen}
         onClose={() => setWaShareOpen(false)}
+        onOpenHandoff={() => {
+          setWaShareOpen(false);
+          onNavigate('eliyah-handoff');
+        }}
       />
     </div>
   );

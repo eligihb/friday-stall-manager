@@ -29,6 +29,29 @@ export const DEFAULT_MENU_SHARE_TEMPLATE = `*{שם_עסק}*
 לתפריט והזמנה:
 {קישור}`;
 
+export const DEFAULT_ELIYAH_HANDOFF_TEMPLATE = `לקוחות יקרים, שלום רב 🙏
+
+ברצוני לעדכן כי החל מהיום דוכן שישי עובר לניהול חדש ויופעל על ידי אליה.
+
+אשמח אם תעדכנו את המספר הנוכחי לשמי הפרטי בלבד או תמחקו אותו מאנשי הקשר.
+
+חדש! הזמנות בקלות ובנוחות דרך הקישור 🎉
+
+מהיום תוכלו להזמין בכמה לחיצות בלבד, לחסוך זמן וליהנות ממבצעים שווים!
+
+פשוט נכנסים לקישור, מקלידים את השם המלא, בוחרים את המוצרים הרצויים וההזמנה תחכה לכם מוכנה לאיסוף.
+
+מומלץ לשמור את הקישור להזמנות הבאות.
+
+👇 להזמנה לחצו כאן:
+[קישור להזמנות]
+
+לשאלות ובירורים ניתן לפנות לאליה:
+📞 054-336-2775
+
+תודה רבה על האמון והנאמנות לאורך הדרך.
+שבת שלום ומבורך לכולם ❤️`;
+
 export const DEFAULT_CUSTOMER_ORDER_TEMPLATE = `🫓 *{שם_עסק} — הזמנה חדשה לאישור (#{מספר})*
 👤 שם: *{שם}*
 📱 טלפון: {טלפון}
@@ -50,6 +73,7 @@ export interface StorefrontConfig {
   catalogPricingMode: CatalogPricingMode;
   hiddenProductIds: Record<number, boolean>;
   menuShareTemplate: string;
+  eliyahHandoffTemplate: string;
   customerOrderTemplate: string;
   paymentPhone: string;
   bitLink: string;
@@ -87,6 +111,10 @@ export function loadStorefrontConfig(): StorefrontConfig {
         catalogPricingMode: parsed.catalogPricingMode === 'packs' ? 'packs' : 'standard_unit',
         hiddenProductIds: parsed.hiddenProductIds || {},
         menuShareTemplate: shareTpl,
+        eliyahHandoffTemplate:
+          typeof parsed.eliyahHandoffTemplate === 'string' && parsed.eliyahHandoffTemplate.trim()
+            ? parsed.eliyahHandoffTemplate
+            : DEFAULT_ELIYAH_HANDOFF_TEMPLATE,
         customerOrderTemplate: orderTpl,
         paymentPhone: parsed.paymentPhone || DEFAULT_PAYMENT_PHONE,
         bitLink: parsed.bitLink || '',
@@ -101,6 +129,7 @@ export function loadStorefrontConfig(): StorefrontConfig {
     catalogPricingMode: 'standard_unit',
     hiddenProductIds: {},
     menuShareTemplate: DEFAULT_MENU_SHARE_TEMPLATE,
+    eliyahHandoffTemplate: DEFAULT_ELIYAH_HANDOFF_TEMPLATE,
     customerOrderTemplate: DEFAULT_CUSTOMER_ORDER_TEMPLATE,
     paymentPhone: DEFAULT_PAYMENT_PHONE,
     bitLink: '',

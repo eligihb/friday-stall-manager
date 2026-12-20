@@ -4,15 +4,17 @@ import { apiFetch } from '../lib/api';
 import { buildClassicMenuRows, formatClassicMenuWhatsAppText } from '../lib/classicMenuFormat';
 import { buildDigitalMenuUrl, buildWhatsAppShareUrl } from '../lib/whatsappFormat';
 import { isProductVisibleToCustomers, loadStorefrontConfig } from '../lib/storefrontConfig';
+import { markHandoffSent, renderHandoffMessage } from '../lib/handoffStore';
 import { BottomSheet } from './BottomSheet';
 import type { AdminProduct, BusinessSettings, Order, User } from '../types';
 
 interface WhatsAppShareModalProps {
   open: boolean;
   onClose: () => void;
+  onOpenHandoff?: () => void;
 }
 
-type ShareMode = 'menu' | 'link';
+type ShareMode = 'menu' | 'link' | 'handoff';
 type RecipientSource = 'registered' | 'ordered';
 
 interface ShareRecipient {
@@ -22,7 +24,7 @@ interface ShareRecipient {
   source: RecipientSource;
 }
 
-export function WhatsAppShareModal({ open, onClose }: WhatsAppShareModalProps) {
+export function WhatsAppShareModal({ open, onClose, onOpenHandoff }: WhatsAppShareModalProps) {
   const [mode, setMode] = useState<ShareMode>('menu');
   const [sourceTab, setSourceTab] = useState<RecipientSource>('registered');
   const [manualPhone, setManualPhone] = useState('');
@@ -75,6 +77,9 @@ export function WhatsAppShareModal({ open, onClose }: WhatsAppShareModalProps) {
         pickupHours: '08:00–13:00',
         menuUrl,
       });
+    }
+    if (mode === 'handoff') {
+      return renderHandoffMessage(storefrontCfg.eliyahHandoffTemplate, menuUrl);
     }
     return (storefrontCfg.menuShareTemplate || '')
       .replace(/\{שם_עסק\}/g, bizName)
@@ -141,6 +146,9 @@ export function WhatsAppShareModal({ open, onClose }: WhatsAppShareModalProps) {
     const url = buildWhatsAppShareUrl(messageText, r.phone);
     window.open(url, '_blank', 'noopener,noreferrer');
     setSentKeys((prev) => ({ ...prev, [r.key]: true }));
+    if (mode === 'handoff') {
+      markHandoffSent(r.phone, r.name);
+    }
   };
 
   const toggleAllVisible = () => {
@@ -162,28 +170,51 @@ export function WhatsAppShareModal({ open, onClose }: WhatsAppShareModalProps) {
     >
       <div className="space-y-4">
         {/* בחירת סוג ההודעה */}
-        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE]">
+        <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE]">
           <button
             type="button"
             onClick={() => setMode('menu')}
-            className={`py-2 px-3 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors ${
+            className={`py-2 px-2 rounded-xl text-[11px] font-extrabold inline-flex items-center justify-center gap-1 transition-colors ${
               mode === 'menu' ? 'bg-[#C85A17] text-white' : 'text-slate-700 hover:bg-white'
             }`}
           >
-            <FileText className="w-3.5 h-3.5" />
-            <span>שלח מחירון מעוצב</span>
+            <FileText className="w-3.5 h-3.5 shrink-0" />
+            <span>מחירון מעוצב</span>
           </button>
           <button
             type="button"
             onClick={() => setMode('link')}
-            className={`py-2 px-3 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors ${
+            className={`py-2 px-2 rounded-xl text-[11px] font-extrabold inline-flex items-center justify-center gap-1 transition-colors ${
               mode === 'link' ? 'bg-[#1E242B] text-white' : 'text-slate-700 hover:bg-white'
             }`}
           >
-            <Link2 className="w-3.5 h-3.5" />
-            <span>שלח קישור להזמנה</span>
+            <Link2 className="w-3.5 h-3.5 shrink-0" />
+            <span>קישור להזמנה</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('handoff')}
+            className={`py-2 px-2 rounded-xl text-[11px] font-extrabold inline-flex items-center justify-center gap-1 transition-colors ${
+              mode === 'handoff' ? 'bg-emerald-700 text-white' : 'text-emerald-900 hover:bg-white'
+            }`}
+          >
+            <Send className="w-3.5 h-3.5 shrink-0" />
+            <span>מעבר לאליה</span>
           </button>
         </div>
+
+        {mode === 'handoff' && onOpenHandoff && (
+          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs">
+            <span className="font-bold text-emerald-950">לניהול מעקב ״עודכן / טרם עודכן״ וייבוא טלפונים:</span>
+            <button
+              type="button"
+              onClick={onOpenHandoff}
+              className="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-extrabold shrink-0"
+            >
+              פתח מסך מעבר לאליה
+            </button>
+          </div>
+        )}
 
         {/* שליחה מהירה למספר טלפון ידני או שיתוף כללי */}
         <div className="p-3 rounded-2xl bg-white border border-[#E8D5BE] space-y-2">
@@ -208,6 +239,9 @@ export function WhatsAppShareModal({ open, onClose }: WhatsAppShareModalProps) {
               onClick={() => {
                 const url = buildWhatsAppShareUrl(messageText, manualPhone.trim() || undefined);
                 window.open(url, '_blank', 'noopener,noreferrer');
+                if (mode === 'handoff' && manualPhone.trim()) {
+                  markHandoffSent(manualPhone.trim());
+                }
               }}
               className="px-4 py-2 rounded-xl bg-[#25D366] hover:bg-[#1EB958] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0"
             >

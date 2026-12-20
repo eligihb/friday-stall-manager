@@ -23,6 +23,7 @@ import { useAuth } from '../context/AuthContext';
 import {
   DEFAULT_ADMIN_NAME,
   DEFAULT_ADMIN_WHATSAPP,
+  DEFAULT_ELIYAH_HANDOFF_TEMPLATE,
   loadStorefrontConfig,
   saveStorefrontConfig,
   type CustomerPriceMode,
@@ -928,6 +929,61 @@ export function SettingsPage() {
                 <pre className="whitespace-pre-wrap font-sans text-xs text-slate-800 leading-relaxed">
                   {(storefrontCfg.menuShareTemplate || '')
                     .replace(/\{שם_עסק\}/g, settings.business_name || 'דוכן שישי תימני')
+                    .replace(/\{קישור\}/g, `${window.location.origin}${window.location.pathname}#/menu`)}
+                </pre>
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-[#F0E4D4] space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-extrabold text-slate-700">
+                  תבנית הודעת מעבר לאליה (העברת לקוחות)
+                </label>
+                {isSuperAdmin && (
+                  <div className="flex items-center gap-1 text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setStorefrontCfg({
+                          ...storefrontCfg,
+                          eliyahHandoffTemplate: `${storefrontCfg.eliyahHandoffTemplate || ''}\n[קישור להזמנות]`,
+                        })
+                      }
+                      className="px-2 py-0.5 rounded bg-[#FAF6F0] border border-[#E8D5BE] font-bold text-slate-700 hover:bg-[#FFF7ED]"
+                    >
+                      + [קישור להזמנות]
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setStorefrontCfg({
+                          ...storefrontCfg,
+                          eliyahHandoffTemplate: DEFAULT_ELIYAH_HANDOFF_TEMPLATE,
+                        })
+                      }
+                      className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 font-bold text-amber-900 hover:bg-amber-100"
+                    >
+                      שחזר נוסח מקורי
+                    </button>
+                  </div>
+                )}
+              </div>
+              <textarea
+                rows={8}
+                disabled={!isSuperAdmin}
+                value={storefrontCfg.eliyahHandoffTemplate}
+                onChange={(e) =>
+                  setStorefrontCfg({ ...storefrontCfg, eliyahHandoffTemplate: e.target.value })
+                }
+                className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:bg-slate-100 disabled:text-slate-500 text-xs font-semibold leading-relaxed"
+              />
+              <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-1">
+                <div className="text-[10px] font-extrabold text-emerald-900">
+                  תצוגה מקדימה חיה להודעת המעבר לאליה:
+                </div>
+                <pre className="whitespace-pre-wrap font-sans text-xs text-slate-800 leading-relaxed">
+                  {(storefrontCfg.eliyahHandoffTemplate || '')
+                    .replace(/\[קישור להזמנות\]/g, `${window.location.origin}${window.location.pathname}#/menu`)
                     .replace(/\{קישור\}/g, `${window.location.origin}${window.location.pathname}#/menu`)}
                 </pre>
               </div>
