@@ -3388,6 +3388,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       recipient_name,
       friday_date,
       order_type,
+      price_tier: tier,
       special_event_label: specialEventLabel,
       source: body.source === 'auto' || me.role === 'supplier' ? 'auto' : 'manual',
       recurring_template_id: recurringTplId,
@@ -3643,6 +3644,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             : body.price_tier === 'customer_price'
             ? 'customer_price'
             : 'preorder_price';
+        ord.price_tier = tier;
         const userCustomPrices = ord.user_id ? userMap.get(ord.user_id)?.custom_prices || {} : {};
         db.order_items = db.order_items.filter((i) => i.order_id !== oid);
         let totalSubsidyAcc = 0;

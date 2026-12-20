@@ -25,6 +25,7 @@ import { useFriday } from '../context/FridayContext';
 import { useAuth } from '../context/AuthContext';
 import { WhatsAppOrderParser } from './WhatsAppOrderParser';
 import { SensitiveEditConfirmModal } from './SensitiveEditConfirmModal';
+import { FridaySelector } from './FridaySelector';
 import type { AdminProduct, Order, OrderType, PaymentMethod, SpecialSaleHistorySuggestion, User } from '../types';
 
 const SPECIAL_PRESETS = ['בית כנסת', 'שבת חתן', 'קידוש / אזכרה', 'אירוע משפחתי'];
@@ -67,6 +68,7 @@ export function QuickAdminOrderModal({
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(false);
   const [entryMode, setEntryMode] = useState<'form' | 'whatsapp'>('form');
+  const [orderFridayDate, setOrderFridayDate] = useState<string>(fridayDate);
   const [customerPriceTier, setCustomerPriceTier] = useState<'preorder_price' | 'customer_price'>('preorder_price');
   const [confirmPastEditOpen, setConfirmPastEditOpen] = useState(false);
 
@@ -103,7 +105,10 @@ export function QuickAdminOrderModal({
     setSavedToast('');
     setError('');
     setEntryMode('form');
-    setCustomerPriceTier('preorder_price');
+    setOrderFridayDate(editOrder?.friday_date || fridayDate);
+    setCustomerPriceTier(
+      editOrder?.price_tier === 'customer_price' ? 'customer_price' : 'preorder_price'
+    );
     setConfirmPastEditOpen(false);
     if (editOrder) {
       setOrderType(editOrder.order_type || 'customer');
@@ -396,7 +401,7 @@ export function QuickAdminOrderModal({
         await apiFetch(`/api/orders/${editOrder.id}`, {
           method: 'PUT',
           body: JSON.stringify({
-            friday_date: editOrder.friday_date || fridayDate,
+            friday_date: orderFridayDate || editOrder.friday_date || fridayDate,
             order_type: orderType,
             special_event_label: orderType === 'special' ? specialEventLabel.trim() : null,
             price_tier: effectivePriceTier,
@@ -426,7 +431,7 @@ export function QuickAdminOrderModal({
         const res = await apiFetch<{ id: number; total_amount: number }>('/api/orders', {
           method: 'POST',
           body: JSON.stringify({
-            friday_date: fridayDate,
+            friday_date: orderFridayDate || fridayDate,
             order_type: orderType,
             special_event_label: orderType === 'special' ? specialEventLabel.trim() : null,
             price_tier: effectivePriceTier,
@@ -507,9 +512,18 @@ export function QuickAdminOrderModal({
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-stone-300 mt-0.5">
-                {formatFridayLabel(fridayDate)}
-              </p>
+              <div className="flex items-center gap-2 flex-wrap mt-1">
+                <p className="text-[11px] text-stone-300">
+                  {formatFridayLabel(orderFridayDate)}
+                </p>
+                <div className="text-slate-900">
+                  <FridaySelector
+                    value={orderFridayDate}
+                    onChange={setOrderFridayDate}
+                    label="שישי:"
+                  />
+                </div>
+              </div>
             </div>
           </div>
 

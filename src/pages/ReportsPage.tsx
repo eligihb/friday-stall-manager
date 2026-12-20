@@ -15,6 +15,7 @@ import { apiFetch } from '../lib/api';
 import { formatILS, formatPercent, getNextFridayISO, ROLE_LABELS } from '../lib/format';
 import { downloadCsv } from '../lib/csvExport';
 import { TableExportActions } from '../components/TableExportActions';
+import { FridayChannelProfitCard } from '../components/FridayChannelProfitCard';
 import { FridaySelector } from '../components/FridaySelector';
 import { WasteTrackingSheet } from '../components/WasteTrackingSheet';
 import { AnalyticsSection } from '../components/AnalyticsSection';
@@ -200,6 +201,9 @@ export function ReportsPage() {
           )}
         </div>
       </div>
+
+      {/* פיצול רווחיות ליום שישי לפי מסלול (הפרדת הזמנות מוקדמות + הזנת ריכוז מהיר לשישי קודם) */}
+      <FridayChannelProfitCard externalFridayDate={mode === 'friday' ? fridayDate : undefined} />
 
       {error && (
         <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-sm font-bold">

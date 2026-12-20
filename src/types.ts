@@ -105,6 +105,7 @@ export interface OrderItem {
 }
 
 export type OrderType = 'customer' | 'supplier' | 'charity' | 'special';
+export type OrderPriceTier = 'preorder_price' | 'customer_price' | 'supplier_price' | 'charity';
 export type OrderSource = 'manual' | 'auto';
 export type OrderStatus =
   | 'awaiting_approval'
@@ -140,6 +141,7 @@ export interface Order {
   recipient_name: string;
   friday_date: string;
   order_type: OrderType;
+  price_tier?: OrderPriceTier;
   special_event_label?: string | null;
   source?: OrderSource;
   recurring_template_id?: string | null;

@@ -5,6 +5,7 @@ import { downloadCsv } from '../lib/csvExport';
 import { formatILS } from '../lib/format';
 import { useAuth } from '../context/AuthContext';
 import { TableExportActions } from '../components/TableExportActions';
+import { FridayChannelProfitCard } from '../components/FridayChannelProfitCard';
 import type { AdminProduct } from '../types';
 
 function round2(n: number): number {
@@ -143,6 +144,9 @@ export function ProfitabilityInsightsPage() {
           }
         />
       </div>
+
+      {/* פיצול רווחיות ליום שישי לפי מסלול (כולל הזמנות מוקדמות + ריכוז מהיר לשישי קודם) */}
+      <FridayChannelProfitCard />
 
       {/* כרטיסי תובנות קצרים בראש המסך */}
       {insights && (
