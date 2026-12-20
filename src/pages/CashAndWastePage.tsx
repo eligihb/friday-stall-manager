@@ -18,6 +18,9 @@ import {
   RefreshCw,
   ChevronDown,
   ChevronUp,
+  Printer,
+  StickyNote,
+  Check,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatFridayLabel, formatILS, getNextFridayISO } from '../lib/format';
@@ -98,6 +101,27 @@ export function CashAndWastePage() {
   const [step, setStep] = useState<StepId>(1);
   const [profitModalOpen, setProfitModalOpen] = useState(false);
   const [recurringSheetOpen, setRecurringSheetOpen] = useState(false);
+  const [pullDataModalOpen, setPullDataModalOpen] = useState(false);
+  const [pullDraftSources, setPullDraftSources] = useState<Record<LoadOrderSourceKey, boolean>>({
+    preorder: true,
+    recurring: true,
+    subsidized: true,
+  });
+  const [pullDraftComponents, setPullDraftComponents] = useState<Record<BreakdownComponentKey, boolean>>({
+    prevStock: true,
+    prevPreorder: true,
+    prevRecurring: true,
+    prevYair: true,
+    prevGiat: true,
+    prevRetail: true,
+  });
+  const [pullExpandedCategory, setPullExpandedCategory] = useState<string | null>(null);
+  const [whatsappPreviewOpen, setWhatsappPreviewOpen] = useState(false);
+  const [whatsappPreviewText, setWhatsappPreviewText] = useState('');
+  const [whatsappGeneralNote, setWhatsappGeneralNote] = useState('');
+  const [dateSendConfirmed, setDateSendConfirmed] = useState(false);
+  const [printModalOpen, setPrintModalOpen] = useState(false);
+  const [expandedNoteProdId, setExpandedNoteProdId] = useState<number | null>(null);
   const [sensitiveConfirm, setSensitiveConfirm] = useState<{
     title: string;
     description: string;
@@ -557,6 +581,45 @@ export function CashAndWastePage() {
     setOps(saveFridayOps(next));
   };
 
+  const updateProductNote = (productId: number, note: string) => {
+    const next: FridayStallOpsRecord = {
+      ...ops,
+      productNotes: { ...(ops.productNotes || {}), [productId]: note },
+    };
+    setOps(saveFridayOps(next));
+  };
+
+  const printBakeryOrder = (mode: 'full' | 'compact') => {
+    const rows = activeSupplierRows.filter((r) => r.finalOrderedQty > 0);
+    const escapeHtml = (value: string) =>
+      value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const compactRows = rows
+      .map((r) => {
+        const note = (ops.productNotes || {})[r.product.id]?.trim();
+        return `<tr><td>${escapeHtml(r.product.name)}</td><td><strong>${r.finalOrderedQty}</strong></td><td>${escapeHtml(note || '')}</td></tr>`;
+      })
+      .join('');
+    const fullRows = activeSupplierRows
+      .map((r) => {
+        const note = (ops.productNotes || {})[r.product.id]?.trim();
+        return `<tr><td>${escapeHtml(r.product.name)}</td><td>${r.prevStock}</td><td>${r.prevPreorder}</td><td>${r.prevRecurring}</td><td>${r.prevYair}</td><td>${r.prevGiat}</td><td>${r.prevRetail}</td><td><strong>${r.finalOrderedQty}</strong></td><td>${escapeHtml(note || '')}</td></tr>`;
+      })
+      .join('');
+    const html = `<!doctype html><html dir="rtl" lang="he"><head><meta charset="utf-8"><title>הזמנה למאפייה</title><style>@page{margin:12mm}body{font-family:Arial,sans-serif;color:#111;direction:rtl}h1{font-size:22px;margin:0 0 8px}table{width:100%;border-collapse:collapse;font-size:12px}th,td{border:1px solid #bbb;padding:6px;text-align:right}th{background:#eee}.total{margin-top:10px;font-weight:bold}</style></head><body><h1>הזמנה למאפייה — ${escapeHtml(formatFridayLabel(fridayDate))}</h1>${
+      mode === 'compact'
+        ? `<table><thead><tr><th>מוצר</th><th>כמות למאפייה</th><th>הערות</th></tr></thead><tbody>${compactRows}</tbody></table>`
+        : `<table><thead><tr><th>מוצר</th><th>מלאי משבוע שעבר</th><th>מוקדמות</th><th>קבועות</th><th>יאיר שרפי</th><th>נחמה גיאת</th><th>מזדמנים</th><th>כמות להזמנה</th><th>הערות</th></tr></thead><tbody>${fullRows}</tbody></table>`
+    }<div class="total">סה״כ יחידות: ${rows.reduce((sum, r) => sum + r.finalOrderedQty, 0)}</div></body></html>`;
+    const printWindow = window.open('', '_blank', 'noopener,noreferrer');
+    if (!printWindow) return;
+    printWindow.document.open();
+    printWindow.document.write(html);
+    printWindow.document.close();
+    printWindow.focus();
+    printWindow.onload = () => printWindow.print();
+    setPrintModalOpen(false);
+  };
+
   const prevFrozenCandidates = useMemo(() => {
     if (!prevOps) return [];
     const prodById = new Map(products.map((p) => [p.id, p]));
@@ -609,8 +672,7 @@ export function CashAndWastePage() {
     });
   };
 
-  const handleSendBakeryWhatsApp = () => {
-    const sup = suppliers.bakery;
+  const openBakeryWhatsAppPreview = () => {
     const rows = activeSupplierRows.filter((r) => r.finalOrderedQty > 0);
     const nextOrdered = { ...ops.supplierOrderedQty };
     const nextPlanned = { ...ops.plannedPreorderQty };
@@ -620,17 +682,32 @@ export function CashAndWastePage() {
     }
     setOps(saveFridayOps({ ...ops, supplierOrderedQty: nextOrdered, plannedPreorderQty: nextPlanned }));
 
-    // הודעת רכש נקייה למאפייה בלבד: שם מוצר + כמות בלבד (ללא מחירים, ללא הפרשים וללא אחוזי רווח)
     const lines: string[] = [
       `הזמנה למאפייה — ${formatFridayLabel(fridayDate)}`,
       `━━━━━━━━━━━━`,
       ...(rows.length > 0
-        ? rows.map((r) => `• ${r.product.name}: ${r.finalOrderedQty}`)
+        ? rows.map((r) => {
+            const note = (ops.productNotes || {})[r.product.id]?.trim();
+            return `• ${r.product.name}: ${r.finalOrderedQty}${note ? ` — הערה: ${note}` : ''}`;
+          })
         : ['• אין פריטים בכמות מעל 0']),
       `━━━━━━━━━━━━`,
       `סה״כ יחידות: ${rows.reduce((s, r) => s + r.finalOrderedQty, 0)}`,
     ];
-    const url = buildWhatsAppShareUrl(lines.join('\n'), sup.phone || undefined);
+    setWhatsappPreviewText(lines.join('\n'));
+    setWhatsappGeneralNote('');
+    setDateSendConfirmed(false);
+    setWhatsappPreviewOpen(true);
+  };
+
+  const sendBakeryWhatsApp = () => {
+    const sup = suppliers.bakery;
+    const generalNote = whatsappGeneralNote.trim();
+    const message = generalNote ? `${whatsappPreviewText}\n\nהערה כללית:\n${generalNote}` : whatsappPreviewText;
+    const sentAt = new Date().toISOString();
+    setOps(saveFridayOps({ ...ops, lastBakerySentAt: sentAt }));
+    setWhatsappPreviewOpen(false);
+    const url = buildWhatsAppShareUrl(message, sup.phone || undefined);
     window.open(url, '_blank', 'noopener,noreferrer');
   };
 
@@ -1131,6 +1208,116 @@ export function CashAndWastePage() {
             </button>
           </div>
 
+          {/* מודאל משיכת נתונים: בחירה גורפת של קטגוריות, ללא מחיקה מהמערכת */}
+          <BottomSheet
+            open={pullDataModalOpen}
+            onClose={() => setPullDataModalOpen(false)}
+            title="משוך נתונים להזמנת המאפייה"
+            subtitle="סימון קובע רק אילו קטגוריות ייכנסו לחישוב — לא מוחק הזמנות"
+            maxWidthClass="md:max-w-2xl"
+          >
+            <div dir="rtl" className="space-y-2">
+              <div className="flex gap-2">
+                <button type="button" onClick={() => {
+                  setPullDraftSources({ preorder: true, recurring: true, subsidized: true });
+                  setPullDraftComponents({ prevStock: true, prevPreorder: true, prevRecurring: true, prevYair: true, prevGiat: true, prevRetail: true });
+                }} className="flex-1 py-2 rounded-xl bg-emerald-600 text-white text-xs font-extrabold">סמן הכל</button>
+                <button type="button" onClick={() => {
+                  setPullDraftSources({ preorder: false, recurring: false, subsidized: false });
+                  setPullDraftComponents({ prevStock: false, prevPreorder: false, prevRecurring: false, prevYair: false, prevGiat: false, prevRetail: false });
+                }} className="flex-1 py-2 rounded-xl border border-slate-300 text-slate-700 text-xs font-extrabold">בטל סימון</button>
+              </div>
+
+              {([
+                { key: 'preorder', label: 'הזמנות מוקדמות', checked: pullDraftSources.preorder, source: 'preorder' as const },
+                { key: 'recurring', label: 'הזמנות קבועות / משפחות', checked: pullDraftSources.recurring, source: 'recurring' as const },
+                { key: 'subsidized', label: 'מסובסדות', checked: pullDraftSources.subsidized, source: 'subsidized' as const },
+                { key: 'yair', label: 'הזמנות יאיר שרפי', checked: pullDraftComponents.prevYair, component: 'prevYair' as BreakdownComponentKey },
+                { key: 'giat', label: 'הזמנות נחמה גיאת', checked: pullDraftComponents.prevGiat, component: 'prevGiat' as BreakdownComponentKey },
+                { key: 'stock', label: 'מלאי משבוע שעבר', checked: pullDraftComponents.prevStock, component: 'prevStock' as BreakdownComponentKey },
+              ]).map((cat) => (
+                <div key={cat.key} className="rounded-xl border border-[#E8D5BE] overflow-hidden bg-white">
+                  <div className="px-3 py-2.5 flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={cat.checked}
+                      onChange={(e) => {
+                        if (cat.key === 'preorder') setPullDraftSources((prev) => ({ ...prev, preorder: e.target.checked }));
+                        else if (cat.key === 'recurring') setPullDraftSources((prev) => ({ ...prev, recurring: e.target.checked }));
+                        else if (cat.key === 'subsidized') setPullDraftSources((prev) => ({ ...prev, subsidized: e.target.checked }));
+                        else if (cat.key === 'yair') setPullDraftComponents((prev) => ({ ...prev, prevYair: e.target.checked }));
+                        else if (cat.key === 'giat') setPullDraftComponents((prev) => ({ ...prev, prevGiat: e.target.checked }));
+                        else if (cat.key === 'stock') setPullDraftComponents((prev) => ({ ...prev, prevStock: e.target.checked }));
+                      }}
+                      className="w-4 h-4 accent-emerald-600"
+                    />
+                    <span className="flex-1 text-sm font-extrabold text-slate-800">{cat.label}</span>
+                    <button type="button" onClick={() => setPullExpandedCategory(pullExpandedCategory === cat.key ? null : cat.key)} className="px-2 py-1 rounded-lg border border-[#E8D5BE] text-[11px] font-bold text-slate-600">
+                      צפה/ערוך
+                    </button>
+                  </div>
+                  {pullExpandedCategory === cat.key && (
+                    <div className="px-3 py-2 border-t border-[#F1E6D8] bg-[#FDFBF7] space-y-1.5 text-xs">
+                      {cat.key === 'stock' ? (
+                        activeSupplierRows.map((r) => (
+                          <div key={r.product.id} className="flex items-center justify-between gap-2">
+                            <span className="font-bold">{r.product.name}</span>
+                            <input
+                              type="number"
+                              inputMode="numeric"
+                              min="0"
+                              value={r.prevStock > 0 ? r.prevStock : ''}
+                              placeholder="0"
+                              onFocus={(e) => e.currentTarget.select()}
+                              onChange={(e) => updatePrevStockQty(r.product.id, Math.max(0, Number(e.target.value) || 0))}
+                              className="w-16 px-2 py-1 rounded-lg border border-sky-300 text-center"
+                            />
+                          </div>
+                        ))
+                      ) : (
+                        weekOrders
+                          .filter((o) => {
+                            const name = `${o.recipient_name || ''} ${o.user_name || ''}`.toLowerCase();
+                            if (cat.key === 'preorder') return o.order_type !== 'charity' && !isRecurringOrder(o) && !name.includes('יאיר') && !name.includes('שרפי') && !name.includes('נחמה') && !name.includes('גיאת');
+                            if (cat.key === 'recurring') return isRecurringOrder(o);
+                            if (cat.key === 'subsidized') return o.order_type === 'charity';
+                            if (cat.key === 'yair') return name.includes('יאיר') || name.includes('שרפי');
+                            return name.includes('נחמה') || name.includes('גיאת');
+                          })
+                          .map((o) => (
+                            <div key={o.id} className="flex items-center justify-between gap-2 rounded-lg border border-[#E8D5BE] bg-white px-2 py-1.5">
+                              <span className="font-bold">#{o.id} · {o.recipient_name || o.user_name || 'לקוח'}</span>
+                              <span className="tabular-nums">{o.items?.reduce((sum, item) => sum + item.quantity, 0) || 0} יח׳</span>
+                            </div>
+                          ))
+                      )}
+                      {cat.key !== 'stock' && weekOrders.filter((o) => {
+                        const name = `${o.recipient_name || ''} ${o.user_name || ''}`.toLowerCase();
+                        if (cat.key === 'preorder') return o.order_type !== 'charity' && !isRecurringOrder(o);
+                        if (cat.key === 'recurring') return isRecurringOrder(o);
+                        if (cat.key === 'subsidized') return o.order_type === 'charity';
+                        if (cat.key === 'yair') return name.includes('יאיר') || name.includes('שרפי');
+                        return name.includes('נחמה') || name.includes('גיאת');
+                      }).length === 0 && <div className="text-slate-400 text-center py-2">אין הזמנות בקטגוריה זו</div>}
+                    </div>
+                  )}
+                </div>
+              ))}
+
+              <button
+                type="button"
+                onClick={() => {
+                  applyOrderSources(pullDraftSources, 'הנתונים המעודכנים הופעלו בהזמנת המאפייה');
+                  setActiveComponents(pullDraftComponents);
+                  setPullDataModalOpen(false);
+                }}
+                className="w-full py-3 mt-2 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-sm font-extrabold"
+              >
+                אישור
+              </button>
+            </div>
+          </BottomSheet>
+
           <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#F1E6D8]">
             <label className="text-xs font-bold text-slate-700 shrink-0">
               רישום ידני של סה״כ (₪):
@@ -1187,18 +1374,27 @@ export function CashAndWastePage() {
       <div className="flex flex-wrap items-center justify-between gap-2 bg-white rounded-2xl border border-[#E8D5BE] px-3 py-2.5">
         <FridaySelector value={fridayDate} onChange={setFridayDate} label="שישי:" />
         {(isPastFriday || isFutureFriday) && (
-          <div
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-extrabold border ${
-              isPastFriday
-                ? 'bg-amber-50 border-amber-300 text-amber-950'
-                : 'bg-purple-50 border-purple-300 text-purple-950'
-            }`}
-          >
-            <span>
-              {isPastFriday
-                ? `📌 מצב עריכה: שישי קודם (${formatFridayLabel(fridayDate)})`
-                : `📅 מצב תכנון: שישי עתידי (${formatFridayLabel(fridayDate)})`}
-            </span>
+          <div className="flex items-center gap-2">
+            <div
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-extrabold border ${
+                isPastFriday
+                  ? 'bg-amber-50 border-amber-300 text-amber-950'
+                  : 'bg-purple-50 border-purple-300 text-purple-950'
+              }`}
+            >
+              <span>
+                {isPastFriday
+                  ? `📌 מצב עריכה: שישי קודם (${formatFridayLabel(fridayDate)})`
+                  : `📅 מצב תכנון: שישי עתידי (${formatFridayLabel(fridayDate)})`}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFridayDate(nextFridayIso)}
+              className="px-2.5 py-1.5 rounded-xl bg-[#C85A17] text-white text-[11px] font-extrabold whitespace-nowrap"
+            >
+              חזור לשישי הקרוב
+            </button>
           </div>
         )}
       </div>
@@ -1246,9 +1442,9 @@ export function CashAndWastePage() {
       {/* ==================== שלב 1: בניית הזמנת רכש למאפייה + מלאי משבוע שעבר ==================== */}
       {step === 1 && (
         <div className="space-y-3">
-          {/* סרגל פעולה דביק ומסודר בשורה אחת בראש המסך (שמור | וואטסאפ | טען הכל) */}
+          {/* סרגל פעולה דביק בקו אחד: שמור | וואטסאפ | משיכת נתונים | הדפסה */}
           <div className="sticky top-0 z-20 bg-[#FAF6F0]/95 backdrop-blur-sm py-1.5 -mx-1 px-1 space-y-2">
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-4 gap-1.5">
               <button
                 type="button"
                 disabled={savingCloud}
@@ -1260,20 +1456,33 @@ export function CashAndWastePage() {
               </button>
               <button
                 type="button"
-                onClick={handleSendBakeryWhatsApp}
-                className="h-10 px-2 rounded-xl bg-[#25D366] hover:bg-[#1EB958] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm whitespace-nowrap"
+                onClick={openBakeryWhatsAppPreview}
+                className="h-10 px-1.5 rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-[11px] font-extrabold inline-flex items-center justify-center gap-1 shadow-sm whitespace-nowrap"
               >
-                <Send className="w-3.5 h-3.5 shrink-0" />
+                <Send className="w-3 h-3 shrink-0" />
                 <span>וואטסאפ</span>
               </button>
               <button
                 type="button"
-                onClick={handleLoadAllExistingOrders}
-                className="h-10 px-2 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm whitespace-nowrap"
-                title="טוען במכה אחת את כל ההזמנות הקיימות לתאריך השישי הפעיל"
+                onClick={() => {
+                  setPullDraftSources({ ...loadedSources });
+                  setPullDraftComponents({ ...activeComponents });
+                  setPullExpandedCategory(null);
+                  setPullDataModalOpen(true);
+                }}
+                className="h-10 px-1.5 rounded-xl bg-white border border-[#E8D5BE] hover:bg-[#FFF7ED] text-slate-700 text-[11px] font-extrabold inline-flex items-center justify-center gap-1 shadow-sm whitespace-nowrap"
+                title="בחירת סוגי הזמנות ומלאי למשיכה"
               >
-                <RefreshCw className="w-3.5 h-3.5 shrink-0" />
-                <span>טען הכל</span>
+                <RefreshCw className="w-3 h-3 shrink-0" />
+                <span>משוך נתונים</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPrintModalOpen(true)}
+                className="h-10 px-1.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-[11px] font-extrabold inline-flex items-center justify-center gap-1 shadow-sm whitespace-nowrap"
+              >
+                <Printer className="w-3 h-3 shrink-0" />
+                <span>הדפסה</span>
               </button>
             </div>
 
@@ -1361,6 +1570,21 @@ export function CashAndWastePage() {
                           <td className="py-2 px-3">
                             <div className="font-bold text-sm text-slate-900 leading-tight flex items-center gap-1.5 flex-wrap">
                               <span>{r.product.name}</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedNoteProdId(expandedNoteProdId === r.product.id ? null : r.product.id)
+                                }
+                                className={`w-6 h-6 rounded-lg border inline-flex items-center justify-center ${
+                                  (ops.productNotes || {})[r.product.id]?.trim()
+                                    ? 'bg-amber-100 border-amber-300 text-amber-800'
+                                    : 'bg-white border-[#E8D5BE] text-slate-400'
+                                }`}
+                                title="הערה למוצר"
+                                aria-label={`הערה למוצר ${r.product.name}`}
+                              >
+                                <StickyNote className="w-3.5 h-3.5" />
+                              </button>
                               {r.frozenPulled > 0 && (
                                 <span
                                   className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 text-[10px] font-extrabold tabular-nums"
@@ -1403,6 +1627,17 @@ export function CashAndWastePage() {
                                 }`}
                               >
                                 💡 {r.prevInsight}
+                              </div>
+                            )}
+                            {expandedNoteProdId === r.product.id && (
+                              <div className="mt-1.5">
+                                <input
+                                  type="text"
+                                  value={(ops.productNotes || {})[r.product.id] || ''}
+                                  onChange={(e) => updateProductNote(r.product.id, e.target.value)}
+                                  placeholder="הערה למשל: ארוז בנפרד"
+                                  className="w-full max-w-xs px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50/70 text-[11px]"
+                                />
                               </div>
                             )}
                           </td>
@@ -1565,7 +1800,7 @@ export function CashAndWastePage() {
               </button>
               <button
                 type="button"
-                onClick={handleSendBakeryWhatsApp}
+                onClick={openBakeryWhatsAppPreview}
                 className="py-2 px-2 rounded-xl bg-[#25D366] hover:bg-[#1EB958] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1"
               >
                 <Send className="w-3.5 h-3.5 shrink-0" />
@@ -1603,6 +1838,14 @@ export function CashAndWastePage() {
               >
                 <Coins className="w-3.5 h-3.5" />
                 <span>מלא פאוץ׳ מטבעות (מקסימום)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => resetCashCounts('opening')}
+                className="px-2.5 py-2 rounded-xl bg-white border border-[#E8D5BE] text-slate-600 font-extrabold text-xs inline-flex items-center gap-1"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>אפס/נקה</span>
               </button>
               {prevCoinPouch.total > 0 && (
                 <button
@@ -2106,6 +2349,85 @@ export function CashAndWastePage() {
           <ChevronLeft className="w-4 h-4" />
         </button>
       </div>
+
+      {/* תצוגה מקדימה לשליחת ההזמנה למאפייה */}
+      <BottomSheet
+        open={whatsappPreviewOpen}
+        onClose={() => setWhatsappPreviewOpen(false)}
+        title="תצוגה מקדימה — הזמנה למאפייה"
+        subtitle={`תאריך ההזמנה: ${formatFridayLabel(fridayDate)}`}
+        maxWidthClass="md:max-w-xl"
+      >
+        <div dir="rtl" className="space-y-3">
+          {(isPastFriday || isFutureFriday) && (
+            <div className="rounded-xl border border-orange-300 bg-orange-50 p-3 text-orange-950">
+              <div className="font-extrabold text-sm">שימו לב! ההזמנה מיועדת ליום שישי קודם/עתידי ולא לשישי הקרוב.</div>
+              <label className="mt-2 flex items-center gap-2 text-xs font-bold">
+                <input
+                  type="checkbox"
+                  checked={dateSendConfirmed}
+                  onChange={(e) => setDateSendConfirmed(e.target.checked)}
+                  className="w-4 h-4 accent-orange-600"
+                />
+                אני מאשר לשלוח תאריך זה
+              </label>
+            </div>
+          )}
+          <div>
+            <label className="block text-xs font-bold text-slate-600 mb-1">הודעה שתישלח</label>
+            <textarea
+              value={whatsappPreviewText}
+              onChange={(e) => setWhatsappPreviewText(e.target.value)}
+              rows={10}
+              dir="rtl"
+              className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm leading-6"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-slate-600 mb-1">הערה כללית (אופציונלי)</label>
+            <input
+              value={whatsappGeneralNote}
+              onChange={(e) => setWhatsappGeneralNote(e.target.value)}
+              placeholder="הערה שתופיע בסוף ההודעה"
+              className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm"
+            />
+          </div>
+          {ops.lastBakerySentAt && (
+            <div className="text-[11px] font-bold text-emerald-700">
+              נשלח למאפייה: {new Date(ops.lastBakerySentAt).toLocaleString('he-IL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
+            </div>
+          )}
+          <button
+            type="button"
+            disabled={(isPastFriday || isFutureFriday) && !dateSendConfirmed}
+            onClick={sendBakeryWhatsApp}
+            className="w-full py-3 rounded-xl bg-[#25D366] hover:bg-[#1EB958] disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-extrabold inline-flex items-center justify-center gap-2"
+          >
+            <Send className="w-4 h-4" />
+            שלח בוואטסאפ
+          </button>
+        </div>
+      </BottomSheet>
+
+      {/* בחירת מצב הדפסה */}
+      <BottomSheet
+        open={printModalOpen}
+        onClose={() => setPrintModalOpen(false)}
+        title="הדפסה"
+        subtitle="בחר את גרסת ההדפסה"
+        maxWidthClass="md:max-w-md"
+      >
+        <div dir="rtl" className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <button type="button" onClick={() => printBakeryOrder('full')} className="p-4 rounded-2xl border border-[#E8D5BE] bg-[#FAF6F0] text-right hover:border-[#C85A17]">
+            <div className="font-extrabold text-slate-900">הדפס הכל</div>
+            <div className="text-[11px] text-slate-500 mt-1">פירוק מלא, מלאי, הזמנות והערות</div>
+          </button>
+          <button type="button" onClick={() => printBakeryOrder('compact')} className="p-4 rounded-2xl border border-emerald-200 bg-emerald-50 text-right hover:border-emerald-500">
+            <div className="font-extrabold text-emerald-900">רק הזמנה בפועל למאפייה</div>
+            <div className="text-[11px] text-emerald-700 mt-1">מוצרים, כמויות והערות בלבד</div>
+          </button>
+        </div>
+      </BottomSheet>
 
       {/* חלונית ניתוח רווחים באחוזים (ProfitBreakdownModal — פנימי למנהל בלבד) */}
       <BottomSheet
