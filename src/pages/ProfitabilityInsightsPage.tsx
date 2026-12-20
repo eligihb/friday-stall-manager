@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { TrendingUp, Percent, AlertTriangle, Award, Calculator, Lock } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { downloadCsv } from '../lib/csvExport';
 import { formatILS } from '../lib/format';
 import { useAuth } from '../context/AuthContext';
+import { TableExportActions } from '../components/TableExportActions';
 import type { AdminProduct } from '../types';
 
 function round2(n: number): number {
@@ -100,11 +102,46 @@ export function ProfitabilityInsightsPage() {
 
   return (
     <div className="max-w-5xl mx-auto space-y-4">
-      <div>
-        <h1 className="text-xl font-extrabold text-slate-900">חישובים ותובנות רווחיות</h1>
-        <p className="text-xs text-slate-500">
-          עלות ייצור, רווח בשקלים ובאחוזים בכל מסלול (מזדמן, מוקדמת, ספק) וסימולטור השפעת הנחות על הרווח הנקי
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h1 className="text-xl font-extrabold text-slate-900">חישובים ותובנות רווחיות</h1>
+          <p className="text-xs text-slate-500">
+            עלות ייצור, רווח בשקלים ובאחוזים בכל מסלול (מזדמן, מוקדמת, ספק) וסימולטור השפעת הנחות על הרווח הנקי
+          </p>
+        </div>
+        <TableExportActions
+          onExportExcel={() =>
+            downloadCsv(
+              `חישובי-רווחיות-${new Date().toISOString().slice(0, 10)}.csv`,
+              [
+                'שם מוצר',
+                'מחיר עלות',
+                'מחיר מזדמן',
+                'רווח מזדמן (₪)',
+                'רווח מזדמן (%)',
+                'מחיר מוקדמת',
+                'רווח מוקדמת (₪)',
+                'רווח מוקדמת (%)',
+                'מחיר ספק',
+                'רווח ספק (₪)',
+                'רווח ספק (%)',
+              ],
+              rows.map((r) => [
+                r.product.name,
+                r.product.cost_price,
+                r.product.customer_price,
+                r.cust.profit,
+                `${r.cust.pct}%`,
+                r.product.preorder_price,
+                r.pre.profit,
+                `${r.pre.pct}%`,
+                r.product.supplier_price,
+                r.sup.profit,
+                `${r.sup.pct}%`,
+              ])
+            )
+          }
+        />
       </div>
 
       {/* כרטיסי תובנות קצרים בראש המסך */}

@@ -1,6 +1,8 @@
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
 import { Plus, Minus, Search, ChevronDown, ChevronUp, LayoutGrid, List, ArrowDownWideNarrow, RefreshCw, Trash2, X, Edit3, Share2, Sparkles, RotateCcw, History, CheckCircle2 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { downloadCsv } from '../lib/csvExport';
+import { TableExportActions } from '../components/TableExportActions';
 import { formatOrderEntryDateTime, getOrderProgressMeta, isRecurringOrder } from '../lib/orderProgress';
 import { ensureInitialCloudHydration } from '../lib/supabaseSync';
 import { isProductActiveForPricingMode } from '../lib/storefrontConfig';
@@ -708,6 +710,26 @@ export function CustomerOrdersPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2.5">
+          <TableExportActions
+            onExportExcel={() =>
+              downloadCsv(
+                `הזמנות-לקוחות-${fridayDate}.csv`,
+                ['מספר הזמנה', 'תאריך שישי', 'שם לקוח', 'טלפון', 'סוג', 'סטטוס', 'סה״כ לתשלום', 'שולם', 'פריטים', 'הערות'],
+                filteredOrders.map((o) => [
+                  o.id,
+                  o.friday_date,
+                  o.recipient_name,
+                  o.user_phone || '',
+                  o.order_type,
+                  o.status,
+                  o.total_amount,
+                  o.paid_amount,
+                  (o.items || []).map((i) => `${i.quantity}x ${i.product_name}`).join(' | '),
+                  o.notes || '',
+                ])
+              )
+            }
+          />
           <FridaySelector value={fridayDate} onChange={setFridayDate} allowAll />
           <button
             type="button"

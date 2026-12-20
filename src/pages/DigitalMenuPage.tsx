@@ -1035,9 +1035,13 @@ export function DigitalMenuPage() {
             <h1 className="font-serif text-xl font-extrabold text-amber-50">
               {data?.business_name || 'תפריט יום שישי'}
             </h1>
-            <span className="px-2 py-0.5 rounded-full bg-emerald-500/25 border border-emerald-300/40 text-emerald-100 text-[10px] font-extrabold">
-              מחירון חדש מעודכן
+            <span className="px-2.5 py-0.5 rounded-full bg-amber-400 text-[#2B1B12] text-[11px] font-black shadow-sm">
+              🆕 מחירון חדש!
             </span>
+          </div>
+
+          <div className="inline-block px-3 py-1 rounded-xl bg-amber-400/15 border border-amber-300/35 text-amber-100 text-[11px] font-bold">
+            שימו לב: המחירון עודכן — בהזמנה מוקדמת עד חמישי ב-24:00 נהנים ממחירי הזמנה מוקדמת מוזלים
           </div>
 
           <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] font-bold text-amber-100/95">

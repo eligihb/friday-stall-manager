@@ -10,6 +10,8 @@ import {
   Filter,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { downloadCsv } from '../lib/csvExport';
+import { TableExportActions } from '../components/TableExportActions';
 import { formatFridayLabel, formatILS } from '../lib/format';
 import { useFriday } from '../context/FridayContext';
 import { OrderCard } from '../components/OrderCard';
@@ -246,17 +248,37 @@ export function PastOrdersArchivePage() {
             צפייה, חיפוש וסינון מתקדם של כל ההזמנות לפי שבוע, חודש, שנה או לקוח.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowDeletedBin((v) => !v)}
-          className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-extrabold border transition-colors self-start sm:self-center ${
-            showDeletedBin
-              ? 'bg-slate-800 text-white border-slate-800 shadow-sm'
-              : 'bg-white hover:bg-slate-50 text-slate-700 border-[#E8D5BE]'
-          }`}
-        >
-          <span>{showDeletedBin ? '← חזרה לארכיון ההזמנות' : '🗑️ הזמנות שנמחקו'}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-center">
+          <TableExportActions
+            onExportExcel={() =>
+              downloadCsv(
+                `ארכיון-הזמנות-${new Date().toISOString().slice(0, 10)}.csv`,
+                ['מספר הזמנה', 'תאריך שישי', 'שם לקוח', 'סוג', 'סטטוס', 'סה״כ לתשלום', 'שולם', 'פריטים'],
+                filteredOrders.map((o) => [
+                  o.id,
+                  o.friday_date,
+                  o.recipient_name,
+                  o.order_type,
+                  o.status,
+                  o.total_amount,
+                  o.paid_amount,
+                  (o.items || []).map((i) => `${i.quantity}x ${i.product_name}`).join(' | '),
+                ])
+              )
+            }
+          />
+          <button
+            type="button"
+            onClick={() => setShowDeletedBin((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-extrabold border transition-colors ${
+              showDeletedBin
+                ? 'bg-slate-800 text-white border-slate-800 shadow-sm'
+                : 'bg-white hover:bg-slate-50 text-slate-700 border-[#E8D5BE]'
+            }`}
+          >
+            <span>{showDeletedBin ? '← חזרה לארכיון ההזמנות' : '🗑️ הזמנות שנמחקו'}</span>
+          </button>
+        </div>
       </div>
 
       {/* כרטיסי סיכום דינמיים בהתאם לסינון שנבחר */}

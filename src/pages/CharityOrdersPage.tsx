@@ -18,6 +18,8 @@ import {
   ChevronUp,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { downloadCsv } from '../lib/csvExport';
+import { TableExportActions } from '../components/TableExportActions';
 import {
   formatHebrewDate,
   formatILS,
@@ -775,6 +777,23 @@ export function CharityOrdersPage() {
         </div>
 
         <div className="flex flex-wrap items-center justify-between md:justify-end gap-2">
+          <TableExportActions
+            compact
+            onExportExcel={() =>
+              downloadCsv(
+                `הזמנות-מסובסדות-${fridayDate}.csv`,
+                ['מספר הזמנה', 'תאריך', 'שם מוטב', 'פריטים', 'עלות משוערת', 'סטטוס'],
+                orders.map((o) => [
+                  o.id,
+                  o.friday_date,
+                  o.recipient_name,
+                  (o.items || []).map((i) => `${i.quantity}x ${i.product_name}`).join(' | '),
+                  o.estimated_cost ?? 0,
+                  o.status,
+                ])
+              )
+            }
+          />
           <button
             type="button"
             onClick={() => setFreeTextModalOpen(true)}

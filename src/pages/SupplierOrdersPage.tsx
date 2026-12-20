@@ -14,6 +14,8 @@ import {
   FileText,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { downloadCsv } from '../lib/csvExport';
+import { TableExportActions } from '../components/TableExportActions';
 import { isProductActiveForPricingMode } from '../lib/storefrontConfig';
 import { filterUsersByNameOrPhone, getPhoneLast4 } from '../lib/whatsappParser';
 import {
@@ -414,11 +416,22 @@ export function SupplierOrdersPage() {
 
   return (
     <div className="space-y-5">
-      <div className="hidden md:block">
-        <h2 className="font-serif text-3xl font-bold text-slateink-800">הזמנות ספקים וכרטסת חובות</h2>
-        <p className="text-sm text-slate-600 mt-1">
-          מעקב סיטונאי לכל ספק לפי תאריכי שישי: הזמנות, זכויות והחזרות, תשלומים וחוב מצטבר.
-        </p>
+      <div className="hidden md:flex md:items-start md:justify-between gap-3">
+        <div>
+          <h2 className="font-serif text-3xl font-bold text-slateink-800">הזמנות ספקים וכרטסת חובות</h2>
+          <p className="text-sm text-slate-600 mt-1">
+            מעקב סיטונאי לכל ספק לפי תאריכי שישי: הזמנות, זכויות והחזרות, תשלומים וחוב מצטבר.
+          </p>
+        </div>
+        <TableExportActions
+          onExportExcel={() =>
+            downloadCsv(
+              `ספקים-יתרות-${new Date().toISOString().slice(0, 10)}.csv`,
+              ['שם ספק', 'טלפון', 'יתרה', 'הערות'],
+              suppliers.map((s) => [s.name, s.phone || '', s.balance, s.notes || ''])
+            )
+          }
+        />
       </div>
 
       {error && (

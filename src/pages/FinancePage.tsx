@@ -23,6 +23,7 @@ import {
   PAYMENT_METHOD_LABELS,
 } from '../lib/format';
 import { downloadCsv } from '../lib/csvExport';
+import { TableExportActions } from '../components/TableExportActions';
 import { useFriday } from '../context/FridayContext';
 import { useContactDrawer } from '../context/ContactDrawerContext';
 import { loadAllCashRegisters } from '../lib/cashRegisterStore';
@@ -612,14 +613,7 @@ export function FinancePage() {
             <Plus className="w-4 h-4" />
             <span>+ הזן הוצאה חודשית</span>
           </button>
-          <button
-            type="button"
-            onClick={exportTransactionsCsv}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white border border-[#E8D5BE] hover:border-[#C85A17] text-slate-800 font-bold text-xs"
-          >
-            <Download className="w-4 h-4 text-[#C85A17]" />
-            <span>ייצוא CSV</span>
-          </button>
+          <TableExportActions onExportExcel={exportTransactionsCsv} />
         </div>
       </div>
 

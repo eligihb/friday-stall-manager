@@ -11,6 +11,8 @@ import {
   Tag,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { downloadCsv } from '../lib/csvExport';
+import { TableExportActions } from './TableExportActions';
 import { formatFridayLabel, formatHebrewDate, formatILS, PAYMENT_METHOD_LABELS, ROLE_LABELS } from '../lib/format';
 import { filterUsersByNameOrPhone } from '../lib/whatsappParser';
 import { loadStallOpsState } from '../lib/stallOpsStore';
@@ -336,16 +338,34 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
   return (
     <div className="space-y-3">
       {showHeader && (
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-lg font-extrabold text-slate-900">לקוחות וספקים</h2>
-          <button
-            type="button"
-            onClick={openCreate}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-xs font-extrabold"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>משתמש חדש</span>
-          </button>
+          <div className="flex items-center gap-2 flex-wrap">
+            <TableExportActions
+              compact
+              onExportExcel={() =>
+                downloadCsv(
+                  `לקוחות-וספקים-${new Date().toISOString().slice(0, 10)}.csv`,
+                  ['שם', 'טלפון', 'סוג', 'יתרה', 'הערות'],
+                  users.map((u) => [
+                    u.name,
+                    u.phone || '',
+                    ROLE_LABELS[u.role] || u.role,
+                    u.balance,
+                    u.notes || '',
+                  ])
+                )
+              }
+            />
+            <button
+              type="button"
+              onClick={openCreate}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-xs font-extrabold"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>משתמש חדש</span>
+            </button>
+          </div>
         </div>
       )}
 

@@ -20,7 +20,9 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { downloadCsv } from '../lib/csvExport';
 import { formatHebrewDate, formatILS } from '../lib/format';
+import { TableExportActions } from '../components/TableExportActions';
 import { getDefaultWastePercentage } from '../lib/stallOpsStore';
 import {
   isProductInStock,
@@ -630,7 +632,39 @@ export function ProductsCatalog() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <TableExportActions
+            onExportExcel={() => {
+              const r2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
+              downloadCsv(
+                `מחירון-מוצרים-${new Date().toISOString().slice(0, 10)}.csv`,
+                [
+                  'שם מוצר',
+                  'מק״ט',
+                  'מחיר עלות',
+                  'מחיר לספק',
+                  'מחיר לקוח מזדמן',
+                  'מחיר הזמנה מוקדמת',
+                  'רווח ממכירה לספק',
+                  'רווח ממכירה ללקוח מזדמן',
+                  'רווח ממכירה הזמנה מוקדמת',
+                  'סטטוס',
+                ],
+                filteredProducts.map((p) => [
+                  p.name,
+                  p.sku || '',
+                  r2(p.cost_price),
+                  r2(p.supplier_price),
+                  r2(p.customer_price),
+                  r2(p.preorder_price),
+                  r2(p.supplier_price - p.cost_price),
+                  r2(p.customer_price - p.cost_price),
+                  r2(p.preorder_price - p.cost_price),
+                  p.is_active ? 'פעיל' : 'מושבת',
+                ])
+              );
+            }}
+          />
           <button
             type="button"
             onClick={() => setStockSheetOpen(true)}

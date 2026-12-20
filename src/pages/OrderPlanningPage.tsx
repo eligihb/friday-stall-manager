@@ -11,10 +11,12 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { downloadCsv } from '../lib/csvExport';
 import { formatFridayLabel, formatILS } from '../lib/format';
 import { buildWhatsAppShareUrl, formatProductionWhatsApp } from '../lib/whatsappFormat';
 import { useFriday } from '../context/FridayContext';
 import { FridaySelector } from '../components/FridaySelector';
+import { TableExportActions } from '../components/TableExportActions';
 import type { BusinessSettings, FridayInventoryItem } from '../types';
 
 interface PlanningItem {
@@ -195,6 +197,29 @@ export function OrderPlanningPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <TableExportActions
+            onExportExcel={() =>
+              downloadCsv(
+                `תכנון-מאפייה-${fridayDate}.csv`,
+                ['מוצר', 'הזמנות לקוחות', 'הזמנות ספקים', 'מסובסדות', 'סה״כ סגור', 'תוספת לדוכן', 'סה״כ לאפייה', 'עלות ליח׳', 'סה״כ עלות'],
+                items.map((it) => {
+                  const ex = extras[it.product_id] ?? 0;
+                  const tot = it.closed_total + ex;
+                  return [
+                    it.product_name,
+                    it.customer_qty,
+                    it.supplier_qty,
+                    it.package_qty,
+                    it.closed_total,
+                    ex,
+                    tot,
+                    it.cost_price,
+                    Math.round(tot * it.cost_price * 100) / 100,
+                  ];
+                })
+              )
+            }
+          />
           <FridaySelector value={fridayDate} onChange={setFridayDate} label="שישי:" />
           <button
             type="button"

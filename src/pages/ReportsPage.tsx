@@ -14,6 +14,7 @@ import {
 import { apiFetch } from '../lib/api';
 import { formatILS, formatPercent, getNextFridayISO, ROLE_LABELS } from '../lib/format';
 import { downloadCsv } from '../lib/csvExport';
+import { TableExportActions } from '../components/TableExportActions';
 import { FridaySelector } from '../components/FridaySelector';
 import { WasteTrackingSheet } from '../components/WasteTrackingSheet';
 import { AnalyticsSection } from '../components/AnalyticsSection';
@@ -129,11 +130,14 @@ export function ReportsPage() {
   return (
     <div className="space-y-6">
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-        <div>
-          <h2 className="font-serif text-3xl font-bold text-slateink-800">דוחות וניתוח נתונים</h2>
-          <p className="text-sm text-slate-600 mt-1">
-            דירוג מוצרים, השוואת תקופות, גרף מגמות, ודוח רווח והפסד מלא (כולל פחת והתאמת קופה).
-          </p>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="font-serif text-3xl font-bold text-slateink-800">דוחות וניתוח נתונים</h2>
+            <p className="text-sm text-slate-600 mt-1">
+              דירוג מוצרים, השוואת תקופות, גרף מגמות, ודוח רווח והפסד מלא (כולל פחת והתאמת קופה).
+            </p>
+          </div>
+          <TableExportActions onExportExcel={exportPnlCsv} excelLabel="ייצוא דוח לאקסל" />
         </div>
 
         {/* בורר תקופה */}
