@@ -18,7 +18,9 @@ import {
   Save,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { downloadCsv } from '../lib/csvExport';
 import { buildDigitalMenuUrl } from '../lib/whatsappFormat';
+import { TableExportActions } from '../components/TableExportActions';
 import {
   DEFAULT_ELIYAH_HANDOFF_TEMPLATE,
   loadStorefrontConfig,
@@ -237,6 +239,15 @@ export function EliyahHandoffPage({ onNavigate }: EliyahHandoffPageProps) {
     setHandoffMap(loadHandoffStore());
   };
 
+  const handleMarkSentManual = (customer: { phone: string; name: string }) => {
+    markHandoffSent(customer.phone, customer.name);
+    setHandoffMap(loadHandoffStore());
+    setFeedback({
+      type: 'ok',
+      text: `${customer.name || formatDisplayPhone(customer.phone)} סומן ידנית כ״עודכן ✓״`,
+    });
+  };
+
   const handleUndoSent = (localPhone: string) => {
     clearHandoffSent(localPhone);
     setHandoffMap(loadHandoffStore());
@@ -355,7 +366,22 @@ export function EliyahHandoffPage({ onNavigate }: EliyahHandoffPageProps) {
               שליחת הודעת העברת ניהול מסודרת בוואטסאפ, שמירה לפי טלפון ללא כפילויות ומעקב עדכון
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <TableExportActions
+              compact
+              onExportExcel={() =>
+                downloadCsv(
+                  `העברת-לקוחות-לאליה-${new Date().toISOString().slice(0, 10)}.csv`,
+                  ['שם לקוח', 'טלפון', 'סטטוס', 'תאריך עדכון'],
+                  mergedCustomers.map((c) => [
+                    c.name || 'ללא שם',
+                    formatDisplayPhone(c.phone),
+                    c.handoffSentAt ? 'עודכן' : 'טרם עודכן',
+                    c.handoffSentAt ? formatHandoffTimestamp(c.handoffSentAt) : '',
+                  ])
+                )
+              }
+            />
             <button
               type="button"
               onClick={() => void loadData()}
@@ -739,18 +765,31 @@ export function EliyahHandoffPage({ onNavigate }: EliyahHandoffPageProps) {
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => handleSendWhatsApp(c)}
-                    className={`shrink-0 px-3 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition-all ${
-                      isSent
-                        ? 'bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-50'
-                        : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm'
-                    }`}
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    {isSent ? 'שלח שוב' : 'שלח בוואטסאפ'}
-                  </button>
+                  <div className="shrink-0 flex items-center gap-1.5">
+                    {!isSent && (
+                      <button
+                        type="button"
+                        onClick={() => handleMarkSentManual(c)}
+                        className="px-2.5 py-2 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-extrabold flex items-center gap-1 transition-all"
+                        title="סמן ידנית שכבר נשלחה הודעה ללקוח זה"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>סמן כעודכן</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleSendWhatsApp(c)}
+                      className={`px-3 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition-all ${
+                        isSent
+                          ? 'bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-50'
+                          : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm'
+                      }`}
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      {isSent ? 'שלח שוב' : 'שלח בוואטסאפ'}
+                    </button>
+                  </div>
                 </div>
               );
             })}
