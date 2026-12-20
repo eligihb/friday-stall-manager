@@ -14,10 +14,16 @@ import {
   RefreshCw,
   Phone,
   AlertCircle,
+  Edit3,
+  Save,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { buildDigitalMenuUrl } from '../lib/whatsappFormat';
-import { loadStorefrontConfig } from '../lib/storefrontConfig';
+import {
+  DEFAULT_ELIYAH_HANDOFF_TEMPLATE,
+  loadStorefrontConfig,
+  saveStorefrontConfig,
+} from '../lib/storefrontConfig';
 import {
   buildHandoffWhatsAppUrl,
   clearHandoffSent,
@@ -70,17 +76,27 @@ export function EliyahHandoffPage({ onNavigate }: EliyahHandoffPageProps) {
   const [bulkText, setBulkText] = useState('');
   const [importingBulk, setImportingBulk] = useState(false);
 
-  // תצוגה מקדימה והודעות מערכת
+  // תצוגה מקדימה, עריכה מהירה והודעות מערכת
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [editingMsg, setEditingMsg] = useState(false);
   const [copiedMsg, setCopiedMsg] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  const storefrontCfg = useMemo(() => loadStorefrontConfig(), []);
+  const [templateText, setTemplateText] = useState<string>(
+    () => loadStorefrontConfig().eliyahHandoffTemplate
+  );
   const orderLink = buildDigitalMenuUrl();
   const renderedMessage = useMemo(
-    () => renderHandoffMessage(storefrontCfg.eliyahHandoffTemplate, orderLink),
-    [storefrontCfg.eliyahHandoffTemplate, orderLink]
+    () => renderHandoffMessage(templateText, orderLink),
+    [templateText, orderLink]
   );
+
+  const handleSaveTemplateInline = () => {
+    const cfg = loadStorefrontConfig();
+    saveStorefrontConfig({ ...cfg, eliyahHandoffTemplate: templateText });
+    setEditingMsg(false);
+    setFeedback({ type: 'ok', text: 'נוסח ההודעה נשמר ויישלח כך בהודעות הבאות' });
+  };
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -385,15 +401,33 @@ export function EliyahHandoffPage({ onNavigate }: EliyahHandoffPageProps) {
           </div>
         </div>
 
-        {/* תצוגה מקדימה להודעת המעבר */}
+        {/* תצוגה מקדימה ועריכה מהירה להודעת המעבר */}
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setPreviewOpen((v) => !v)}
+            onClick={() => {
+              setEditingMsg((v) => !v);
+              setPreviewOpen(false);
+            }}
+            className={`px-3 py-1.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 transition-colors ${
+              editingMsg
+                ? 'border-[#C85A17] bg-[#C85A17] text-white'
+                : 'border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100'
+            }`}
+          >
+            <Edit3 className="w-3.5 h-3.5" />
+            {editingMsg ? 'סגור עריכה' : 'ערוך הודעה'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setPreviewOpen((v) => !v);
+              setEditingMsg(false);
+            }}
             className="px-3 py-1.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-bold text-slate-700 hover:bg-[#FAF6F0] flex items-center gap-1.5"
           >
             {previewOpen ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-            {previewOpen ? 'הסתר נוסח ההודעה' : 'צפה בנוסח הודעת המעבר'}
+            {previewOpen ? 'הסתר נוסח' : 'צפה בנוסח'}
           </button>
           <button
             type="button"
@@ -401,9 +435,45 @@ export function EliyahHandoffPage({ onNavigate }: EliyahHandoffPageProps) {
             className="px-3 py-1.5 rounded-xl border border-emerald-200 bg-emerald-50 text-xs font-bold text-emerald-800 hover:bg-emerald-100 flex items-center gap-1.5"
           >
             {copiedMsg ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-            {copiedMsg ? 'הודעה הועתקה ✓' : 'העתק הודעה מלאה'}
+            {copiedMsg ? 'הועתק ✓' : 'העתק הודעה'}
           </button>
         </div>
+
+        {editingMsg && (
+          <div className="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-[11px] font-extrabold text-amber-950">
+                עריכת ההודעה שתישלח בוואטסאפ (השאר <code className="px-1 py-0.5 rounded bg-white border border-amber-200">[קישור להזמנות]</code> למיקום הקישור):
+              </div>
+              <button
+                type="button"
+                onClick={() => setTemplateText(DEFAULT_ELIYAH_HANDOFF_TEMPLATE)}
+                className="text-[11px] font-bold text-amber-900 hover:underline"
+              >
+                שחזר נוסח מקורי
+              </button>
+            </div>
+            <textarea
+              rows={9}
+              value={templateText}
+              onChange={(e) => setTemplateText(e.target.value)}
+              className="w-full px-3 py-2.5 rounded-xl border border-amber-300 bg-white text-xs font-semibold leading-relaxed"
+            />
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-600 font-semibold">
+                כל שינוי כאן מתעדכן מיידית בשליחה הבאה
+              </span>
+              <button
+                type="button"
+                onClick={handleSaveTemplateInline}
+                className="px-4 py-1.5 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-xs font-extrabold flex items-center gap-1.5"
+              >
+                <Save className="w-3.5 h-3.5" />
+                שמור כברירת מחדל
+              </button>
+            </div>
+          </div>
+        )}
 
         {previewOpen && (
           <div className="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200 space-y-1.5">

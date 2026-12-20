@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Send, Check, Users, Phone, FileText, Link2, CheckCheck } from 'lucide-react';
+import { Send, Check, Users, Phone, FileText, Link2, CheckCheck, Edit3 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { buildClassicMenuRows, formatClassicMenuWhatsAppText } from '../lib/classicMenuFormat';
 import { buildDigitalMenuUrl, buildWhatsAppShareUrl } from '../lib/whatsappFormat';
@@ -35,6 +35,8 @@ export function WhatsAppShareModal({ open, onClose, onOpenHandoff }: WhatsAppSha
   const [selectedKeys, setSelectedKeys] = useState<Record<string, boolean>>({});
   const [sentKeys, setSentKeys] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(false);
+  const [editingMsg, setEditingMsg] = useState(false);
+  const [customMessage, setCustomMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -65,7 +67,7 @@ export function WhatsAppShareModal({ open, onClose, onOpenHandoff }: WhatsAppSha
   const menuUrl = buildDigitalMenuUrl();
   const bizName = settings?.business_name || 'דוכן שישי תימני';
 
-  const messageText = useMemo(() => {
+  const baseMessageText = useMemo(() => {
     if (mode === 'menu') {
       const visible = products.filter(
         (p) => p.is_active && isProductVisibleToCustomers(p.id, storefrontCfg)
@@ -86,6 +88,13 @@ export function WhatsAppShareModal({ open, onClose, onOpenHandoff }: WhatsAppSha
       .replace(/\{קישור\}/g, menuUrl)
       .trim();
   }, [mode, products, storefrontCfg, bizName, settings, menuUrl]);
+
+  useEffect(() => {
+    setCustomMessage(null);
+    setEditingMsg(false);
+  }, [mode, open]);
+
+  const messageText = customMessage !== null ? customMessage : baseMessageText;
 
   const registeredRecipients = useMemo<ShareRecipient[]>(() => {
     return users
@@ -215,6 +224,41 @@ export function WhatsAppShareModal({ open, onClose, onOpenHandoff }: WhatsAppSha
             </button>
           </div>
         )}
+
+        {/* כפתור עריכה מהירה להודעה שנשלחת */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setEditingMsg((v) => !v)}
+              className={`px-2.5 py-1 rounded-lg border text-[11px] font-extrabold inline-flex items-center gap-1 transition-colors ${
+                editingMsg
+                  ? 'border-[#C85A17] bg-[#C85A17] text-white'
+                  : 'border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100'
+              }`}
+            >
+              <Edit3 className="w-3 h-3" />
+              <span>{editingMsg ? 'סגור עריכת הודעה' : 'ערוך הודעה לפני שליחה'}</span>
+            </button>
+            {customMessage !== null && (
+              <button
+                type="button"
+                onClick={() => setCustomMessage(null)}
+                className="text-[11px] font-bold text-slate-500 hover:text-slate-800"
+              >
+                אפס לנוסח ברירת מחדל
+              </button>
+            )}
+          </div>
+          {editingMsg && (
+            <textarea
+              rows={6}
+              value={messageText}
+              onChange={(e) => setCustomMessage(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl border border-amber-300 bg-amber-50/40 text-xs font-semibold leading-relaxed"
+            />
+          )}
+        </div>
 
         {/* שליחה מהירה למספר טלפון ידני או שיתוף כללי */}
         <div className="p-3 rounded-2xl bg-white border border-[#E8D5BE] space-y-2">
