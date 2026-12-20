@@ -480,6 +480,15 @@ export function CashAndWastePage() {
     setOps(saveFridayOps(next));
   };
 
+  const updatePrevStockQty = (productId: number, nextVal: number) => {
+    const safe = Math.max(0, Math.round(nextVal));
+    const next: FridayStallOpsRecord = {
+      ...ops,
+      frozenPulledQty: { ...(ops.frozenPulledQty || {}), [productId]: safe },
+    };
+    setOps(saveFridayOps(next));
+  };
+
   const prevFrozenCandidates = useMemo(() => {
     if (!prevOps) return [];
     const prodById = new Map(products.map((p) => [p.id, p]));
@@ -1146,11 +1155,29 @@ export function CashAndWastePage() {
             <div>
               <div className="text-sm font-extrabold text-slate-900">הזמנת רכש למאפייה ומלאי נכנס</div>
               <div className="text-[11px] text-slate-500">
-                מלאי נכנס = מאפייה + ידני + משיכת קפוא (*) · יורד אוטומטית עם כל הזמנה
+                מלאי נכנס = מאפייה + ידני + מלאי משבוע שעבר · יורד אוטומטית עם כל הזמנה
               </div>
             </div>
 
+            {/* כפתורי פעולה ושמירה נגישים בראש המסך */}
             <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={savingCloud}
+                onClick={() => void handleSaveCurrentToCloud('✓ ההזמנה והמלאי נשמרו בענן')}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{savingCloud ? 'שומר...' : 'שמור'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleSendBakeryWhatsApp}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#25D366] hover:bg-[#1EB958] text-white text-xs font-extrabold"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>וואטסאפ</span>
+              </button>
               <button
                 type="button"
                 onClick={handleLoadAllExistingOrders}
@@ -1159,15 +1186,6 @@ export function CashAndWastePage() {
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span>טען הכל (הזמנות קיימות)</span>
-              </button>
-              <button
-                type="button"
-                onClick={requestPullFrozenFromPrev}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-sky-300 bg-sky-50 hover:bg-sky-100 text-xs font-extrabold text-sky-900"
-                title="משיכה ידנית של שאריות משישי קודם עם סימון כוכבית (*)"
-              >
-                <Snowflake className="w-3.5 h-3.5 text-sky-600" />
-                <span>משוך קפוא משישי קודם</span>
               </button>
               <button
                 type="button"
@@ -1251,17 +1269,6 @@ export function CashAndWastePage() {
             </div>
           </div>
 
-          {ops.frozenPulledFromDate && (
-            <div className="px-3 py-2 rounded-xl bg-sky-50 border border-sky-200 text-xs font-bold text-sky-900 flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5">
-                <Snowflake className="w-3.5 h-3.5 text-sky-600 shrink-0" />
-                <span>
-                  נמשך מלאי קפוא (*) משישי {ops.frozenPulledFromDate} — כל כמות קפואה מסומנת בכוכבית (*) להבחנה מטרי.
-                </span>
-              </span>
-            </div>
-          )}
-
           {/* טבלת מוצרים דקה וקומפקטית (שורה אחת לכל מוצר) */}
           {loading ? (
             <div className="py-8 text-center text-xs text-slate-500">טוען מוצרים...</div>
@@ -1313,9 +1320,9 @@ export function CashAndWastePage() {
                               {r.frozenPulled > 0 && (
                                 <span
                                   className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 text-[10px] font-extrabold tabular-nums"
-                                  title="קפוא / משישי קודם"
+                                  title="מלאי משבוע שעבר"
                                 >
-                                  *{r.frozenPulled} קפוא
+                                  +{r.frozenPulled} משבוע שעבר
                                 </span>
                               )}
                             </div>
@@ -1323,6 +1330,18 @@ export function CashAndWastePage() {
                               <span>נכנס: {r.incomingStock}</span>
                               <span>· מוזמן: {r.closedTotal}</span>
                               <span className="font-bold text-emerald-700">נותר: {r.autoRemaining}</span>
+                              <label className="inline-flex items-center gap-1">
+                                <span className="text-sky-800 font-bold">מלאי משבוע שעבר:</span>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  dir="ltr"
+                                  value={r.frozenPulled || ''}
+                                  placeholder="0"
+                                  onChange={(e) => updatePrevStockQty(r.product.id, Number(e.target.value) || 0)}
+                                  className="w-11 px-1 py-0.5 rounded border border-sky-300 bg-sky-50/50 text-center text-[10px] font-extrabold text-sky-950"
+                                />
+                              </label>
                               <label className="inline-flex items-center gap-1">
                                 <span>+ידני:</span>
                                 <input

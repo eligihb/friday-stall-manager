@@ -210,6 +210,26 @@ export function PastFridayQuickSummaryModal({
       maxWidthClass="md:max-w-3xl"
     >
       <div className="space-y-4">
+        {/* כפתורי שמירה וביטול נגישים בראש החלונית */}
+        <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#EFE4D6]">
+          <button
+            type="button"
+            disabled={saving || (summary.preUnits === 0 && summary.retUnits === 0)}
+            onClick={() => void handleSave()}
+            className="flex-1 py-2 px-4 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm"
+          >
+            {saving ? <Save className="w-3.5 h-3.5 animate-pulse" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+            <span>{saving ? 'שומר ומעדכן דוחות...' : 'שמור ריכוז לשישי הנבחר'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="py-2 px-3.5 rounded-xl border border-[#E8D5BE] bg-white hover:bg-[#FAF6F0] text-xs font-bold text-slate-700"
+          >
+            ביטול
+          </button>
+        </div>
+
         {/* בחירת תאריך שישי */}
         <div className="p-3 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-extrabold text-slate-800">

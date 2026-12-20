@@ -542,14 +542,27 @@ export function QuickAdminOrderModal({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold shrink-0"
-          >
-            <X className="w-4 h-4" />
-            <span>סיום ויציאה</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {entryMode === 'form' && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void submitOrder(false)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{saving ? 'שומר...' : editOrder ? 'שמור שינויים' : 'שמור הזמנה'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold"
+            >
+              <X className="w-4 h-4" />
+              <span>ביטול</span>
+            </button>
+          </div>
         </div>
 
         {/* גוף הטופס */}

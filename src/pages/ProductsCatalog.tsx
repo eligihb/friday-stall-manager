@@ -1195,6 +1195,26 @@ export function ProductsCatalog() {
         maxWidthClass="md:max-w-xl"
       >
         <form onSubmit={handleSaveProduct} className="space-y-3.5">
+          {/* כפתורי שמירה וביטול נגישים בראש החלונית */}
+          {canEditCatalog && (
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#EFE4D6]">
+              <button
+                type="submit"
+                disabled={saving}
+                className="flex-1 py-2 px-4 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-60 text-white text-xs font-extrabold shadow-sm"
+              >
+                {saving ? 'שומר...' : editingProduct ? 'שמור שינויים' : 'הוסף מוצר'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditorOpen(false)}
+                className="py-2 px-3.5 rounded-xl border border-[#E8D5BE] bg-[#FAF6F0] hover:bg-[#F3E9DC] text-slate-700 text-xs font-bold"
+              >
+                ביטול
+              </button>
+            </div>
+          )}
+
           {/* סרגל ניווט רציף בין מוצרים (אחורה / מיקום / הבא) עם שמירה אוטומטית */}
           {editingProduct && editingIndex >= 0 && filteredProducts.length > 1 && (
             <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] text-xs">
