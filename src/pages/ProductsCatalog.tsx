@@ -30,6 +30,7 @@ import {
   SALE_FORMAT_LABELS,
   isProductActiveForPricingMode,
   isProductVisibleToCustomers,
+  isTrayAllowedForProduct,
   loadStorefrontConfig,
   saveStorefrontConfig,
   setProductCustomerVisibility,
@@ -373,9 +374,10 @@ export function ProductsCatalog() {
     const cost = Math.max(0, Number(form.cost_price) || 0);
     const sup = Math.max(0, Number(form.supplier_price) || 0);
     const cust = Math.max(0, Number(form.customer_price) || 0);
-    const pre = form.has_separate_preorder
-      ? Math.max(0, Number(form.preorder_price) || 0)
-      : cust;
+    const pre =
+      form.preorder_price.trim() !== ''
+        ? Math.max(0, Number(form.preorder_price) || 0)
+        : cust;
     const sub = Math.max(0, Number(form.subsidized_price) || 0);
 
     const warnings: string[] = [];
@@ -411,14 +413,21 @@ export function ProductsCatalog() {
     setError('');
     try {
       const custVal = Math.max(0, Number(form.customer_price) || 0);
-      const preVal = form.has_separate_preorder
-        ? Math.max(0, Number(form.preorder_price) || 0)
-        : custVal;
+      const preVal =
+        form.preorder_price.trim() !== ''
+          ? Math.max(0, Number(form.preorder_price) || 0)
+          : custVal;
       const costVal = Math.max(0, Number(form.cost_price) || 0);
       const subVal =
         form.subsidized_price.trim() !== ''
           ? Math.max(0, Number(form.subsidized_price) || 0)
           : costVal;
+      const baseProdObj = form.base_product_id ? productById.get(Number(form.base_product_id)) : null;
+      if (form.sale_format === 'tray' && !isTrayAllowedForProduct(cleanName, baseProdObj?.name)) {
+        setError('תצורת "מגש" קיימת רק עבור ג\'חנון');
+        setSaving(false);
+        return;
+      }
       const unitsVal =
         form.sale_format === 'unit'
           ? 1
@@ -577,13 +586,6 @@ export function ProductsCatalog() {
     const units = p.units_per_pack || 1;
     if (fmt === 'unit' && units <= 1) return 'יחידה';
     return `${SALE_FORMAT_LABELS[fmt]} ×${units}`;
-  };
-
-  const formatRegularPreorderDisplay = (p: AdminProduct): string => {
-    if (Math.abs((p.preorder_price ?? p.customer_price) - p.customer_price) > 0.005) {
-      return `${formatILS(p.customer_price)} / מוקדמת ${formatILS(p.preorder_price)}`;
-    }
-    return formatILS(p.customer_price);
   };
 
   const activeMode = storefrontCfg.catalogPricingMode || 'standard_unit';
@@ -814,7 +816,8 @@ export function ProductsCatalog() {
                   <th className="py-2 px-2.5 font-extrabold whitespace-nowrap">
                     לקוח גדול (פרדס חנה/נחמה)
                   </th>
-                  <th className="py-2 px-2.5 font-extrabold whitespace-nowrap">רגיל / מוקדמת</th>
+                  <th className="py-2 px-2.5 font-extrabold whitespace-nowrap">מחיר רגיל (דוכן)</th>
+                  <th className="py-2 px-2.5 font-extrabold whitespace-nowrap">הזמנה מוקדמת</th>
                   <th className="py-2 px-2.5 font-extrabold whitespace-nowrap">סבסוד</th>
                 </tr>
               </thead>
@@ -932,7 +935,16 @@ export function ProductsCatalog() {
                       </td>
 
                       <td className="py-1.5 px-2.5 font-extrabold text-emerald-800 whitespace-nowrap">
-                        {formatRegularPreorderDisplay(p)}
+                        {formatILS(p.customer_price)}
+                        {(p.units_per_pack || 1) > 1 && (
+                          <span className="text-[10px] font-semibold text-slate-400 mr-1">
+                            ({formatILS(p.customer_price / (p.units_per_pack || 1))}/יח׳)
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="py-1.5 px-2.5 font-extrabold text-teal-800 whitespace-nowrap">
+                        {formatILS(p.preorder_price)}
                       </td>
 
                       <td className="py-1.5 px-2.5 font-bold text-purple-800 whitespace-nowrap">
@@ -1009,7 +1021,7 @@ export function ProductsCatalog() {
                   </div>
                 </div>
 
-                {/* 4 רמות המחיר בכרטיס */}
+                {/* רמות המחיר בכרטיס (מופרד במפורש: רגיל מול הזמנה מוקדמת) */}
                 <div className="grid grid-cols-2 gap-1.5 pt-2 border-t border-[#F1E6D8] text-xs tabular-nums">
                   <div className="px-2.5 py-1.5 rounded-xl bg-slate-100/80 border border-slate-200">
                     <div className="text-[10px] font-bold text-slate-500 flex items-center gap-1">
@@ -1031,17 +1043,27 @@ export function ProductsCatalog() {
                   </div>
 
                   <div className="px-2.5 py-1.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
-                    <div className="text-[10px] font-bold text-emerald-900">רגיל / מוקדמת</div>
+                    <div className="text-[10px] font-bold text-emerald-900">מחיר רגיל (דוכן)</div>
                     <div className="font-extrabold text-emerald-800 mt-0.5">
-                      {formatRegularPreorderDisplay(p)}
+                      {formatILS(p.customer_price)}
+                      {(p.units_per_pack || 1) > 1 && (
+                        <span className="text-[10px] font-semibold text-emerald-700/75 mr-1">
+                          ({formatILS(p.customer_price / (p.units_per_pack || 1))}/יח׳)
+                        </span>
+                      )}
                     </div>
                   </div>
 
-                  <div className="px-2.5 py-1.5 rounded-xl bg-purple-50/70 border border-purple-200">
-                    <div className="text-[10px] font-bold text-purple-900">מחיר סבסוד</div>
-                    <div className="font-extrabold text-purple-800 mt-0.5">
-                      {formatILS(subPrice)}
+                  <div className="px-2.5 py-1.5 rounded-xl bg-teal-50/70 border border-teal-200">
+                    <div className="text-[10px] font-bold text-teal-900">הזמנה מוקדמת</div>
+                    <div className="font-extrabold text-teal-800 mt-0.5">
+                      {formatILS(p.preorder_price)}
                     </div>
+                  </div>
+
+                  <div className="col-span-2 px-2.5 py-1.5 rounded-xl bg-purple-50/70 border border-purple-200 flex items-center justify-between">
+                    <span className="text-[10px] font-bold text-purple-900">מחיר סבסוד</span>
+                    <span className="font-extrabold text-purple-800">{formatILS(subPrice)}</span>
                   </div>
                 </div>
               </div>
@@ -1092,24 +1114,42 @@ export function ProductsCatalog() {
                 required
                 disabled={!canEditCatalog}
                 value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-                placeholder="לדוגמה: סאלוף / פרנה גדולה — מארז 2"
+                onChange={(e) => {
+                  const nextName = e.target.value;
+                  const baseP = form.base_product_id ? productById.get(Number(form.base_product_id)) : null;
+                  setForm((prev) => ({
+                    ...prev,
+                    name: nextName,
+                    sale_format:
+                      prev.sale_format === 'tray' && !isTrayAllowedForProduct(nextName, baseP?.name)
+                        ? 'pack'
+                        : prev.sale_format,
+                  }));
+                }}
+                placeholder="לדוגמה: סאלוף — מארז 5"
                 className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm font-bold"
               />
             </div>
           </div>
 
-          {/* שורה 2: תצורת מכירה (יחידה / מארז / מגש) + מוצר בסיס + יחידות במארז + אחוז פחת */}
+          {/* שורה 2: תצורת מכירה (יחידה / מארז / מגש — מגש לג'חנון בלבד) + מוצר בסיס + יחידות במארז + אחוז פחת */}
+          {(() => {
+            const selectedBase = form.base_product_id ? productById.get(Number(form.base_product_id)) : null;
+            const trayAllowed = isTrayAllowedForProduct(form.name, selectedBase?.name);
+            return (
           <div className="p-3 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] space-y-2.5">
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
               <div className="sm:col-span-8">
                 <label className="block text-xs font-bold text-slate-700 mb-1">תצורת מכירה</label>
                 <div className="grid grid-cols-3 gap-1.5">
-                  {(['unit', 'pack', 'tray'] as SaleFormat[]).map((fmt) => (
+                  {(['unit', 'pack', 'tray'] as SaleFormat[]).map((fmt) => {
+                    const isTrayBlocked = fmt === 'tray' && !trayAllowed;
+                    return (
                     <button
                       key={fmt}
                       type="button"
-                      disabled={!canEditCatalog}
+                      disabled={!canEditCatalog || isTrayBlocked}
+                      title={isTrayBlocked ? 'תצורת "מגש" קיימת רק עבור ג\'חנון' : undefined}
                       onClick={() =>
                         setForm((prev) => ({
                           ...prev,
@@ -1117,21 +1157,32 @@ export function ProductsCatalog() {
                           units_per_pack:
                             fmt === 'unit'
                               ? '1'
+                              : fmt === 'tray'
+                              ? prev.units_per_pack === '1'
+                                ? '5'
+                                : prev.units_per_pack
                               : prev.units_per_pack === '1'
                               ? '3'
                               : prev.units_per_pack,
                         }))
                       }
-                      className={`py-2 rounded-xl border text-xs font-extrabold transition-colors ${
+                      className={`py-2 rounded-xl border text-xs font-extrabold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
                         form.sale_format === fmt
                           ? 'bg-[#1E242B] text-white border-[#1E242B]'
                           : 'bg-white text-slate-700 border-[#E8D5BE]'
                       }`}
                     >
                       {SALE_FORMAT_LABELS[fmt]}
+                      {fmt === 'tray' ? " (ג'חנון)" : ''}
                     </button>
-                  ))}
+                    );
+                  })}
                 </div>
+                {!trayAllowed && (
+                  <p className="text-[10px] text-slate-500 mt-1">
+                    תצורת &quot;מגש&quot; זמינה רק עבור ג&apos;חנון.
+                  </p>
+                )}
               </div>
 
               <div className="sm:col-span-4">
@@ -1159,7 +1210,18 @@ export function ProductsCatalog() {
                     <select
                       disabled={!canEditCatalog}
                       value={form.base_product_id}
-                      onChange={(e) => setForm({ ...form, base_product_id: e.target.value })}
+                      onChange={(e) => {
+                        const nextBaseId = e.target.value;
+                        const nextBase = nextBaseId ? productById.get(Number(nextBaseId)) : null;
+                        setForm((prev) => ({
+                          ...prev,
+                          base_product_id: nextBaseId,
+                          sale_format:
+                            prev.sale_format === 'tray' && !isTrayAllowedForProduct(prev.name, nextBase?.name)
+                              ? 'pack'
+                              : prev.sale_format,
+                        }));
+                      }}
                       className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-white text-xs font-bold"
                     >
                       <option value="">ללא מוצר בסיס (פריט עצמאי)</option>
@@ -1202,11 +1264,16 @@ export function ProductsCatalog() {
               </div>
             )}
           </div>
+            );
+          })()}
 
-          {/* שורה 3: 4 רמות מחיר */}
+          {/* שורה 3: רמות מחיר מופרדות במפורש (עלות, לקוח גדול, רגיל בדוכן, הזמנה מוקדמת, סבסוד) */}
           <div className="space-y-2">
-            <div className="text-xs font-extrabold text-slate-800">4 רמות מחיר (₪)</div>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-extrabold text-slate-800">רמות מחיר במחירון הראשי (₪)</span>
+              <span className="text-[10px] font-bold text-slate-500">הנחות אישיות מנוהלות בכרטיס הלקוח בלבד</span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
               <div className="p-2.5 rounded-xl bg-slate-100 border border-slate-300">
                 <label className="block text-[11px] font-extrabold text-slate-700 mb-1 flex items-center gap-1">
                   <Lock className="w-3 h-3 text-slate-600" />
@@ -1242,9 +1309,26 @@ export function ProductsCatalog() {
                 />
               </div>
 
+              <div className="p-2.5 rounded-xl bg-purple-50/70 border border-purple-200">
+                <label className="block text-[11px] font-extrabold text-purple-900 mb-1">
+                  3. מחיר סבסוד
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  dir="ltr"
+                  disabled={!canEditCatalog}
+                  value={form.subsidized_price}
+                  placeholder={form.cost_price || '0'}
+                  onChange={(e) => setForm({ ...form, subsidized_price: e.target.value })}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-purple-300 bg-white text-left text-sm font-extrabold tabular-nums"
+                />
+              </div>
+
               <div className="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
                 <label className="block text-[11px] font-extrabold text-emerald-900 mb-1">
-                  3. מחיר רגיל / מוקדמת
+                  4. מחיר רגיל (דוכן)
                 </label>
                 <input
                   type="number"
@@ -1259,60 +1343,22 @@ export function ProductsCatalog() {
                 />
               </div>
 
-              <div className="p-2.5 rounded-xl bg-purple-50/70 border border-purple-200">
-                <label className="block text-[11px] font-extrabold text-purple-900 mb-1">
-                  4. מחיר סבסוד
+              <div className="p-2.5 rounded-xl bg-teal-50/70 border border-teal-200 sm:col-span-2">
+                <label className="block text-[11px] font-extrabold text-teal-900 mb-1">
+                  5. מחיר הזמנה מוקדמת (נפרד ממחיר רגיל)
                 </label>
                 <input
                   type="number"
                   min="0"
                   step="0.01"
+                  required
                   dir="ltr"
                   disabled={!canEditCatalog}
-                  value={form.subsidized_price}
-                  placeholder={form.cost_price || '0'}
-                  onChange={(e) => setForm({ ...form, subsidized_price: e.target.value })}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-purple-300 bg-white text-left text-sm font-extrabold tabular-nums"
+                  value={form.preorder_price}
+                  onChange={(e) => setForm({ ...form, preorder_price: e.target.value })}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-teal-300 bg-white text-left text-sm font-extrabold tabular-nums"
                 />
               </div>
-            </div>
-
-            {/* אפשרות למחיר הזמנה מוקדמת שונה ממחיר דוכן רגיל */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  disabled={!canEditCatalog}
-                  checked={form.has_separate_preorder}
-                  onChange={(e) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      has_separate_preorder: e.target.checked,
-                      preorder_price: e.target.checked
-                        ? prev.preorder_price || prev.customer_price
-                        : prev.customer_price,
-                    }))
-                  }
-                  className="w-3.5 h-3.5 rounded accent-[#C85A17]"
-                />
-                <span>מחיר הזמנה מוקדמת שונה ממחיר רגיל בדוכן</span>
-              </label>
-
-              {form.has_separate_preorder && (
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-bold text-slate-600">מחיר מוקדמת (₪):</span>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    dir="ltr"
-                    disabled={!canEditCatalog}
-                    value={form.preorder_price}
-                    onChange={(e) => setForm({ ...form, preorder_price: e.target.value })}
-                    className="w-24 px-2.5 py-1 rounded-lg border border-[#E8D5BE] bg-[#FDFBF7] text-left text-xs font-extrabold tabular-nums"
-                  />
-                </div>
-              )}
             </div>
 
             {/* שורת רווחיות ואזהרות */}
@@ -1605,7 +1651,8 @@ export function ProductsCatalog() {
                   <th className="py-2 px-2.5">מתאריך</th>
                   <th className="py-2 px-2">עלות</th>
                   <th className="py-2 px-2">לקוח גדול</th>
-                  <th className="py-2 px-2">רגיל/מוקדמת</th>
+                  <th className="py-2 px-2">רגיל (דוכן)</th>
+                  <th className="py-2 px-2">מוקדמת</th>
                   <th className="py-2 px-2">סבסוד</th>
                 </tr>
               </thead>
@@ -1617,11 +1664,8 @@ export function ProductsCatalog() {
                     </td>
                     <td className="py-2 px-2 text-slate-600">{formatILS(h.cost_price)}</td>
                     <td className="py-2 px-2 text-[#8A330B] font-bold">{formatILS(h.supplier_price)}</td>
-                    <td className="py-2 px-2 text-emerald-800 font-bold">
-                      {Math.abs(h.preorder_price - h.customer_price) > 0.005
-                        ? `${formatILS(h.customer_price)} / ${formatILS(h.preorder_price)}`
-                        : formatILS(h.customer_price)}
-                    </td>
+                    <td className="py-2 px-2 text-emerald-800 font-bold">{formatILS(h.customer_price)}</td>
+                    <td className="py-2 px-2 text-teal-800 font-bold">{formatILS(h.preorder_price)}</td>
                     <td className="py-2 px-2 text-purple-800 font-bold">
                       {formatILS(h.subsidized_price ?? h.cost_price)}
                     </td>

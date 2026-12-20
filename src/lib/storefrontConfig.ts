@@ -10,6 +10,15 @@ export const SALE_FORMAT_LABELS: Record<SaleFormat, string> = {
   tray: 'מגש',
 };
 
+/** תצורת "מגש" קיימת רק עבור ג'חנון */
+export function isTrayAllowedForProduct(
+  productName: string,
+  baseProductName?: string | null
+): boolean {
+  const combined = `${productName || ''} ${baseProductName || ''}`.trim();
+  return combined.includes("ג'חנון") || combined.includes('גחנון');
+}
+
 export const DEFAULT_ADMIN_NAME = 'אליאב מנהל';
 export const DEFAULT_ADMIN_WHATSAPP = '0542452100';
 

@@ -53,7 +53,7 @@ export function PastOrdersArchivePage() {
   const [selectedWeek, setSelectedWeek] = useState('');
   const [selectedMonth, setSelectedMonth] = useState('');
   const [selectedYear, setSelectedYear] = useState('');
-  const [typeFilter, setTypeFilter] = useState<'all' | 'customer' | 'supplier' | 'charity'>('all');
+  const [typeFilter, setTypeFilter] = useState<'all' | 'customer' | 'special' | 'supplier' | 'charity'>('all');
   const [showDeletedBin, setShowDeletedBin] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<ArchiveSort>('date_desc');
@@ -394,12 +394,13 @@ export function PastOrdersArchivePage() {
             <select
               value={typeFilter}
               onChange={(e) =>
-                setTypeFilter(e.target.value as 'all' | 'customer' | 'supplier' | 'charity')
+                setTypeFilter(e.target.value as 'all' | 'customer' | 'special' | 'supplier' | 'charity')
               }
               className="w-full text-xs font-bold text-slate-700 bg-transparent focus:outline-none"
             >
               <option value="all">כל סוגי ההזמנות</option>
               <option value="customer">הזמנות לקוחות</option>
+              <option value="special">מכירות מיוחדות</option>
               <option value="supplier">הזמנות ספקים</option>
               <option value="charity">הזמנות מסובסדות</option>
             </select>

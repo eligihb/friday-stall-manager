@@ -176,6 +176,7 @@ export function AdminOrders() {
   const typeBadge = (t: OrderType) => {
     if (t === 'supplier') return 'bg-orange-100 text-[#8A330B]';
     if (t === 'charity') return 'bg-purple-100 text-purple-800';
+    if (t === 'special') return 'bg-indigo-100 text-indigo-900';
     return 'bg-sky-100 text-sky-800';
   };
 
@@ -207,6 +208,7 @@ export function AdminOrders() {
           { key: '', label: 'הכל' },
           { key: 'supplier', label: 'ספקים סיטונאיים' },
           { key: 'customer', label: 'לקוחות' },
+          { key: 'special', label: 'מכירות מיוחדות' },
           { key: 'charity', label: 'הזמנות מסובסדות' },
         ].map((f) => (
           <button
@@ -398,7 +400,7 @@ export function AdminOrders() {
 
             <form onSubmit={handleCreateOrder} className="space-y-4">
               <div className="grid grid-cols-3 gap-2">
-                {(['customer', 'supplier', 'charity'] as const).map((t) => (
+                {(['customer', 'special', 'supplier', 'charity'] as const).map((t) => (
                   <button
                     key={t}
                     type="button"

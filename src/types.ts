@@ -30,18 +30,15 @@ export interface User {
   notes: string;
   is_active?: boolean;
   mustChangePassword?: boolean;
-  /** הנחה קבועה באחוזים ללקוח (לא משפיע על המחירון הכללי) */
   discount_percent?: number;
-  /** הנחה קבועה בסכום (₪) ללקוח (לא משפיע על המחירון הכללי) */
   fixed_discount?: number;
-  /** מחירים מותאמים אישית לפי מזהה מוצר (לא משפיע על המחירון הכללי) */
+  discount_note?: string;
   custom_prices?: Record<number, number>;
   created_at?: string;
 }
 
 export type WasteType = 'none' | 'full' | 'partial';
 export type SaleFormat = 'unit' | 'pack' | 'tray';
-export type AdminDiscountType = 'percent' | 'fixed';
 
 export interface Product {
   id: number;
@@ -99,17 +96,13 @@ export interface OrderItem {
   order_id: number;
   product_id: number;
   product_name: string;
-  sale_format?: SaleFormat;
   quantity: number;
   unit_price_snapshot: number;
+  list_price_snapshot?: number;
   cost_price_snapshot?: number;
-  /** שינוי מחיר ידני / הנחת מנהל לפריט בודד */
-  manual_unit_price?: number | null;
-  item_discount_amount?: number;
-  item_discount_note?: string;
 }
 
-export type OrderType = 'customer' | 'supplier' | 'charity' | 'special_sale';
+export type OrderType = 'customer' | 'supplier' | 'charity' | 'special';
 export type OrderSource = 'manual' | 'auto';
 export type OrderStatus =
   | 'awaiting_approval'
@@ -121,6 +114,21 @@ export type OrderStatus =
   | 'cancelled'
   | 'deleted_by_vendor';
 
+export interface SpecialSaleHistorySuggestion {
+  order_id: number;
+  friday_date: string;
+  recipient_name: string;
+  event_label: string;
+  product_id: number;
+  product_name: string;
+  quantity: number;
+  unit_price: number;
+  total_line_price: number;
+  order_discount_percent?: number;
+  order_fixed_discount?: number;
+  similarity_score: number;
+}
+
 export interface Order {
   id: number;
   user_id: number | null;
@@ -130,18 +138,14 @@ export interface Order {
   recipient_name: string;
   friday_date: string;
   order_type: OrderType;
+  special_event_label?: string | null;
   source?: OrderSource;
   recurring_template_id?: string | null;
   delivery_fee: number;
   credit_discount: number;
+  fixed_discount?: number;
   discount_percent?: number;
-  /** שכבת הנחת מנהל על כל ההזמנה (מחוץ למחירון הכללי) */
-  admin_discount_type?: AdminDiscountType | null;
-  admin_discount_value?: number;
-  admin_discount_amount?: number;
-  admin_discount_reason?: string;
-  /** תווית/שם לאירוע במכירה מיוחדת (למשל שבת חתן / בית כנסת) */
-  special_sale_label?: string | null;
+  manager_discount_note?: string;
   include_vat?: boolean;
   vat_amount?: number;
   total_amount: number;
@@ -173,20 +177,6 @@ export interface OrderItemSnapshot {
   product_name: string;
   quantity: number;
   unit_price: number;
-}
-
-export interface SpecialSalePriceHistory {
-  id: number;
-  order_id: number;
-  friday_date: string;
-  product_id: number;
-  product_name: string;
-  quantity: number;
-  unit_price: number;
-  total_price: number;
-  event_label?: string;
-  recipient_name?: string;
-  created_at: string;
 }
 
 export type PaymentMethod = 'cash' | 'paybox' | 'transfer';

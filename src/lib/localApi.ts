@@ -9,6 +9,7 @@ import type {
   PaymentMethod,
   ProductPriceHistoryEntry,
   SaleFormat,
+  SpecialSaleHistorySuggestion,
   SupplierPaymentReport,
   Transaction,
   User,
@@ -16,6 +17,7 @@ import type {
 } from '../types';
 import { getActiveWeekRange, getNextFridayISO, isBeforeFridayCancelCutoff } from './format';
 import { getFridayPricingStatus } from './pricingCutoff';
+import { isTrayAllowedForProduct } from './storefrontConfig';
 import { loadImportedOrdersBackup, removeImportedOrderBackup } from './orderLinkCodec';
 import { loadAllCashRegisters } from './cashRegisterStore';
 import { computeRecurringExpensesForRange, getDefaultWastePercentage } from './stallOpsStore';
@@ -110,7 +112,7 @@ interface LocalDb {
   wastePctV229?: boolean;
   supplierGiatV234?: boolean;
   catalogUnifiedV236?: boolean;
-  catalogV2361?: boolean;
+  catalogRulesV237?: boolean;
   settings: BusinessSettings;
 }
 
@@ -130,8 +132,8 @@ function createInitialDb(): LocalDb {
   const today = new Date().toISOString().slice(0, 10);
 
   const products: AdminProduct[] = [
-    { id: 1, name: 'לחוח', cost_price: 2.5, supplier_price: 3.7, preorder_price: 4.0, customer_price: 5.0, is_active: true },
-    { id: 2, name: 'סאלוף', cost_price: 2.5, supplier_price: 3.7, preorder_price: 4.0, customer_price: 5.0, is_active: true },
+    { id: 1, name: 'לחוח', cost_price: 2.5, supplier_price: 3.7, preorder_price: 6.0, customer_price: 6.0, is_active: true },
+    { id: 2, name: 'סאלוף', cost_price: 2.5, supplier_price: 3.7, preorder_price: 6.0, customer_price: 6.0, is_active: true },
     { id: 3, name: 'לאפה', cost_price: 2.5, supplier_price: 3.5, preorder_price: 4.0, customer_price: 5.0, is_active: true },
     { id: 4, name: 'קובנה', cost_price: 20.0, supplier_price: 23.0, preorder_price: 30.0, customer_price: 35.0, is_active: true },
     { id: 5, name: 'קובנית', cost_price: 18.0, supplier_price: 18.0, preorder_price: 30.0, customer_price: 30.0, is_active: true },
@@ -823,8 +825,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         units_per_pack: 3,
         cost_price: 7.5,
         supplier_price: 11.1,
-        preorder_price: 12,
-        customer_price: 13,
+        preorder_price: 18,
+        customer_price: 18,
         subsidized_price: 7.5,
       },
       {
@@ -835,8 +837,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         units_per_pack: 5,
         cost_price: 12.5,
         supplier_price: 18.5,
-        preorder_price: 20,
-        customer_price: 25,
+        preorder_price: 22,
+        customer_price: 27,
         subsidized_price: 12.5,
       },
       {
@@ -847,8 +849,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         units_per_pack: 3,
         cost_price: 7.5,
         supplier_price: 11.1,
-        preorder_price: 12,
-        customer_price: 13,
+        preorder_price: 18,
+        customer_price: 18,
         subsidized_price: 7.5,
       },
       {
@@ -859,8 +861,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         units_per_pack: 5,
         cost_price: 12.5,
         supplier_price: 18.5,
-        preorder_price: 20,
-        customer_price: 25,
+        preorder_price: 22,
+        customer_price: 27,
         subsidized_price: 12.5,
       },
       {
@@ -1032,28 +1034,63 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     dbMutated = true;
   }
 
-  // מיגרציה v2.36.1: תמחור מדויק לסאלוף/לחוח (₪6 בודד, ₪18 שלישייה, ₪27 חמישייה רגיל / ₪22 מוקדמת)
-  // ואכיפה ש"מגש" (tray) קיים בלעדית בג'חנון
-  if (!db.catalogV2361) {
+  // מיגרציה v2.37.0:
+  // 1) תצורת "מגש" קיימת רק עבור ג'חנון
+  // 2) מחירון מפורש לסאלוף ולחוח: יחידה בודדת ₪6 | מארז שלישייה ₪18 (₪6 ליח') | מארז חמישייה ₪27 רגיל / ₪22 מוקדמת
+  if (!db.catalogRulesV237) {
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const byId = new Map(db.products.map((p) => [p.id, p]));
     for (const p of db.products) {
-      const name = p.name.trim();
-      const isJachnun = name.includes("ג'חנון") || name.includes('גחנון');
-      if (p.sale_format === 'tray' && !isJachnun) {
-        p.sale_format = 'pack';
-      }
-
-      if (p.sku === 'SAL-1' || p.sku === 'LAH-1') {
-        p.customer_price = 6;
-        p.preorder_price = 6;
-      } else if (p.sku === 'SAL-P3' || p.sku === 'LAH-P3') {
-        p.customer_price = 18;
-        p.preorder_price = 18;
-      } else if (p.sku === 'SAL-P5' || p.sku === 'LAH-P5') {
-        p.customer_price = 27;
-        p.preorder_price = 22;
+      if (p.sale_format === 'tray') {
+        const baseP = p.base_product_id ? byId.get(p.base_product_id) : null;
+        if (!isTrayAllowedForProduct(p.name, baseP?.name)) {
+          p.sale_format = (p.units_per_pack || 1) > 1 ? 'pack' : 'unit';
+        }
       }
     }
-    db.catalogV2361 = true;
+
+    const applyProductPricing = (
+      pred: (p: AdminProduct) => boolean,
+      customerPrice: number,
+      preorderPrice: number
+    ) => {
+      const target = db.products.find(pred);
+      if (!target) return;
+      target.customer_price = customerPrice;
+      target.preorder_price = preorderPrice;
+      if (!db.product_price_history) db.product_price_history = [];
+      const existingHist = db.product_price_history.find(
+        (h) => h.product_id === target.id && h.effective_date === todayStr
+      );
+      if (existingHist) {
+        existingHist.customer_price = customerPrice;
+        existingHist.preorder_price = preorderPrice;
+      } else {
+        db.product_price_history.push({
+          id: db.nextIds.price_history!++,
+          product_id: target.id,
+          effective_date: todayStr,
+          cost_price: target.cost_price,
+          supplier_price: target.supplier_price,
+          preorder_price: preorderPrice,
+          subsidized_price: target.subsidized_price ?? target.cost_price,
+          customer_price: customerPrice,
+          created_at: todayStr,
+        });
+      }
+    };
+
+    // יחידה בודדת: ₪6
+    applyProductPricing((p) => !p.base_product_id && (p.sku === 'SAL-1' || p.name.trim() === 'סאלוף' || p.name.trim() === 'סלוף'), 6, 6);
+    applyProductPricing((p) => !p.base_product_id && (p.sku === 'LAH-1' || p.name.trim() === 'לחוח'), 6, 6);
+    // מארז שלישייה (3 יח'): ₪18 (₪6 ליחידה)
+    applyProductPricing((p) => p.sku === 'SAL-P3' || (p.name.includes('סאלוף') && (p.units_per_pack === 3 || p.name.includes('3'))), 18, 18);
+    applyProductPricing((p) => p.sku === 'LAH-P3' || (p.name.includes('לחוח') && (p.units_per_pack === 3 || p.name.includes('3'))), 18, 18);
+    // מארז חמישייה (5 יח'): ₪27 רגיל / ₪22 מוקדמת
+    applyProductPricing((p) => p.sku === 'SAL-P5' || (p.name.includes('סאלוף') && (p.units_per_pack === 5 || p.name.includes('5'))), 27, 22);
+    applyProductPricing((p) => p.sku === 'LAH-P5' || (p.name.includes('לחוח') && (p.units_per_pack === 5 || p.name.includes('5'))), 27, 22);
+
+    db.catalogRulesV237 = true;
     dbMutated = true;
   }
 
@@ -2044,16 +2081,13 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     if (rawSku && db.products.some((p) => (p.sku || '').toUpperCase() === rawSku)) {
       throwErr(`מזהה מוצר (SKU) "${rawSku}" כבר קיים במערכת`, 409);
     }
-    const isJachnun = name.includes("ג'חנון") || name.includes('גחנון');
     const sale_format: SaleFormat =
-      body.sale_format === 'tray'
-        ? isJachnun
-          ? 'tray'
-          : 'pack'
-        : body.sale_format === 'pack'
-        ? 'pack'
-        : 'unit';
+      body.sale_format === 'pack' || body.sale_format === 'tray' ? body.sale_format : 'unit';
     const rawBaseId = body.base_product_id ? Number(body.base_product_id) : null;
+    const baseProdForCheck = rawBaseId ? db.products.find((p) => p.id === rawBaseId) : null;
+    if (sale_format === 'tray' && !isTrayAllowedForProduct(name, baseProdForCheck?.name)) {
+      throwErr("תצורת \"מגש\" קיימת רק עבור ג'חנון", 400);
+    }
     const base_product_id =
       sale_format !== 'unit' && rawBaseId && db.products.some((p) => p.id === rawBaseId)
         ? rawBaseId
@@ -2194,15 +2228,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         prod.name = cleanName;
       }
       if (body.sale_format !== undefined) {
-        const isJachnun = prod.name.includes("ג'חנון") || prod.name.includes('גחנון');
         prod.sale_format =
-          body.sale_format === 'tray'
-            ? isJachnun
-              ? 'tray'
-              : 'pack'
-            : body.sale_format === 'pack'
-            ? 'pack'
-            : 'unit';
+          body.sale_format === 'pack' || body.sale_format === 'tray' ? body.sale_format : 'unit';
       }
       if (body.base_product_id !== undefined || prod.sale_format === 'unit') {
         if (prod.sale_format === 'unit') {
@@ -2212,6 +2239,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
           const bId = body.base_product_id ? Number(body.base_product_id) : null;
           prod.base_product_id =
             bId && bId !== pid && db.products.some((p) => p.id === bId) ? bId : null;
+        }
+      }
+      if (prod.sale_format === 'tray') {
+        const baseForTray = prod.base_product_id ? db.products.find((p) => p.id === prod.base_product_id) : null;
+        if (!isTrayAllowedForProduct(prod.name, baseForTray?.name)) {
+          throwErr("תצורת \"מגש\" קיימת רק עבור ג'חנון", 400);
         }
       }
       if (body.units_per_pack !== undefined && prod.sale_format !== 'unit') {
@@ -2346,6 +2379,86 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     return { orders: list.map(hydrateOrder) } as T;
   }
 
+  if (path === '/api/orders/special-price-history' && method === 'GET') {
+    requireAdmin();
+    const targetProductId = q.get('product_id') ? Number(q.get('product_id')) : null;
+    const targetQuantity = q.get('quantity') ? Math.max(1, Number(q.get('quantity')) || 1) : null;
+    const targetProd = targetProductId ? prodMap.get(targetProductId) : null;
+    const targetBaseId = targetProd?.base_product_id || targetProductId;
+    const targetUnitsPerItem = targetProd?.base_product_id ? Math.max(1, Number(targetProd.units_per_pack) || 1) : 1;
+    const targetTotalUnits = targetQuantity ? targetQuantity * targetUnitsPerItem : null;
+
+    const specialOrders = db.orders.filter(
+      (o) =>
+        o.order_type === 'special' &&
+        o.status !== 'cancelled' &&
+        o.status !== 'deleted_by_vendor'
+    );
+    const specialOrderMap = new Map(specialOrders.map((o) => [o.id, o]));
+    const matches: SpecialSaleHistorySuggestion[] = [];
+
+    for (const oi of db.order_items) {
+      const ord = specialOrderMap.get(oi.order_id);
+      if (!ord || oi.quantity <= 0) continue;
+      const itemProd = prodMap.get(oi.product_id);
+      const itemBaseId = itemProd?.base_product_id || oi.product_id;
+
+      if (targetProductId) {
+        if (oi.product_id !== targetProductId && itemBaseId !== targetBaseId) continue;
+      }
+
+      const itemUnitsPerPack = itemProd?.base_product_id ? Math.max(1, Number(itemProd.units_per_pack) || 1) : 1;
+      const itemTotalUnits = oi.quantity * itemUnitsPerPack;
+      const effectiveUnitPerSingle = oi.unit_price_snapshot / itemUnitsPerPack;
+      const normalizedUnitPrice =
+        targetProductId && oi.product_id !== targetProductId
+          ? round2(effectiveUnitPerSingle * targetUnitsPerItem)
+          : round2(oi.unit_price_snapshot);
+
+      let similarityScore = 100;
+      if (targetTotalUnits && targetTotalUnits > 0) {
+        const ratioDiff = Math.abs(itemTotalUnits - targetTotalUnits) / Math.max(itemTotalUnits, targetTotalUnits);
+        similarityScore = Math.max(0, Math.round((1 - ratioDiff) * 100));
+        if (oi.product_id === targetProductId) similarityScore += 10;
+      }
+
+      matches.push({
+        order_id: ord.id,
+        friday_date: ord.friday_date,
+        recipient_name: ord.recipient_name,
+        event_label: ord.special_event_label || 'מכירה מיוחדת',
+        product_id: oi.product_id,
+        product_name: itemProd?.name || `מוצר #${oi.product_id}`,
+        quantity: oi.quantity,
+        unit_price: normalizedUnitPrice,
+        total_line_price: round2(oi.quantity * oi.unit_price_snapshot),
+        order_discount_percent: ord.discount_percent || 0,
+        order_fixed_discount: ord.fixed_discount || 0,
+        similarity_score: similarityScore,
+      });
+    }
+
+    matches.sort(
+      (a, b) =>
+        b.similarity_score - a.similarity_score ||
+        (b.friday_date || '').localeCompare(a.friday_date || '') ||
+        b.order_id - a.order_id
+    );
+
+    const best = matches[0] || null;
+    const recommended_unit_price = best ? best.unit_price : null;
+    const recommended_total =
+      recommended_unit_price !== null && targetQuantity
+        ? round2(recommended_unit_price * targetQuantity)
+        : null;
+
+    return {
+      matches: matches.slice(0, 12),
+      recommended_unit_price,
+      recommended_total,
+    } as T;
+  }
+
   if (path === '/api/orders' && method === 'POST') {
     const friday_date = String(body.friday_date || getActiveWeekRange().fridayDate).slice(0, 10);
     const recurringTplId = body.recurring_template_id ? String(body.recurring_template_id).trim() : null;
@@ -2361,7 +2474,11 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         return { id: existingRecurring.id, total_amount: existingRecurring.total_amount, duplicateSkipped: true } as T;
       }
     }
-    const itemsInput = (Array.isArray(body.items) ? body.items : []) as Array<{ product_id: number; quantity: number }>;
+    const itemsInput = (Array.isArray(body.items) ? body.items : []) as Array<{
+      product_id: number;
+      quantity: number;
+      unit_price?: number;
+    }>;
     const validItems = itemsInput.filter((i) => i.product_id && i.quantity > 0);
     if (!validItems.length) throwErr('יש לבחור לפחות מוצר אחד', 400);
 
@@ -2369,7 +2486,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     let user_id: number | null = null;
     let recipient_name = '';
     let delivery_fee = 0;
-    let credit_discount = 0;
+    let fixed_discount = 0;
     let paid_amount = 0;
     let payment_method: PaymentMethod = 'cash';
     let tier: 'supplier_price' | 'preorder_price' | 'customer_price' | 'charity' = 'preorder_price';
@@ -2381,9 +2498,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       tier = 'supplier_price';
     } else {
       order_type =
-        body.order_type === 'supplier' ||
-        body.order_type === 'charity' ||
-        body.order_type === 'special_sale'
+        body.order_type === 'supplier' || body.order_type === 'charity' || body.order_type === 'special'
           ? body.order_type
           : 'customer';
       user_id = body.user_id ? Number(body.user_id) : null;
@@ -2399,7 +2514,10 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       ).trim();
       if (!recipient_name) throwErr('יש להזין שם מקבל ההזמנה', 400);
       delivery_fee = order_type === 'charity' ? 0 : Math.max(0, Number(body.delivery_fee || 0));
-      credit_discount = order_type === 'charity' ? 0 : Math.max(0, Number(body.credit_discount || 0));
+      fixed_discount =
+        order_type === 'charity'
+          ? 0
+          : Math.max(0, Number(body.fixed_discount !== undefined ? body.fixed_discount : body.credit_discount || 0));
       paid_amount = order_type === 'charity' ? 0 : Math.max(0, Number(body.paid_amount || 0));
       payment_method = normalizePM(body.payment_method, 'cash');
       tier =
@@ -2425,7 +2543,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     const discountPercent =
       order_type === 'charity'
         ? 0
-        : me.role === 'admin'
+        : isOperator
         ? Math.max(0, Math.min(100, Number(body.discount_percent || 0)))
         : Number(me.discount_percent || 0);
     const includeVat = order_type === 'charity' ? false : Boolean(body.include_vat);
@@ -2438,12 +2556,20 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         .sort((a, b) => b.effective_date.localeCompare(a.effective_date) || b.id - a.id)[0];
       const eff = hist || p;
       const override = userCustomPrices[p.id];
-      const unitPrice =
+      const listPrice =
         tier === 'charity'
           ? 0
           : override !== undefined && override >= 0
           ? Number(override)
           : eff[tier];
+      const hasManagerLineOverride =
+        isOperator &&
+        tier !== 'charity' &&
+        it.unit_price !== undefined &&
+        it.unit_price !== null &&
+        !Number.isNaN(Number(it.unit_price)) &&
+        Number(it.unit_price) >= 0;
+      const unitPrice = hasManagerLineOverride ? round2(Number(it.unit_price)) : listPrice;
       subtotal += unitPrice * it.quantity;
       db.order_items.push({
         id: db.nextIds.order_items++,
@@ -2451,15 +2577,22 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         product_id: p.id,
         quantity: it.quantity,
         unit_price_snapshot: unitPrice,
+        list_price_snapshot: listPrice,
         cost_price_snapshot: eff.cost_price,
       });
     }
 
     const pctDisc = discountPercent > 0 ? round2((subtotal * discountPercent) / 100) : 0;
-    const finalDiscount = order_type === 'charity' ? 0 : round2(credit_discount + pctDisc);
+    const finalDiscount = order_type === 'charity' ? 0 : round2(fixed_discount + pctDisc);
     const preVat = order_type === 'charity' ? 0 : Math.max(0, round2(subtotal + delivery_fee - finalDiscount));
     const vat_amount = includeVat ? round2(preVat * 0.18) : 0;
     const total_amount = order_type === 'charity' ? 0 : round2(preVat + vat_amount);
+    const specialEventLabel =
+      order_type === 'special' ? String(body.special_event_label || '').trim() || 'אירוע / בית כנסת' : null;
+    const managerDiscountNote =
+      order_type !== 'charity' && body.manager_discount_note
+        ? String(body.manager_discount_note).trim()
+        : '';
     db.orders.push({
       id: orderId,
       user_id,
@@ -2470,11 +2603,14 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       recipient_name,
       friday_date,
       order_type,
+      special_event_label: specialEventLabel,
       source: body.source === 'auto' || me.role === 'supplier' ? 'auto' : 'manual',
       recurring_template_id: recurringTplId,
       delivery_fee,
       credit_discount: finalDiscount,
+      fixed_discount,
       discount_percent: discountPercent,
+      manager_discount_note: managerDiscountNote,
       include_vat: includeVat,
       vat_amount,
       total_amount,
@@ -2490,7 +2626,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       actorId: me.id,
       actorName: me.name,
       actorRole: me.role,
-      action: 'יצירת הזמנה',
+      action: order_type === 'special' ? 'יצירת מכירה מיוחדת' : 'יצירת הזמנה',
       targetLabel: `הזמנה #${orderId} — ${recipient_name}`,
       details: order_type === 'charity' ? 'מסובסד' : `₪${total_amount}`,
     }, false);
@@ -2505,7 +2641,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         date: new Date().toISOString().slice(0, 10),
         friday_date,
         type: 'income',
-        category: order_type === 'supplier' ? 'תשלום הזמנת ספק' : 'תשלום הזמנת לקוח',
+        category:
+          order_type === 'supplier'
+            ? 'תשלום הזמנת ספק'
+            : order_type === 'special'
+            ? 'תשלום מכירה מיוחדת'
+            : 'תשלום הזמנת לקוח',
         payment_method,
         amount: paid_amount,
         user_id,
@@ -2691,10 +2832,19 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       if (body.friday_date) ord.friday_date = String(body.friday_date).slice(0, 10);
       if (body.recipient_name !== undefined) ord.recipient_name = String(body.recipient_name).trim();
       if (body.notes !== undefined) ord.notes = String(body.notes).trim();
+      if (body.order_type === 'customer' || body.order_type === 'special') {
+        ord.order_type = body.order_type;
+      }
+      if (body.special_event_label !== undefined) {
+        ord.special_event_label =
+          ord.order_type === 'special' ? String(body.special_event_label || '').trim() || 'אירוע / בית כנסת' : null;
+      }
       if (ord.order_type !== 'charity') {
         if (body.delivery_fee !== undefined) ord.delivery_fee = Math.max(0, Number(body.delivery_fee) || 0);
-        if (body.credit_discount !== undefined) ord.credit_discount = Math.max(0, Number(body.credit_discount) || 0);
+        if (body.fixed_discount !== undefined) ord.fixed_discount = Math.max(0, Number(body.fixed_discount) || 0);
+        else if (body.credit_discount !== undefined) ord.fixed_discount = Math.max(0, Number(body.credit_discount) || 0);
         if (body.discount_percent !== undefined) ord.discount_percent = Math.max(0, Math.min(100, Number(body.discount_percent) || 0));
+        if (body.manager_discount_note !== undefined) ord.manager_discount_note = String(body.manager_discount_note || '').trim();
         if (body.include_vat !== undefined) ord.include_vat = Boolean(body.include_vat);
       }
       let sub = 0;
@@ -2709,7 +2859,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             : 'preorder_price';
         const userCustomPrices = ord.user_id ? userMap.get(ord.user_id)?.custom_prices || {} : {};
         db.order_items = db.order_items.filter((i) => i.order_id !== oid);
-        for (const it of body.items as Array<{ product_id: number; quantity: number }>) {
+        for (const it of body.items as Array<{ product_id: number; quantity: number; unit_price?: number }>) {
           const p = prodMap.get(Number(it.product_id));
           if (!p || it.quantity <= 0) continue;
           const hist = (db.product_price_history || [])
@@ -2717,7 +2867,15 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             .sort((a, b) => b.effective_date.localeCompare(a.effective_date) || b.id - a.id)[0];
           const eff = hist || p;
           const override = userCustomPrices[p.id];
-          const up = tier === 'charity' ? 0 : override !== undefined && override >= 0 ? Number(override) : eff[tier];
+          const listPrice = tier === 'charity' ? 0 : override !== undefined && override >= 0 ? Number(override) : eff[tier];
+          const hasManagerLineOverride =
+            isOperator &&
+            tier !== 'charity' &&
+            it.unit_price !== undefined &&
+            it.unit_price !== null &&
+            !Number.isNaN(Number(it.unit_price)) &&
+            Number(it.unit_price) >= 0;
+          const up = hasManagerLineOverride ? round2(Number(it.unit_price)) : listPrice;
           sub += up * it.quantity;
           db.order_items.push({
             id: db.nextIds.order_items++,
@@ -2725,6 +2883,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             product_id: p.id,
             quantity: it.quantity,
             unit_price_snapshot: up,
+            list_price_snapshot: listPrice,
             cost_price_snapshot: eff.cost_price,
           });
         }
@@ -2735,7 +2894,13 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       }
       if (ord.order_type !== 'charity') {
         const pctDisc = (ord.discount_percent || 0) > 0 ? round2((sub * (ord.discount_percent || 0)) / 100) : 0;
-        const fixedDisc = body.credit_discount !== undefined ? Math.max(0, Number(body.credit_discount) || 0) : 0;
+        const fixedDisc =
+          body.fixed_discount !== undefined
+            ? Math.max(0, Number(body.fixed_discount) || 0)
+            : body.credit_discount !== undefined
+            ? Math.max(0, Number(body.credit_discount) || 0)
+            : Math.max(0, Number(ord.fixed_discount) || 0);
+        ord.fixed_discount = fixedDisc;
         ord.credit_discount = round2(fixedDisc + pctDisc);
         const preVat = Math.max(0, round2(sub + ord.delivery_fee - ord.credit_discount));
         ord.vat_amount = ord.include_vat ? round2(preVat * 0.18) : 0;
@@ -2909,6 +3074,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       ...(isCustomer ? {} : { mustChangePassword: true }),
       balance: Number(body.balance || 0),
       discount_percent: Math.max(0, Math.min(100, Number(body.discount_percent || 0))),
+      fixed_discount: Math.max(0, Number(body.fixed_discount || 0)),
+      discount_note: String(body.discount_note || '').trim(),
       custom_prices: body.custom_prices && typeof body.custom_prices === 'object' ? body.custom_prices : {},
       notes: String(body.notes || '').trim(),
       created_at: new Date().toISOString().slice(0, 10),
@@ -3014,6 +3181,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       if (body.permissions !== undefined && typeof body.permissions === 'object') u.permissions = body.permissions;
       if (body.balance !== undefined) u.balance = Number(body.balance);
       if (body.discount_percent !== undefined) u.discount_percent = Math.max(0, Math.min(100, Number(body.discount_percent)));
+      if (body.fixed_discount !== undefined) u.fixed_discount = Math.max(0, Number(body.fixed_discount) || 0);
+      if (body.discount_note !== undefined) u.discount_note = String(body.discount_note).trim();
       if (body.custom_prices !== undefined && typeof body.custom_prices === 'object') u.custom_prices = body.custom_prices;
       if (body.notes !== undefined) u.notes = String(body.notes).trim();
       appendActivityLog({
@@ -3443,7 +3612,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
           const totalUnits = oi.quantity * mult;
           const ot = orderTypeById.get(oi.order_id);
           if (ot === 'supplier') supplier_qty += totalUnits;
-          else if (ot === 'customer') customer_qty += totalUnits;
+          else if (ot === 'customer' || ot === 'special') customer_qty += totalUnits;
           else if (ot === 'charity') charity_qty += totalUnits;
         }
         const extra =
@@ -3519,7 +3688,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
           const mult = itemProd?.base_product_id ? Math.max(1, Number(itemProd.units_per_pack) || 1) : 1;
           const totalUnits = oi.quantity * mult;
           const ot = orderTypeById.get(oi.order_id);
-          if (ot === 'customer') customer_qty += totalUnits;
+          if (ot === 'customer' || ot === 'special') customer_qty += totalUnits;
           else if (ot === 'supplier') supplier_qty += totalUnits;
           else if (ot === 'charity') package_qty += totalUnits;
         }
@@ -3982,7 +4151,11 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         (o) => inRange(o.friday_date) && o.status !== 'awaiting_approval'
       );
       const pOrderMap = new Map(pOrders.map((o) => [o.id, o]));
-      const customer_orders_revenue = round2(pOrders.filter((o) => o.order_type === 'customer').reduce((s, o) => s + o.total_amount, 0));
+      const customer_orders_revenue = round2(
+        pOrders
+          .filter((o) => o.order_type === 'customer' || o.order_type === 'special')
+          .reduce((s, o) => s + o.total_amount, 0)
+      );
       const supplier_orders_revenue = round2(pOrders.filter((o) => o.order_type === 'supplier').reduce((s, o) => s + o.total_amount, 0));
 
       let orders_cogs = 0;

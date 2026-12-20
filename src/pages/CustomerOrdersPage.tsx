@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
-import { Plus, Minus, Search, ChevronDown, ChevronUp, LayoutGrid, List, ArrowDownWideNarrow, RefreshCw, Zap, Trash2, X, Edit3, Share2 } from 'lucide-react';
+import { Plus, Minus, Search, ChevronDown, ChevronUp, LayoutGrid, List, ArrowDownWideNarrow, RefreshCw, Zap, Trash2, X, Edit3, Share2, Sparkles, RotateCcw, History } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { ensureInitialCloudHydration } from '../lib/supabaseSync';
 import { isProductActiveForPricingMode } from '../lib/storefrontConfig';
@@ -28,6 +28,7 @@ import type {
   Order,
   OrderStatus,
   PaymentMethod,
+  SpecialSaleHistorySuggestion,
   Transaction,
   User,
 } from '../types';
@@ -35,12 +36,15 @@ import type {
 type OrdersQuickFilter =
   | 'all'
   | 'private'
+  | 'special'
   | 'suppliers'
   | 'subsidized'
   | 'unpaid'
   | 'manual'
   | 'auto'
   | 'deleted';
+
+const SPECIAL_EVENT_PRESETS = ['בית כנסת', 'שבת חתן', 'קידוש / אזכרה', 'אירוע משפחתי'];
 
 export function CustomerOrdersPage() {
   const { fridayDate: globalFriday, refreshTick } = useFriday();
@@ -79,13 +83,20 @@ export function CustomerOrdersPage() {
   // חלונית Bottom Sheet יצירה / עריכה
   const [modalOpen, setModalOpen] = useState(false);
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
+  const [formOrderType, setFormOrderType] = useState<'customer' | 'special'>('customer');
+  const [specialEventLabel, setSpecialEventLabel] = useState('בית כנסת');
   const [formFriday, setFormFriday] = useState(() => getActiveWeekRange().fridayDate);
   const [selectedUserId, setSelectedUserId] = useState('');
   const [userSearch, setUserSearch] = useState('');
   const [recipientName, setRecipientName] = useState('');
   const [deliveryFee, setDeliveryFee] = useState('0');
-  const [discountMode, setDiscountMode] = useState<'fixed' | 'percent'>('fixed');
-  const [discountValue, setDiscountValue] = useState('0');
+  const [discountPercentInput, setDiscountPercentInput] = useState('0');
+  const [fixedDiscountInput, setFixedDiscountInput] = useState('0');
+  const [managerDiscountNote, setManagerDiscountNote] = useState('');
+  const [itemPriceOverrides, setItemPriceOverrides] = useState<Record<number, string>>({});
+  const [specialHistoryByProduct, setSpecialHistoryByProduct] = useState<
+    Record<number, { recommended_unit_price: number | null; matches: SpecialSaleHistorySuggestion[] }>
+  >({});
   const [includeVat, setIncludeVat] = useState(false);
   const [isUnpaidLocked, setIsUnpaidLocked] = useState(true);
   const [paidAmount, setPaidAmount] = useState('0');
@@ -169,6 +180,8 @@ export function CustomerOrdersPage() {
     if (quickFilter !== 'deleted') {
       if (quickFilter === 'private') {
         base = base.filter((o) => o.order_type === 'customer');
+      } else if (quickFilter === 'special') {
+        base = base.filter((o) => o.order_type === 'special');
       } else if (quickFilter === 'suppliers') {
         base = base.filter((o) => o.order_type === 'supplier');
       } else if (quickFilter === 'subsidized') {
@@ -237,21 +250,21 @@ export function CustomerOrdersPage() {
     return showAllRecentCusts || quickCustSearch.trim() ? base : base.slice(0, 5);
   }, [recentCustomers, quickCustSearch, showAllRecentCusts]);
 
-  const openCreateModal = (presetUser?: User) => {
+  const openCreateModal = (presetUser?: User, presetType: 'customer' | 'special' = 'customer') => {
     setEditingOrder(null);
     setError('');
+    setFormOrderType(presetType);
+    setSpecialEventLabel('בית כנסת');
     setFormFriday(fridayDate || getActiveWeekRange().fridayDate);
     setSelectedUserId(presetUser ? String(presetUser.id) : '');
     setUserSearch('');
     setRecipientName(presetUser ? presetUser.name : '');
     setDeliveryFee(String(bizSettings?.default_delivery_fee ?? 0));
-    if (presetUser && (presetUser.discount_percent ?? 0) > 0) {
-      setDiscountMode('percent');
-      setDiscountValue(String(presetUser.discount_percent));
-    } else {
-      setDiscountMode('fixed');
-      setDiscountValue('0');
-    }
+    setDiscountPercentInput(String(presetUser?.discount_percent ?? 0));
+    setFixedDiscountInput(String(presetUser?.fixed_discount ?? 0));
+    setManagerDiscountNote(presetUser?.discount_note || '');
+    setItemPriceOverrides({});
+    setSpecialHistoryByProduct({});
     setIncludeVat(false);
     setIsUnpaidLocked(true);
     setPaidAmount('0');
@@ -264,29 +277,84 @@ export function CustomerOrdersPage() {
   const openEditModal = (o: Order) => {
     setEditingOrder(o);
     setError('');
+    setFormOrderType(o.order_type === 'special' ? 'special' : 'customer');
+    setSpecialEventLabel(o.special_event_label || 'בית כנסת');
     setFormFriday(o.friday_date || fridayDate || getActiveWeekRange().fridayDate);
     setSelectedUserId(o.user_id ? String(o.user_id) : '');
     setUserSearch('');
     setRecipientName(o.recipient_name);
     setDeliveryFee(String(o.delivery_fee));
-    if ((o.discount_percent ?? 0) > 0) {
-      setDiscountMode('percent');
-      setDiscountValue(String(o.discount_percent));
-    } else {
-      setDiscountMode('fixed');
-      setDiscountValue(String(o.credit_discount));
-    }
+    setDiscountPercentInput(String(o.discount_percent ?? 0));
+    const derivedFixed =
+      o.fixed_discount !== undefined
+        ? o.fixed_discount
+        : (o.discount_percent ?? 0) > 0
+        ? 0
+        : o.credit_discount || 0;
+    setFixedDiscountInput(String(derivedFixed));
+    setManagerDiscountNote(o.manager_discount_note || '');
     setIncludeVat(Boolean(o.include_vat));
     setIsUnpaidLocked((Number(o.paid_amount) || 0) <= 0);
     setPaidAmount(String(o.paid_amount));
     setNotes(o.notes);
     const qMap: Record<number, number> = {};
+    const overrideMap: Record<number, string> = {};
     for (const it of o.items) {
       qMap[it.product_id] = it.quantity;
+      if (
+        it.list_price_snapshot !== undefined &&
+        Math.abs(it.unit_price_snapshot - it.list_price_snapshot) > 0.005
+      ) {
+        overrideMap[it.product_id] = String(it.unit_price_snapshot);
+      }
     }
     setQuantities(qMap);
+    setItemPriceOverrides(overrideMap);
+    setSpecialHistoryByProduct({});
     setModalOpen(true);
   };
+
+  // טעינת מחיר מומלץ / היסטורי למכירות מיוחדות עבור מוצרים וכמויות שנבחרו
+  useEffect(() => {
+    if (!modalOpen || formOrderType !== 'special') return;
+    const activeItems = Object.entries(quantities)
+      .filter(([, qty]) => qty > 0)
+      .map(([pid, qty]) => ({ pid: Number(pid), qty }));
+    if (activeItems.length === 0) {
+      setSpecialHistoryByProduct({});
+      return;
+    }
+    let cancelled = false;
+    Promise.all(
+      activeItems.map(async ({ pid, qty }) => {
+        try {
+          const res = await apiFetch<{
+            matches: SpecialSaleHistorySuggestion[];
+            recommended_unit_price: number | null;
+          }>(`/api/orders/special-price-history?product_id=${pid}&quantity=${qty}`);
+          return [
+            pid,
+            { recommended_unit_price: res.recommended_unit_price, matches: res.matches || [] },
+          ] as [number, { recommended_unit_price: number | null; matches: SpecialSaleHistorySuggestion[] }];
+        } catch {
+          return [pid, { recommended_unit_price: null, matches: [] }] as [
+            number,
+            { recommended_unit_price: number | null; matches: SpecialSaleHistorySuggestion[] },
+          ];
+        }
+      })
+    ).then((entries) => {
+      if (cancelled) return;
+      const nextMap: Record<number, { recommended_unit_price: number | null; matches: SpecialSaleHistorySuggestion[] }> = {};
+      for (const [pid, data] of entries) {
+        nextMap[pid] = data;
+      }
+      setSpecialHistoryByProduct(nextMap);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [modalOpen, formOrderType, quantities]);
 
   const selectedCustomer = useMemo(
     () => allNonAdminUsers.find((u) => String(u.id) === selectedUserId) || null,
@@ -298,12 +366,21 @@ export function CustomerOrdersPage() {
     [userSearch, users]
   );
 
-  const getCustomerUnitPrice = (p: AdminProduct) => {
+  const getCustomerListPrice = (p: AdminProduct) => {
     if (editingOrder?.order_type === 'charity') return 0;
     const ov = selectedCustomer?.custom_prices?.[p.id];
     if (ov !== undefined && !Number.isNaN(Number(ov)) && Number(ov) >= 0) return Number(ov);
     if (editingOrder?.order_type === 'supplier') return p.supplier_price;
     return p.preorder_price;
+  };
+
+  const getCustomerUnitPrice = (p: AdminProduct) => {
+    if (editingOrder?.order_type === 'charity') return 0;
+    const rawOv = itemPriceOverrides[p.id];
+    if (rawOv !== undefined && rawOv.trim() !== '' && !Number.isNaN(Number(rawOv)) && Number(rawOv) >= 0) {
+      return Number(rawOv);
+    }
+    return getCustomerListPrice(p);
   };
 
   const draftTotals = useMemo(() => {
@@ -312,22 +389,44 @@ export function CustomerOrdersPage() {
       const q = quantities[p.id] || 0;
       if (q > 0) sub += q * getCustomerUnitPrice(p);
     }
-    const dv = Math.max(0, Number(discountValue) || 0);
-    const discILS = discountMode === 'percent' ? Math.round(((sub * Math.min(100, dv)) / 100) * 100) / 100 : dv;
+    const pctVal = Math.max(0, Math.min(100, Number(discountPercentInput) || 0));
+    const fixedVal = Math.max(0, Number(fixedDiscountInput) || 0);
+    const pctILS = pctVal > 0 ? Math.round(((sub * pctVal) / 100) * 100) / 100 : 0;
+    const discILS = Math.round((pctILS + fixedVal) * 100) / 100;
     const preVat = Math.max(0, Math.round((sub + (Number(deliveryFee) || 0) - discILS) * 100) / 100);
     const vat = includeVat ? Math.round(preVat * 0.18 * 100) / 100 : 0;
-    return { total: Math.round((preVat + vat) * 100) / 100, vat, discILS };
-  }, [products, quantities, deliveryFee, discountMode, discountValue, includeVat, selectedCustomer, editingOrder]);
+    return { sub: Math.round(sub * 100) / 100, total: Math.round((preVat + vat) * 100) / 100, vat, discILS, pctILS, fixedVal };
+  }, [
+    products,
+    quantities,
+    itemPriceOverrides,
+    deliveryFee,
+    discountPercentInput,
+    fixedDiscountInput,
+    includeVat,
+    selectedCustomer,
+    editingOrder,
+  ]);
 
   const handleSaveOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!recipientName.trim()) {
-      setError('יש להזין שם לקוח');
+      setError('יש להזין שם לקוח / אירוע');
       return;
     }
     const items = Object.entries(quantities)
       .filter(([, q]) => q > 0)
-      .map(([product_id, quantity]) => ({ product_id: Number(product_id), quantity }));
+      .map(([product_id, quantity]) => {
+        const pid = Number(product_id);
+        const rawOv = itemPriceOverrides[pid];
+        const hasOv =
+          rawOv !== undefined && rawOv.trim() !== '' && !Number.isNaN(Number(rawOv)) && Number(rawOv) >= 0;
+        return {
+          product_id: pid,
+          quantity,
+          ...(hasOv ? { unit_price: Number(rawOv) } : {}),
+        };
+      });
 
     if (items.length === 0) {
       setError('יש לבחור לפחות מוצר אחד');
@@ -340,10 +439,13 @@ export function CustomerOrdersPage() {
     setSaving(true);
     setError('');
     try {
-      const dv = Math.max(0, Number(discountValue) || 0);
+      const pctVal = Math.max(0, Math.min(100, Number(discountPercentInput) || 0));
+      const fixedVal = Math.max(0, Number(fixedDiscountInput) || 0);
       const discPayload = {
-        credit_discount: discountMode === 'fixed' ? dv : 0,
-        discount_percent: discountMode === 'percent' ? Math.min(100, dv) : 0,
+        fixed_discount: fixedVal,
+        credit_discount: fixedVal,
+        discount_percent: pctVal,
+        manager_discount_note: managerDiscountNote.trim(),
         include_vat: includeVat,
       };
       if (editingOrder) {
@@ -351,6 +453,11 @@ export function CustomerOrdersPage() {
           method: 'PUT',
           body: JSON.stringify({
             friday_date: safeFriday,
+            order_type:
+              editingOrder.order_type === 'supplier' || editingOrder.order_type === 'charity'
+                ? editingOrder.order_type
+                : formOrderType,
+            special_event_label: formOrderType === 'special' ? specialEventLabel.trim() : null,
             recipient_name: recipientName.trim(),
             delivery_fee: Number(deliveryFee) || 0,
             ...discPayload,
@@ -367,7 +474,8 @@ export function CustomerOrdersPage() {
           method: 'POST',
           body: JSON.stringify({
             friday_date: safeFriday,
-            order_type: 'customer',
+            order_type: formOrderType,
+            special_event_label: formOrderType === 'special' ? specialEventLabel.trim() : null,
             price_tier: 'preorder_price',
             user_id: selectedUserId ? Number(selectedUserId) : null,
             recipient_name: recipientName.trim(),
@@ -571,6 +679,14 @@ export function CustomerOrdersPage() {
           </button>
           <button
             type="button"
+            onClick={() => openCreateModal(undefined, 'special')}
+            className="inline-flex items-center gap-1.5 px-3.5 min-h-[42px] rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white font-bold text-sm"
+          >
+            <Sparkles className="w-4 h-4 text-amber-200" />
+            <span>מכירה מיוחדת</span>
+          </button>
+          <button
+            type="button"
             onClick={() => openCreateModal()}
             className="inline-flex items-center gap-1.5 px-4 min-h-[42px] rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white font-bold text-sm"
           >
@@ -580,15 +696,23 @@ export function CustomerOrdersPage() {
         </div>
       </div>
 
-      {/* כפתור הזמנה מהירה (מנהל) במובייל */}
-      <div className="md:hidden">
+      {/* כפתורי הזמנה מהירה ומכירה מיוחדת במובייל */}
+      <div className="md:hidden grid grid-cols-12 gap-2">
         <button
           type="button"
           onClick={() => setQuickAdminOpen(true)}
-          className="w-full py-2.5 px-4 rounded-xl bg-[#2B1B12] hover:bg-[#3f281b] text-amber-50 font-extrabold text-xs flex items-center justify-center gap-1.5"
+          className="col-span-7 py-2.5 px-3 rounded-xl bg-[#2B1B12] hover:bg-[#3f281b] text-amber-50 font-extrabold text-xs flex items-center justify-center gap-1.5"
         >
-          <Zap className="w-4 h-4 text-amber-300" />
-          <span>הזמנה מהירה (מנהל) — שמור והמשך ללקוח הבא</span>
+          <Zap className="w-4 h-4 text-amber-300 shrink-0" />
+          <span className="truncate">הזמנה מהירה (מנהל)</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => openCreateModal(undefined, 'special')}
+          className="col-span-5 py-2.5 px-3 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white font-extrabold text-xs flex items-center justify-center gap-1"
+        >
+          <Sparkles className="w-3.5 h-3.5 text-amber-200 shrink-0" />
+          <span className="truncate">מכירה מיוחדת</span>
         </button>
       </div>
 
@@ -687,6 +811,7 @@ export function CustomerOrdersPage() {
               [
                 { key: 'all', label: 'הכל' },
                 { key: 'private', label: 'פרטי' },
+                { key: 'special', label: 'מכירות מיוחדות' },
                 { key: 'suppliers', label: 'ספקים' },
                 { key: 'subsidized', label: 'מסובסדות' },
                 { key: 'unpaid', label: 'לא שולם' },
@@ -848,6 +973,11 @@ export function CustomerOrdersPage() {
                     ? { label: 'ספק', cls: 'bg-orange-100 text-[#8A330B]' }
                     : o.order_type === 'charity'
                     ? { label: 'מסובסד', cls: 'bg-purple-100 text-purple-800' }
+                    : o.order_type === 'special'
+                    ? {
+                        label: o.special_event_label ? `מיוחדת · ${o.special_event_label}` : 'מכירה מיוחדת',
+                        cls: 'bg-indigo-100 text-indigo-900',
+                      }
                     : { label: 'פרטי', cls: 'bg-sky-100 text-sky-800' };
                 const isAuto = o.source === 'auto';
 
@@ -1000,12 +1130,22 @@ export function CustomerOrdersPage() {
         </div>
       )}
 
-      {/* חלונית Bottom Sheet יצירה / עריכת הזמנה עם כפתורי +/- גדולים */}
+      {/* חלונית Bottom Sheet יצירה / עריכת הזמנה עם הנחת מנהל ומכירות מיוחדות */}
       <BottomSheet
         open={modalOpen}
         onClose={() => setModalOpen(false)}
-        title={editingOrder ? `עריכת הזמנה #${editingOrder.id}` : 'הזמנת לקוח חדשה'}
-        subtitle="מחירון הזמנה מוקדמת (preorder_price)"
+        title={
+          editingOrder
+            ? `עריכת הזמנה #${editingOrder.id}`
+            : formOrderType === 'special'
+            ? 'מכירה מיוחדת חדשה (בית כנסת / שבת חתן)'
+            : 'הזמנת לקוח חדשה'
+        }
+        subtitle={
+          formOrderType === 'special'
+            ? 'היסטוריית מחירים מומלצים מעסקאות קודמות + שכבת הנחת מנהל (לא משנה מחירון ראשי)'
+            : 'מחירון הזמנה מוקדמת + שכבת הנחת מנהל (אישי להזמנה בלבד)'
+        }
         maxWidthClass="md:max-w-2xl"
       >
         <form onSubmit={handleSaveOrder} noValidate className="space-y-4">
@@ -1014,6 +1154,69 @@ export function CustomerOrdersPage() {
               {error}
             </div>
           )}
+
+          {/* בחירת קטגוריית הזמנה: רגילה מול מכירה מיוחדת */}
+          {(!editingOrder || editingOrder.order_type === 'customer' || editingOrder.order_type === 'special') && (
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-1.5 bg-[#FAF6F0] p-1 rounded-2xl border border-[#E8D5BE]">
+                <button
+                  type="button"
+                  onClick={() => setFormOrderType('customer')}
+                  className={`py-2 px-3 rounded-xl text-xs font-extrabold transition-colors ${
+                    formOrderType === 'customer'
+                      ? 'bg-[#1E242B] text-white'
+                      : 'text-slate-600 hover:bg-white'
+                  }`}
+                >
+                  הזמנת לקוח רגילה
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFormOrderType('special')}
+                  className={`py-2 px-3 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors ${
+                    formOrderType === 'special'
+                      ? 'bg-indigo-700 text-white'
+                      : 'text-indigo-800 hover:bg-white'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>מכירה מיוחדת (בית כנסת / שבת חתן)</span>
+                </button>
+              </div>
+
+              {formOrderType === 'special' && (
+                <div className="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-200 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="text-xs font-extrabold text-indigo-950">סוג האירוע / קטגוריה</span>
+                    <div className="flex flex-wrap gap-1">
+                      {SPECIAL_EVENT_PRESETS.map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setSpecialEventLabel(preset)}
+                          className={`px-2 py-0.5 rounded-lg text-[11px] font-bold border transition-colors ${
+                            specialEventLabel === preset
+                              ? 'bg-indigo-700 text-white border-indigo-700'
+                              : 'bg-white text-indigo-900 border-indigo-200 hover:bg-indigo-100'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <input
+                    type="text"
+                    value={specialEventLabel}
+                    onChange={(e) => setSpecialEventLabel(e.target.value)}
+                    placeholder="לדוגמה: שבת חתן משפחת כהן / בית כנסת מרכזי"
+                    className="w-full px-3 py-1.5 rounded-xl border border-indigo-200 bg-white text-xs font-bold"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-600 mb-1">תאריך שישי</label>
@@ -1044,15 +1247,18 @@ export function CustomerOrdersPage() {
                     const found = users.find((u) => String(u.id) === e.target.value);
                     if (found) {
                       setRecipientName(found.name);
-                      if ((found.discount_percent ?? 0) > 0) {
-                        setDiscountMode('percent');
-                        setDiscountValue(String(found.discount_percent));
-                      }
+                      setDiscountPercentInput(String(found.discount_percent ?? 0));
+                      setFixedDiscountInput(String(found.fixed_discount ?? 0));
+                      setManagerDiscountNote(found.discount_note || '');
+                    } else {
+                      setDiscountPercentInput('0');
+                      setFixedDiscountInput('0');
+                      setManagerDiscountNote('');
                     }
                   }}
                   className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7]"
                 >
-                  <option value="">לקוח מזדמן</option>
+                  <option value="">לקוח מזדמן / אירוע</option>
                   {filteredCustomers.map((u) => (
                     <option key={u.id} value={u.id}>
                       {u.name} {u.phone ? `(${getPhoneLast4(u.phone)})` : ''}
@@ -1062,7 +1268,9 @@ export function CustomerOrdersPage() {
               </div>
             )}
             <div className={editingOrder ? 'sm:col-span-2' : ''}>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">שם הלקוח</label>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">
+                {formOrderType === 'special' ? 'שם איש קשר / בית כנסת / משפחה' : 'שם הלקוח'}
+              </label>
               <input
                 type="text"
                 required
@@ -1073,95 +1281,275 @@ export function CustomerOrdersPage() {
             </div>
           </div>
 
+          {selectedCustomer &&
+            ((selectedCustomer.discount_percent ?? 0) > 0 ||
+              (selectedCustomer.fixed_discount ?? 0) > 0 ||
+              Object.keys(selectedCustomer.custom_prices || {}).length > 0) && (
+              <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs font-bold text-amber-950 flex flex-wrap items-center gap-2">
+                <span>כלל הנחה אישי מכרטיס הלקוח (המחירון הראשי לא מושפע):</span>
+                {(selectedCustomer.discount_percent ?? 0) > 0 && (
+                  <span className="px-2 py-0.5 rounded bg-white border border-amber-200">
+                    {selectedCustomer.discount_percent}%
+                  </span>
+                )}
+                {(selectedCustomer.fixed_discount ?? 0) > 0 && (
+                  <span className="px-2 py-0.5 rounded bg-white border border-amber-200">
+                    -{formatILS(selectedCustomer.fixed_discount || 0)}
+                  </span>
+                )}
+                {Object.keys(selectedCustomer.custom_prices || {}).length > 0 && (
+                  <span className="px-2 py-0.5 rounded bg-white border border-amber-200">
+                    מחירים מותאמים ({Object.keys(selectedCustomer.custom_prices || {}).length})
+                  </span>
+                )}
+              </div>
+            )}
+
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1.5">
-              מוצרים (השתמש בכפתורי + / - ללא מקלדת)
-            </label>
-            <div className="max-h-60 overflow-y-auto border border-[#E8D5BE] rounded-2xl divide-y divide-[#F3E9DC]">
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="text-xs font-bold text-slate-700">
+                מוצרים (ניתן גם לעדכן מחיר למוצר בודד בהזמנה)
+              </label>
+              <span className="text-[11px] font-semibold text-slate-500">
+                שינוי מחיר חל על הזמנה זו בלבד
+              </span>
+            </div>
+            <div className="max-h-72 overflow-y-auto border border-[#E8D5BE] rounded-2xl divide-y divide-[#F3E9DC]">
               {products.map((p) => {
                 const q = quantities[p.id] || 0;
+                const listPrice = getCustomerListPrice(p);
+                const effectivePrice = getCustomerUnitPrice(p);
+                const hasOverride =
+                  itemPriceOverrides[p.id] !== undefined &&
+                  itemPriceOverrides[p.id].trim() !== '' &&
+                  Math.abs(effectivePrice - listPrice) > 0.005;
+                const specialHist = formOrderType === 'special' && q > 0 ? specialHistoryByProduct[p.id] : undefined;
+
                 return (
                   <div
                     key={p.id}
-                    className={`flex items-center justify-between px-3.5 py-2.5 ${
+                    className={`px-3.5 py-2.5 space-y-2 ${
                       q > 0 ? 'bg-[#FFF7ED]/70' : 'bg-white'
                     }`}
                   >
-                    <div>
-                      <div className="font-bold text-sm">{p.name}</div>
-                      <div className="text-xs text-slate-500 tabular-nums">
-                        {formatILS(getCustomerUnitPrice(p))}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-bold text-sm truncate">{p.name}</div>
+                        <div className="text-xs text-slate-500 tabular-nums flex items-center gap-1.5 flex-wrap">
+                          <span className={hasOverride ? 'line-through text-slate-400' : ''}>
+                            מחירון: {formatILS(listPrice)}
+                          </span>
+                          {hasOverride && (
+                            <span className="font-extrabold text-[#C85A17]">
+                              מחיר מנהל: {formatILS(effectivePrice)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setQuantities((prev) => ({
+                              ...prev,
+                              [p.id]: Math.max(0, (prev[p.id] || 0) - 1),
+                            }))
+                          }
+                          className="w-9 h-9 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] flex items-center justify-center active:scale-95"
+                        >
+                          <Minus className="w-4 h-4" />
+                        </button>
+                        <input
+                          type="number"
+                          min="0"
+                          inputMode="numeric"
+                          dir="ltr"
+                          value={q === 0 ? '' : q}
+                          placeholder="0"
+                          onChange={(e) => {
+                            const val = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                            setQuantities((prev) => ({ ...prev, [p.id]: val }));
+                          }}
+                          className="w-12 h-9 rounded-xl border border-[#E8D5BE] bg-white text-center font-extrabold text-sm tabular-nums"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setQuantities((prev) => ({ ...prev, [p.id]: (prev[p.id] || 0) + 1 }))
+                          }
+                          className="w-9 h-9 rounded-xl bg-[#C85A17] text-white flex items-center justify-center active:scale-95"
+                        >
+                          <Plus className="w-4 h-4" />
+                        </button>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setQuantities((prev) => ({
-                            ...prev,
-                            [p.id]: Math.max(0, (prev[p.id] || 0) - 1),
-                          }))
-                        }
-                        className="w-10 h-10 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] flex items-center justify-center active:scale-95"
-                      >
-                        <Minus className="w-4 h-4" />
-                      </button>
-                      <span className="min-w-[32px] text-center tabular-nums font-extrabold text-base">
-                        {q}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setQuantities((prev) => ({ ...prev, [p.id]: (prev[p.id] || 0) + 1 }))
-                        }
-                        className="w-10 h-10 rounded-xl bg-[#C85A17] text-white flex items-center justify-center active:scale-95"
-                      >
-                        <Plus className="w-4 h-4" />
-                      </button>
-                    </div>
+
+                    {/* שורת הנחת מנהל / עדכון מחיר למוצר בודד */}
+                    {q > 0 && editingOrder?.order_type !== 'charity' && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[#E8D5BE]/60 text-xs">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[11px] font-bold text-slate-600">מחיר ליח׳ בהזמנה (₪):</span>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.5"
+                            dir="ltr"
+                            value={itemPriceOverrides[p.id] ?? String(listPrice)}
+                            onChange={(e) =>
+                              setItemPriceOverrides((prev) => ({
+                                ...prev,
+                                [p.id]: e.target.value,
+                              }))
+                            }
+                            className="w-20 px-2 py-1 rounded-lg border border-[#E8D5BE] bg-white text-left text-xs font-extrabold tabular-nums"
+                          />
+                          {hasOverride && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setItemPriceOverrides((prev) => {
+                                  const next = { ...prev };
+                                  delete next[p.id];
+                                  return next;
+                                })
+                              }
+                              className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-[10px] font-bold text-slate-700"
+                              title="החזר למחיר מחירון"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>אפס</span>
+                            </button>
+                          )}
+                        </div>
+                        <span className="font-extrabold text-slate-800 tabular-nums">
+                          שורה: {formatILS(q * effectivePrice)}
+                        </span>
+                      </div>
+                    )}
+
+                    {/* מחיר מומלץ / היסטורי למכירה מיוחדת */}
+                    {specialHist && specialHist.matches.length > 0 && (
+                      <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 space-y-1.5 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <span className="inline-flex items-center gap-1 font-extrabold text-indigo-950">
+                            <History className="w-3.5 h-3.5 text-indigo-700" />
+                            <span>
+                              מחיר מומלץ / היסטורי:{' '}
+                              {specialHist.recommended_unit_price !== null
+                                ? `${formatILS(specialHist.recommended_unit_price)} ליח׳ (${formatILS(
+                                    specialHist.recommended_unit_price * q
+                                  )})`
+                                : ''}
+                            </span>
+                          </span>
+                          {specialHist.recommended_unit_price !== null && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setItemPriceOverrides((prev) => ({
+                                  ...prev,
+                                  [p.id]: String(specialHist.recommended_unit_price),
+                                }))
+                              }
+                              className="px-2.5 py-1 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-[11px] font-extrabold"
+                            >
+                              החל מחיר מומלץ
+                            </button>
+                          )}
+                        </div>
+                        <div className="space-y-0.5 text-[11px] text-indigo-900/90 tabular-nums">
+                          {specialHist.matches.slice(0, 3).map((m, idx) => (
+                            <div key={`${m.order_id}-${idx}`} className="flex items-center justify-between gap-2">
+                              <span className="truncate">
+                                {m.event_label} · {m.recipient_name} ({formatHebrewDate(m.friday_date)}) — {m.quantity} יח׳
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setItemPriceOverrides((prev) => ({
+                                    ...prev,
+                                    [p.id]: String(m.unit_price),
+                                  }))
+                                }
+                                className="font-extrabold text-indigo-800 hover:underline shrink-0"
+                              >
+                                {formatILS(m.unit_price)}/יח׳
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 );
               })}
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">משלוח (₪)</label>
-              <input
-                type="number"
-                inputMode="decimal"
-                min="0"
-                step="any"
-                dir="ltr"
-                value={deliveryFee}
-                onChange={(e) => setDeliveryFee(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] text-left tabular-nums font-bold"
-              />
-            </div>
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-xs font-semibold text-slate-600">הנחה</label>
-                <button
-                  type="button"
-                  onClick={() => setDiscountMode((m) => (m === 'fixed' ? 'percent' : 'fixed'))}
-                  className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900"
-                >
-                  {discountMode === 'fixed' ? '₪' : '%'}
-                </button>
+          {/* שכבת הנחת מנהל (מחוץ למחירון הכללי) + משלוח */}
+          {editingOrder?.order_type !== 'charity' && (
+            <div className="p-3 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold text-amber-950">
+                  הנחת מנהל (מחוץ למחירון הכללי)
+                </span>
+                {draftTotals.discILS > 0 && (
+                  <span className="text-xs font-extrabold text-emerald-800 tabular-nums">
+                    סה״כ הנחה: -{formatILS(draftTotals.discILS)}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-[11px] font-bold text-amber-950 mb-1">הנחה באחוזים (%)</label>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    max="100"
+                    step="any"
+                    dir="ltr"
+                    value={discountPercentInput}
+                    onChange={(e) => setDiscountPercentInput(e.target.value)}
+                    className="w-full px-2.5 py-2 rounded-xl border border-amber-300 bg-white text-left tabular-nums font-bold text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-amber-950 mb-1">הנחה קבועה (₪)</label>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    step="any"
+                    dir="ltr"
+                    value={fixedDiscountInput}
+                    onChange={(e) => setFixedDiscountInput(e.target.value)}
+                    className="w-full px-2.5 py-2 rounded-xl border border-amber-300 bg-white text-left tabular-nums font-bold text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">משלוח (₪)</label>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    step="any"
+                    dir="ltr"
+                    value={deliveryFee}
+                    onChange={(e) => setDeliveryFee(e.target.value)}
+                    className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-white text-left tabular-nums font-bold text-sm"
+                  />
+                </div>
               </div>
               <input
-                type="number"
-                inputMode="decimal"
-                min="0"
-                step="any"
-                dir="ltr"
-                value={discountValue}
-                onChange={(e) => setDiscountValue(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] text-left tabular-nums font-bold"
+                type="text"
+                value={managerDiscountNote}
+                onChange={(e) => setManagerDiscountNote(e.target.value)}
+                placeholder="סיבת הנחת מנהל (אופציונלי — למשל: הטבת אירוע / לקוח קבוע)"
+                className="w-full px-3 py-1.5 rounded-xl border border-amber-200 bg-white text-xs font-semibold"
               />
             </div>
-          </div>
+          )}
 
           {editingOrder?.order_type !== 'charity' && (
             <div className="p-3 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] space-y-2.5">

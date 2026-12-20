@@ -82,6 +82,7 @@ export const ORDER_TYPE_LABELS: Record<OrderType, string> = {
   customer: 'לקוח',
   supplier: 'ספק סיטונאי',
   charity: 'הזמנה מסובסדת',
+  special: 'מכירה מיוחדת',
 };
 
 export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {

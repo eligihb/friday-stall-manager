@@ -47,6 +47,8 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
     role: 'customer' as UserRole,
     balance: '0',
     discount_percent: '0',
+    fixed_discount: '0',
+    discount_note: '',
     notes: '',
     custom_prices: {} as Record<number, string>,
   });
@@ -126,6 +128,8 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
       role: roleFilter === 'supplier' ? 'supplier' : 'customer',
       balance: '0',
       discount_percent: '0',
+      fixed_discount: '0',
+      discount_note: '',
       notes: '',
       custom_prices: {},
     });
@@ -147,6 +151,8 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
       role: u.role === 'supplier' ? 'supplier' : 'customer',
       balance: String(u.balance ?? 0),
       discount_percent: String(u.discount_percent ?? 0),
+      fixed_discount: String(u.fixed_discount ?? 0),
+      discount_note: u.discount_note || '',
       notes: u.notes || '',
       custom_prices: cp,
     });
@@ -176,7 +182,9 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
             phone: form.phone.trim(),
             role: form.role,
             balance: Number(form.balance) || 0,
-            discount_percent: Number(form.discount_percent) || 0,
+            discount_percent: Math.max(0, Math.min(100, Number(form.discount_percent) || 0)),
+            fixed_discount: Math.max(0, Number(form.fixed_discount) || 0),
+            discount_note: form.discount_note.trim(),
             custom_prices: parsedCustomPrices,
             notes: form.notes.trim(),
           }),
@@ -190,7 +198,9 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
             phone: form.phone.trim(),
             role: form.role,
             balance: Number(form.balance) || 0,
-            discount_percent: Number(form.discount_percent) || 0,
+            discount_percent: Math.max(0, Math.min(100, Number(form.discount_percent) || 0)),
+            fixed_discount: Math.max(0, Number(form.fixed_discount) || 0),
+            discount_note: form.discount_note.trim(),
             custom_prices: parsedCustomPrices,
             notes: form.notes.trim(),
           }),
@@ -468,9 +478,34 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
               </div>
             </div>
 
-            {(detailUser.discount_percent ?? 0) > 0 && (
-              <div className="text-xs font-bold text-[#8A330B] bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
-                הנחה אישית קבועה: {detailUser.discount_percent}%
+            {((detailUser.discount_percent ?? 0) > 0 ||
+              (detailUser.fixed_discount ?? 0) > 0 ||
+              Object.keys(detailUser.custom_prices || {}).length > 0 ||
+              Boolean(detailUser.discount_note)) && (
+              <div className="text-xs font-bold text-[#8A330B] bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 space-y-1">
+                <div className="text-[11px] font-extrabold text-amber-900">
+                  שכבת הנחת מנהל / סבסוד קבוע (אישי בלבד — לא משנה מחירון)
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {(detailUser.discount_percent ?? 0) > 0 && (
+                    <span className="px-2 py-0.5 rounded-lg bg-white border border-amber-200">
+                      הנחה קבועה: {detailUser.discount_percent}%
+                    </span>
+                  )}
+                  {(detailUser.fixed_discount ?? 0) > 0 && (
+                    <span className="px-2 py-0.5 rounded-lg bg-white border border-amber-200">
+                      הנחה קבועה: {formatILS(detailUser.fixed_discount || 0)}
+                    </span>
+                  )}
+                  {Object.keys(detailUser.custom_prices || {}).length > 0 && (
+                    <span className="px-2 py-0.5 rounded-lg bg-white border border-amber-200">
+                      מחירים מותאמים ל-{Object.keys(detailUser.custom_prices || {}).length} מוצרים
+                    </span>
+                  )}
+                </div>
+                {detailUser.discount_note && (
+                  <div className="text-[11px] text-amber-800">{detailUser.discount_note}</div>
+                )}
               </div>
             )}
 
@@ -603,7 +638,7 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-2 gap-2.5">
             <div>
               <label className="block text-xs font-bold text-slate-600 mb-1">סוג</label>
               <select
@@ -626,23 +661,59 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
                 className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm tabular-nums"
               />
             </div>
+          </div>
+
+          {/* שכבת הנחת מנהל / סבסוד קבוע — שמורה בכרטיס הלקוח בלבד */}
+          <div className="p-3 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-2.5">
             <div>
-              <label className="block text-xs font-bold text-slate-600 mb-1">הנחה (%)</label>
+              <div className="text-xs font-extrabold text-amber-950">
+                שכבת הנחת מנהל / סבסוד קבוע
+              </div>
+              <div className="text-[11px] text-amber-800">
+                נשמר בכרטיס הלקוח בלבד ומוחל אוטומטית בהזמנותיו — אינו משנה את המחירון הכללי.
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-xs font-bold text-amber-950 mb-1">הנחה באחוזים (%)</label>
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="any"
+                  dir="ltr"
+                  value={form.discount_percent}
+                  onChange={(e) => setForm({ ...form, discount_percent: e.target.value })}
+                  className="w-full px-2.5 py-2 rounded-xl border border-amber-300 bg-white text-left text-sm font-bold tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-amber-950 mb-1">הנחה בסכום קבוע (₪)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  dir="ltr"
+                  value={form.fixed_discount}
+                  onChange={(e) => setForm({ ...form, fixed_discount: e.target.value })}
+                  className="w-full px-2.5 py-2 rounded-xl border border-amber-300 bg-white text-left text-sm font-bold tabular-nums"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-amber-950 mb-1">הערת הנחה / סבסוד קבוע</label>
               <input
-                type="number"
-                min="0"
-                max="100"
-                step="any"
-                dir="ltr"
-                value={form.discount_percent}
-                onChange={(e) => setForm({ ...form, discount_percent: e.target.value })}
-                className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm tabular-nums"
+                type="text"
+                value={form.discount_note}
+                onChange={(e) => setForm({ ...form, discount_note: e.target.value })}
+                placeholder="לדוגמה: לקוח קבוע / סבסוד משפחתי"
+                className="w-full px-3 py-1.5 rounded-xl border border-amber-300 bg-white text-xs font-semibold"
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-slate-600 mb-1">הערות</label>
+            <label className="block text-xs font-bold text-slate-600 mb-1">הערות כלליות</label>
             <input
               type="text"
               value={form.notes}
