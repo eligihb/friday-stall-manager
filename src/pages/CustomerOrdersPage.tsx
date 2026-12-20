@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
-import { Plus, Minus, Search, ChevronDown, ChevronUp, LayoutGrid, List, ArrowDownWideNarrow, RefreshCw, Trash2, X, Edit3, Share2, Sparkles, RotateCcw, History, Eye, CheckCircle2 } from 'lucide-react';
+import { Plus, Minus, Search, ChevronDown, ChevronUp, LayoutGrid, List, ArrowDownWideNarrow, RefreshCw, Trash2, X, Edit3, Share2, Sparkles, RotateCcw, History, CheckCircle2 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { formatOrderEntryDateTime, getOrderProgressMeta, isRecurringOrder } from '../lib/orderProgress';
 import { ensureInitialCloudHydration } from '../lib/supabaseSync';
 import { isProductActiveForPricingMode } from '../lib/storefrontConfig';
 import { filterUsersByNameOrPhone, getPhoneLast4 } from '../lib/whatsappParser';
@@ -981,180 +982,75 @@ export function CustomerOrdersPage() {
             <div className="divide-y divide-[#F1E6D8]">
               {filteredOrders.map((o) => {
                 const effTotal = computeEffectiveOrderTotal(o);
-                const payState = getPaymentVisualState({ ...o, total_amount: effTotal });
                 const isInactive = o.status === 'cancelled' || o.status === 'deleted_by_vendor';
-                const typeInfo =
-                  o.order_type === 'supplier'
-                    ? { label: 'ספק', cls: 'bg-orange-100 text-[#8A330B]' }
-                    : o.order_type === 'charity'
-                    ? { label: 'מסובסד', cls: 'bg-purple-100 text-purple-800' }
-                    : o.order_type === 'special'
-                    ? {
-                        label: o.special_event_label ? `מיוחדת · ${o.special_event_label}` : 'מכירה מיוחדת',
-                        cls: 'bg-indigo-100 text-indigo-900',
-                      }
-                    : { label: 'פרטי', cls: 'bg-sky-100 text-sky-800' };
-                const isAuto = o.source === 'auto';
-
-                const resolvedPhone = (() => {
-                  const direct = String(o.user_phone || '').trim();
-                  if (direct.replace(/\D/g, '').length >= 7) return direct;
-                  const m = String(o.notes || '').match(/טלפון:\s*([0-9+\-\s]{7,})/);
-                  return m ? m[1].trim() : '';
-                })();
-                const hasPhone = resolvedPhone.replace(/\D/g, '').length >= 7;
-                const waUrl = hasPhone
-                  ? buildWhatsAppShareUrl(formatOrderWhatsApp(o, bizSettings), resolvedPhone)
-                  : '';
-
-                const rowStatusTint = isInactive
-                  ? 'opacity-60 grayscale bg-slate-50 border-r-4 border-r-slate-300'
-                  : o.status === 'pending' || o.status === 'awaiting_approval'
-                  ? 'bg-amber-50/70 hover:bg-amber-50 border-r-4 border-r-amber-400'
-                  : o.status === 'received'
-                  ? 'bg-sky-50/70 hover:bg-sky-50 border-r-4 border-r-sky-500'
-                  : o.status === 'ready'
-                  ? 'bg-emerald-50/75 hover:bg-emerald-50 border-r-4 border-r-emerald-500'
-                  : o.status === 'delivered'
-                  ? 'bg-slate-100/75 hover:bg-slate-100 border-r-4 border-r-slate-400'
-                  : 'hover:bg-[#FFFBF5]';
-
-                const nextStepAction: { status: OrderStatus; label: string; cls: string } | null = isInactive
-                  ? null
-                  : o.status === 'pending' || o.status === 'awaiting_approval'
-                  ? { status: 'received', label: 'אשר ✓', cls: 'bg-sky-600 hover:bg-sky-700 text-white' }
-                  : o.status === 'received'
-                  ? { status: 'ready', label: 'סמן מוכן', cls: 'bg-emerald-600 hover:bg-emerald-700 text-white' }
-                  : o.status === 'ready'
-                  ? { status: 'delivered', label: 'נמסר ✓', cls: 'bg-slate-800 hover:bg-slate-900 text-white' }
-                  : null;
+                const prog = getOrderProgressMeta(o.status);
+                const recurring = isRecurringOrder(o);
+                const entryTime = formatOrderEntryDateTime(o.created_at, o.updated_at);
 
                 return (
                   <div
                     key={o.id}
                     onClick={() => setViewOrder(o)}
-                    className={`px-3.5 py-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 cursor-pointer transition-colors ${rowStatusTint}`}
+                    className={`px-3.5 py-2.5 cursor-pointer transition-colors space-y-1.5 ${prog.rowCls}`}
                   >
-                    {/* צד ימין: מספר, שם, סוג, סטטוס ופריטים */}
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="text-[11px] font-bold text-slate-400 tabular-nums">
+                    {/* שורה 1: #מספר + שם הלקוח (רוחב מלא גמיש) | משמאל: סכום + כפתור מחיקה בלבד */}
+                    <div className="flex items-center justify-between gap-2 min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                        <span className="text-[11px] font-extrabold text-slate-500 tabular-nums shrink-0">
                           #{o.id}
                         </span>
-                        {o.user_id ? (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openContactById(o.user_id!);
-                            }}
-                            className="font-bold text-sm text-slate-900 hover:text-[#C85A17] hover:underline"
-                          >
-                            {o.recipient_name}
-                          </button>
-                        ) : (
-                          <span className="font-bold text-sm text-slate-900">{o.recipient_name}</span>
-                        )}
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${typeInfo.cls}`}>
-                          {typeInfo.label}
-                        </span>
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-white/90 border border-slate-200 text-slate-700">
-                          {ORDER_STATUS_LABELS[o.status]}
-                        </span>
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
-                            isAuto
-                              ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
-                              : 'bg-slate-100 text-slate-700 border-slate-300'
-                          }`}
-                        >
-                          {isAuto ? 'אוטומטי' : 'ידני'}
+                        <span className="font-extrabold text-sm text-slate-900 truncate">
+                          {o.recipient_name}
                         </span>
                       </div>
-                      <div className="text-xs text-slate-600 truncate">
-                        {o.items.map((it) => `${it.quantity}× ${it.product_name}`).join(' · ')}
+
+                      <div
+                        className="flex items-center gap-2 shrink-0 tabular-nums"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <span className="font-extrabold text-sm text-slate-900">
+                          {o.order_type === 'charity' || isInactive ? '₪0' : formatILS(effTotal)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmTableDeleteOrder(o)}
+                          className="p-1.5 rounded-lg bg-white/80 hover:bg-red-100 border border-red-200/70 text-red-600 transition-colors"
+                          title="מחק הזמנה"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
 
-                    {/* צד שמאל: פעולות ראשיות (1. אישור/עדכון סטטוס מהיר, 2. הצגה) + תשלום + פעולות משניות (עריכה, וואטסאפ, מחיקה) */}
-                    <div
-                      className="flex items-center gap-1.5 shrink-0 tabular-nums flex-wrap"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <span className="font-extrabold text-sm text-slate-900 ml-1">
-                        {o.order_type === 'charity' || isInactive ? '₪0' : formatILS(effTotal)}
+                    {/* שורה 2: סרגל התקדמות דק עם אחוזים + תגית סטטוס קצרה + חיווי מקור/זמן קומפקטי */}
+                    <div className="flex items-center gap-2 min-w-0 text-[11px] tabular-nums">
+                      <div className="flex items-center gap-1.5 flex-1 min-w-[90px]">
+                        <div className="flex-1 h-1.5 rounded-full bg-white/85 overflow-hidden border border-black/5">
+                          <div
+                            className={`h-full rounded-full transition-all duration-300 ${prog.barCls}`}
+                            style={{ width: `${prog.percent}%` }}
+                          />
+                        </div>
+                        <span className="font-extrabold text-[10px] text-slate-700 w-7 text-left shrink-0">
+                          {prog.percent}%
+                        </span>
+                      </div>
+
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${prog.badgeCls}`}>
+                        {prog.shortLabel}
                       </span>
 
-                      {nextStepAction && (
-                        <button
-                          type="button"
-                          onClick={() => void handleCycleStatus(o, nextStepAction.status)}
-                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 transition-colors ${nextStepAction.cls}`}
-                          title="אישור / קידום סטטוס מהיר"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>{nextStepAction.label}</span>
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => setViewOrder(o)}
-                        className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-[#FAF6F0] border border-[#E8D5BE] text-slate-800 text-[11px] font-extrabold inline-flex items-center gap-1"
-                        title="הצגת פרטי ההזמנה לקריאה בלבד"
-                      >
-                        <Eye className="w-3.5 h-3.5 text-[#C85A17]" />
-                        <span>הצגה</span>
-                      </button>
-
-                      {isInactive ? (
-                        <span className="px-2 py-1 rounded-lg bg-slate-200 text-slate-700 text-[11px] font-bold">
-                          {o.status === 'deleted_by_vendor' ? 'נמחקה' : 'בוטלה'}
-                        </span>
-                      ) : o.order_type === 'charity' ? (
-                        <span className="px-2 py-1 rounded-lg bg-purple-50 border border-purple-200 text-purple-800 text-[11px] font-bold">
-                          מסובסד
+                      {recurring ? (
+                        <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-900 text-[10px] font-extrabold whitespace-nowrap shrink-0">
+                          מתחדשת אוטומטית
                         </span>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => setPayOrder(o)}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold border ${payState.badgeCls}`}
-                          title="עדכן סטטוס תשלום"
-                        >
-                          {payState.label}
-                        </button>
+                        entryTime && (
+                          <span className="text-[10px] font-semibold text-slate-600 whitespace-nowrap shrink-0">
+                            נכנסה: {entryTime}
+                          </span>
+                        )
                       )}
-
-                      <button
-                        type="button"
-                        onClick={() => openEditModal(o)}
-                        className="p-1.5 rounded-lg bg-[#FAF6F0] hover:bg-slate-100 border border-[#E8D5BE] text-slate-500"
-                        title="עריכה"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                      </button>
-
-                      {hasPhone && (
-                        <a
-                          href={waUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="p-1.5 rounded-lg bg-[#25D366]/15 hover:bg-[#25D366]/25 border border-[#25D366]/40 text-[#128C7E]"
-                          title="שלח בוואטסאפ"
-                        >
-                          <Share2 className="w-3.5 h-3.5" />
-                        </a>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => setConfirmTableDeleteOrder(o)}
-                        className="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-600"
-                        title="מחק הזמנה"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
                     </div>
                   </div>
                 );
@@ -1791,29 +1687,80 @@ export function CustomerOrdersPage() {
       >
         {viewOrder && (() => {
           const eff = computeEffectiveOrderTotal(viewOrder);
+          const payState = getPaymentVisualState({ ...viewOrder, total_amount: eff });
+          const prog = getOrderProgressMeta(viewOrder.status);
+          const recurring = isRecurringOrder(viewOrder);
+          const entryTime = formatOrderEntryDateTime(viewOrder.created_at, viewOrder.updated_at);
           const isInact = viewOrder.status === 'cancelled' || viewOrder.status === 'deleted_by_vendor';
+          const resolvedPhone = (() => {
+            const direct = String(viewOrder.user_phone || '').trim();
+            if (direct.replace(/\D/g, '').length >= 7) return direct;
+            const m = String(viewOrder.notes || '').match(/טלפון:\s*([0-9+\-\s]{7,})/);
+            return m ? m[1].trim() : '';
+          })();
+          const hasPhone = resolvedPhone.replace(/\D/g, '').length >= 7;
+          const waUrl = hasPhone
+            ? buildWhatsAppShareUrl(formatOrderWhatsApp(viewOrder, bizSettings), resolvedPhone)
+            : '';
           const nextSt: { status: OrderStatus; label: string } | null = isInact
             ? null
             : viewOrder.status === 'pending' || viewOrder.status === 'awaiting_approval'
-            ? { status: 'received', label: 'אשר הזמנה ✓' }
+            ? { status: 'received', label: 'אשר הזמנה (50%) ✓' }
             : viewOrder.status === 'received'
-            ? { status: 'ready', label: 'סמן כמוכן למסירה' }
+            ? { status: 'ready', label: 'סמן כמוכן (75%)' }
             : viewOrder.status === 'ready'
-            ? { status: 'delivered', label: 'סמן כנמסר ✓' }
+            ? { status: 'delivered', label: 'סמן כנמסר (100%) ✓' }
             : null;
           return (
             <div className="space-y-4 text-xs">
-              <div className="grid grid-cols-2 gap-2 tabular-nums">
-                <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE]">
-                  <div className="text-slate-500">סטטוס</div>
-                  <div className="font-extrabold text-slate-900 mt-0.5">
+              {/* סרגל התקדמות עם אחוזים */}
+              <div className="p-3 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] space-y-2">
+                <div className="flex items-center justify-between gap-2 tabular-nums">
+                  <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-extrabold ${prog.badgeCls}`}>
                     {ORDER_STATUS_LABELS[viewOrder.status]}
+                  </span>
+                  <span className="font-extrabold text-slate-800">{prog.percent}%</span>
+                </div>
+                <div className="w-full h-2 rounded-full bg-white overflow-hidden border border-[#E8D5BE]">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${prog.barCls}`}
+                    style={{ width: `${prog.percent}%` }}
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 font-semibold">
+                  <span>
+                    מקור:{' '}
+                    <strong className="text-slate-900">
+                      {recurring ? 'מתחדשת אוטומטית' : viewOrder.source === 'auto' ? 'הזמנה אונליין' : 'הזנה ידנית'}
+                    </strong>
+                  </span>
+                  {entryTime && <span>נכנסה: {entryTime}</span>}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 tabular-nums">
+                <div className="p-2.5 rounded-xl bg-white border border-[#E8D5BE]">
+                  <div className="text-slate-500">לקוח</div>
+                  <div className="font-extrabold text-slate-900 mt-0.5">
+                    {viewOrder.user_id ? (
+                      <button
+                        type="button"
+                        onClick={() => openContactById(viewOrder.user_id!)}
+                        className="hover:text-[#C85A17] hover:underline"
+                      >
+                        {viewOrder.recipient_name}
+                      </button>
+                    ) : (
+                      viewOrder.recipient_name
+                    )}
                   </div>
                 </div>
-                <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE]">
-                  <div className="text-slate-500">סה״כ / שולם</div>
+                <div className="p-2.5 rounded-xl bg-white border border-[#E8D5BE]">
+                  <div className="text-slate-500">תשלום ({payState.label})</div>
                   <div className="font-extrabold text-[#C85A17] mt-0.5">
-                    {viewOrder.order_type === 'charity' ? 'מסובסד (₪0)' : `${formatILS(eff)} · שולם ${formatILS(viewOrder.paid_amount)}`}
+                    {viewOrder.order_type === 'charity'
+                      ? 'מסובסד (₪0)'
+                      : `${formatILS(eff)} · שולם ${formatILS(viewOrder.paid_amount)}`}
                   </div>
                 </div>
               </div>
@@ -1873,6 +1820,17 @@ export function CustomerOrdersPage() {
                     >
                       עדכון תשלום
                     </button>
+                  )}
+                  {hasPhone && (
+                    <a
+                      href={waUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3 py-2 rounded-xl bg-[#25D366]/15 hover:bg-[#25D366]/25 border border-[#25D366]/40 text-[#128C7E] font-extrabold inline-flex items-center gap-1"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      <span>וואטסאפ</span>
+                    </a>
                   )}
                 </div>
 

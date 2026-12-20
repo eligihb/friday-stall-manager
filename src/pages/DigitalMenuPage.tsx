@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatFridayLabel, formatILS, getActiveWeekRange, ORDER_STATUS_LABELS } from '../lib/format';
+import { getOrderProgressMeta } from '../lib/orderProgress';
 import { buildClassicMenuRows, formatClassicMenuWhatsAppText } from '../lib/classicMenuFormat';
 import { buildDigitalMenuUrl, buildWhatsAppShareUrl, formatPublicApprovalWhatsApp } from '../lib/whatsappFormat';
 import { isProductInStock, loadStockMap } from '../lib/stockState';
@@ -1093,23 +1094,38 @@ export function DigitalMenuPage() {
                 </a>
               )}
             </div>
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+            <div className="space-y-1.5">
               {customerHistory.orders
                 .filter((o) => o.status !== 'cancelled')
                 .slice(0, 5)
-                .map((ord) => (
-                  <a
-                    key={ord.id}
-                    href={savedProfile?.customerId ? `#/c/${savedProfile.customerId}` : '#/menu'}
-                    className="px-2.5 py-1.5 rounded-xl bg-[#FAF6F0] hover:bg-[#FFF7ED] border border-[#E8D5BE] hover:border-[#C85A17] text-[11px] font-extrabold text-slate-800 whitespace-nowrap flex items-center gap-1.5 tabular-nums transition-colors"
-                  >
-                    <span>הזמנה #{ord.id}</span>
-                    <span>•</span>
-                    <span className="text-[#C85A17]">{formatILS(ord.total_amount)}</span>
-                    <span>•</span>
-                    <span>{ORDER_STATUS_LABELS[ord.status]}</span>
-                  </a>
-                ))}
+                .map((ord) => {
+                  const prog = getOrderProgressMeta(ord.status);
+                  return (
+                    <a
+                      key={ord.id}
+                      href={savedProfile?.customerId ? `#/c/${savedProfile.customerId}` : '#/menu'}
+                      className={`block px-3 py-2 rounded-xl border border-[#E8D5BE] transition-colors space-y-1.5 ${prog.rowCls}`}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
+                        <span className="font-extrabold text-slate-900">
+                          הזמנה #{ord.id}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${prog.badgeCls}`}>
+                            {prog.shortLabel} · {prog.percent}%
+                          </span>
+                          <span className="font-extrabold text-[#C85A17]">{formatILS(ord.total_amount)}</span>
+                        </div>
+                      </div>
+                      <div className="w-full h-1.5 rounded-full bg-white/80 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${prog.barCls}`}
+                          style={{ width: `${prog.percent}%` }}
+                        />
+                      </div>
+                    </a>
+                  );
+                })}
             </div>
             {activeFridayOrder && (
               <div className="px-2.5 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-[11px] font-bold flex items-center justify-between gap-2 flex-wrap">

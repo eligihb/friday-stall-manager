@@ -14,6 +14,7 @@ import {
   Tag,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { getOrderProgressMeta } from '../lib/orderProgress';
 import { ensureInitialCloudHydration } from '../lib/supabaseSync';
 import {
   computeEffectiveOrderTotal,
@@ -467,18 +468,20 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
                   ) : (
                     (() => {
                       const curStep = getStepIndex(focusedOrder.status);
-                      const curColor = PROGRESS_STEPS[curStep - 1]?.color || 'bg-red-600';
+                      const prog = getOrderProgressMeta(focusedOrder.status);
                       return (
                         <div className="space-y-2">
-                          <div className="w-full h-2.5 rounded-full bg-slate-100 overflow-hidden flex gap-1">
-                            {PROGRESS_STEPS.map((st) => (
-                              <div
-                                key={st.key}
-                                className={`flex-1 h-full transition-colors ${
-                                  st.step <= curStep ? curColor : 'bg-slate-200'
-                                }`}
-                              />
-                            ))}
+                          <div className="flex items-center justify-between text-xs font-extrabold tabular-nums">
+                            <span className={`px-2 py-0.5 rounded-full ${prog.badgeCls}`}>
+                              שלב נוכחי: {prog.shortLabel}
+                            </span>
+                            <span className="text-slate-700">{prog.percent}%</span>
+                          </div>
+                          <div className="w-full h-2.5 rounded-full bg-slate-100 overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all duration-300 ${prog.barCls}`}
+                              style={{ width: `${prog.percent}%` }}
+                            />
                           </div>
                           <div className="grid grid-cols-4 text-center text-[11px] font-bold">
                             {PROGRESS_STEPS.map((st) => (
