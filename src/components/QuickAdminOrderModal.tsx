@@ -36,6 +36,7 @@ interface QuickAdminOrderModalProps {
   onOrderSaved?: () => void;
   editOrder?: Order | null;
   initialOrderType?: OrderType;
+  initialCustomer?: User | null;
 }
 
 type QuickPayOption = 'unpaid' | 'cash' | 'bit' | 'paybox' | 'transfer';
@@ -61,6 +62,7 @@ export function QuickAdminOrderModal({
   onOrderSaved,
   editOrder = null,
   initialOrderType = 'customer',
+  initialCustomer = null,
 }: QuickAdminOrderModalProps) {
   const { fridayDate, triggerRefresh } = useFriday();
   const { user: currentUser } = useAuth();
@@ -138,6 +140,19 @@ export function QuickAdminOrderModal({
       setQuantities(qMap);
       setItemPriceOverrides(ovMap);
       setItemSubsidyOverrides(subMap);
+    } else if (initialCustomer) {
+      setOrderType(initialCustomer.role === 'supplier' ? 'supplier' : 'customer');
+      setCustomerInput(initialCustomer.name || '');
+      setPhoneInput(initialCustomer.phone || '');
+      setSelectedUser(initialCustomer);
+      setDiscountPercent(String(initialCustomer.discount_percent ?? 0));
+      setFixedDiscount(String(initialCustomer.fixed_discount ?? 0));
+      setNotes('');
+      setPayOption('unpaid');
+      setCustomPaidAmount('');
+      setQuantities({});
+      setItemPriceOverrides({});
+      setItemSubsidyOverrides({});
     } else {
       setOrderType(initialOrderType);
       setSpecialEventLabel('בית כנסת');

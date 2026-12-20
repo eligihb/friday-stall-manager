@@ -19,7 +19,7 @@ import {
   Send,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { computeEffectiveOrderTotal, formatFridayLabel, formatILS } from '../lib/format';
+import { computeEffectiveOrderTotal, formatFridayLabel, formatILS, getNextFridayISO } from '../lib/format';
 import { ensureInitialCloudHydration } from '../lib/supabaseSync';
 import { formatAuditTimestamp, loadActivityLog, type ActivityLogEntry } from '../lib/activityLog';
 import { loadFridayCashRegister } from '../lib/cashRegisterStore';
@@ -41,6 +41,7 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
   const { fridayDate, setFridayDate, refreshTick } = useFriday();
 
   const [orders, setOrders] = useState<Order[]>([]);
+  const [futureOrders, setFutureOrders] = useState<Order[]>([]);
   const [products, setProducts] = useState<AdminProduct[]>([]);
   const [recentLogs, setRecentLogs] = useState<ActivityLogEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -51,16 +52,29 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [ordRes, prodRes] = await Promise.all([
+      const nextFri = getNextFridayISO();
+      const [ordRes, allOrdRes, prodRes] = await Promise.all([
         apiFetch<{ orders: Order[] }>(
           `/api/orders?friday_date=${encodeURIComponent(fridayDate)}`
         ),
+        apiFetch<{ orders: Order[] }>('/api/orders').catch(() => ({ orders: [] as Order[] })),
         apiFetch<{ products: AdminProduct[] }>('/api/products').catch(() => ({ products: [] as AdminProduct[] })),
       ]);
       setOrders(
         (ordRes.orders || []).filter(
           (o) => o.status !== 'cancelled' && o.status !== 'deleted_by_vendor'
         )
+      );
+      setFutureOrders(
+        (allOrdRes.orders || [])
+          .filter(
+            (o) =>
+              o.status !== 'cancelled' &&
+              o.status !== 'deleted_by_vendor' &&
+              Boolean(o.friday_date) &&
+              o.friday_date > nextFri
+          )
+          .sort((a, b) => a.friday_date.localeCompare(b.friday_date))
       );
       setProducts(prodRes.products || []);
       if (isOwner) {
@@ -185,6 +199,19 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
             <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
           </button>
           <FridaySelector value={fridayDate} onChange={setFridayDate} />
+          {futureOrders.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setFridayDate(futureOrders[0].friday_date);
+                onNavigate('customer-orders');
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-purple-50 hover:bg-purple-100 border border-purple-300 text-purple-900 text-xs font-extrabold"
+              title={`לחץ לצפייה בהזמנה העתידית הקרובה (${formatFridayLabel(futureOrders[0].friday_date)})`}
+            >
+              <span>📅 הזמנות עתידיות: {futureOrders.length}</span>
+            </button>
+          )}
         </div>
       </div>
 

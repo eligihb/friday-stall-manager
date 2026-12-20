@@ -2613,13 +2613,23 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
 
     const clientTotal = Number(body.total_amount ?? 0);
     total_amount = clientTotal > 0 ? round2(clientTotal) : round2(total_amount);
-    const combinedNotes = [phone ? `טלפון: ${phone}` : '', payPrefNote, notesRaw].filter(Boolean).join(' | ');
+    const specialEventLabel = String(body.special_event_label || '').trim() || null;
+    const combinedNotes = [
+      specialEventLabel ? `אירוע: ${specialEventLabel}` : '',
+      phone ? `טלפון: ${phone}` : '',
+      payPrefNote,
+      notesRaw,
+    ]
+      .filter(Boolean)
+      .join(' | ');
     db.orders.push({
       id: orderId,
       user_id: matchedCustomer.id,
       recipient_name: matchedCustomer.name || recipient_name,
       friday_date,
-      order_type: 'customer',
+      order_type: specialEventLabel ? 'special' : 'customer',
+      price_tier: pricing.isPreorder ? 'preorder_price' : 'customer_price',
+      ...(specialEventLabel ? { special_event_label: specialEventLabel } : {}),
       source: 'auto',
       delivery_fee: 0,
       credit_discount: 0,

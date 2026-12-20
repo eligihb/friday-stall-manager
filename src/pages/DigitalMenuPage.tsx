@@ -156,7 +156,23 @@ export function DigitalMenuPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const [fridayDate] = useState(() => getActiveWeekRange().fridayDate);
+  const [fridayDate, setFridayDate] = useState(() => getActiveWeekRange().fridayDate);
+  const [eventLabel, setEventLabel] = useState('');
+  const [datePickerOpen, setDatePickerOpen] = useState(false);
+  const upcomingFridays = useMemo(() => {
+    const base = getActiveWeekRange().fridayDate;
+    const [y, m, d] = base.split('-').map(Number);
+    const out: Array<{ iso: string; label: string }> = [];
+    for (let i = 0; i < 6; i++) {
+      const dt = new Date(y, (m || 1) - 1, (d || 1) + i * 7);
+      const iso = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+      const ddmm = `${String(dt.getDate()).padStart(2, '0')}/${String(dt.getMonth() + 1).padStart(2, '0')}`;
+      const prefix =
+        i === 0 ? 'השישי הקרוב' : i === 1 ? 'שישי הבא' : `עוד ${i} שבועות`;
+      out.push({ iso, label: `${prefix} ${ddmm}` });
+    }
+    return out;
+  }, []);
   const preorderOpen = useMemo(
     () => isCustomerPreorderActive(fridayDate, storefrontCfg.customerPriceMode),
     [fridayDate, storefrontCfg.customerPriceMode]
@@ -858,6 +874,7 @@ export function DigitalMenuPage() {
         method: 'POST',
         body: JSON.stringify({
           friday_date: fridayDate,
+          special_event_label: eventLabel.trim() || undefined,
           replace_order_id: isReplacing ? editingOrderId : undefined,
           merge_order_id: isMerging ? activeFridayOrder.id : undefined,
           customer_id: savedProfile?.customerId || undefined,
@@ -1076,6 +1093,98 @@ export function DigitalMenuPage() {
       </header>
 
       <main className="max-w-lg mx-auto px-3.5 pt-3 space-y-3">
+        {/* בורר תאריך איסוף / אירוע עתידי ללקוח (למשל שבת חתן בעוד חודש) */}
+        {!submitted && (
+          <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3 shadow-soft space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-extrabold text-slate-800">
+                📅 תאריך איסוף / אירוע:{' '}
+                <span className="text-[#C85A17]">{formatFridayLabel(fridayDate)}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDatePickerOpen((v) => !v)}
+                className="px-2.5 py-1 rounded-xl bg-[#FAF6F0] hover:bg-[#FFF7ED] border border-[#E8D5BE] text-[11px] font-extrabold text-[#8A330B]"
+              >
+                {datePickerOpen ? 'סגור בחירה' : 'הזמנה לתאריך עתידי / אירוע'}
+              </button>
+            </div>
+
+            {eventLabel.trim() && !datePickerOpen && (
+              <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-950 text-[11px] font-extrabold">
+                <span>🎉 אירוע: {eventLabel.trim()}</span>
+              </div>
+            )}
+
+            {datePickerOpen && (
+              <div className="pt-2 border-t border-[#F1E6D8] space-y-2.5">
+                <div className="flex flex-wrap gap-1.5">
+                  {upcomingFridays.map((f) => (
+                    <button
+                      key={f.iso}
+                      type="button"
+                      onClick={() => setFridayDate(f.iso)}
+                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold border transition-colors ${
+                        fridayDate === f.iso
+                          ? 'bg-[#C85A17] text-white border-[#C85A17]'
+                          : 'bg-[#FDFBF7] text-slate-700 border-[#E8D5BE] hover:bg-[#FFF7ED]'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 mb-1">
+                      או בחר כל תאריך עתידי (גם לעוד חודש+):
+                    </label>
+                    <input
+                      type="date"
+                      dir="ltr"
+                      min={new Date().toISOString().slice(0, 10)}
+                      value={fridayDate}
+                      onChange={(e) => {
+                        if (e.target.value) setFridayDate(e.target.value);
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-bold tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 mb-1">
+                      תגית אירוע (אופציונלי — למשל שבת חתן):
+                    </label>
+                    <input
+                      type="text"
+                      value={eventLabel}
+                      onChange={(e) => setEventLabel(e.target.value)}
+                      placeholder="לדוגמה: שבת חתן / אירוע"
+                      className="w-full px-2.5 py-1.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-semibold"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {['שבת חתן', 'בית כנסת', 'אירוע משפחתי'].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setEventLabel(eventLabel === preset ? '' : preset)}
+                      className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border ${
+                        eventLabel === preset
+                          ? 'bg-amber-600 text-white border-amber-600'
+                          : 'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
         {error && (
           <div className="p-3 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold">
             {error}

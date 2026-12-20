@@ -22,6 +22,7 @@ import {
 import { apiFetch } from '../lib/api';
 import { downloadCsv } from '../lib/csvExport';
 import { formatHebrewDate, formatILS } from '../lib/format';
+import { isPackageProduct } from '../lib/productUtils';
 import { TableExportActions } from '../components/TableExportActions';
 import { getDefaultWastePercentage } from '../lib/stallOpsStore';
 import {
@@ -225,15 +226,14 @@ export function ProductsCatalog() {
     const q = search.trim().toLowerCase();
     return products.filter((p) => {
       if (onlyActiveFilter && !p.is_active) return false;
-      const isPackOrTray =
-        Boolean(p.base_product_id) || p.sale_format === 'pack' || p.sale_format === 'tray';
+      const isPackOrTray = isPackageProduct(p);
       if (formatFilter === 'units' && isPackOrTray) return false;
       if (formatFilter === 'packs' && !isPackOrTray) return false;
       if (q) {
-        const skuMatch = (p.sku || '').toLowerCase().includes(q);
-        const nameMatch = p.name.toLowerCase().includes(q);
+        const skuMatch = (p.sku || '').trim().toLowerCase().includes(q);
+        const nameMatch = (p.name || '').trim().toLowerCase().includes(q);
         const baseName = p.base_product_id
-          ? (productById.get(p.base_product_id)?.name || '').toLowerCase()
+          ? (productById.get(p.base_product_id)?.name || '').trim().toLowerCase()
           : '';
         if (!skuMatch && !nameMatch && !baseName.includes(q)) return false;
       }
