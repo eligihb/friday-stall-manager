@@ -31,6 +31,7 @@ import { SensitiveEditConfirmModal } from '../components/SensitiveEditConfirmMod
 import { RecurringSubsidizedSettingsView } from '../components/RecurringSubsidizedSettingsView';
 import { appendActivityLog } from '../lib/activityLog';
 import {
+  FULL_COIN_POUCH_MAX,
   ISRAELI_DENOMINATIONS,
   computeCountsTotal,
   extractCoinCounts,
@@ -67,7 +68,22 @@ const STEPS = [
 
 type StepId = 1 | 2 | 3 | 4 | 5;
 type LoadOrderSourceKey = 'preorder' | 'recurring' | 'subsidized';
-type PrevBreakdownFilter = 'all' | 'preorder' | 'freesale' | 'leftover';
+type BreakdownComponentKey =
+  | 'prevStock'
+  | 'prevPreorder'
+  | 'prevRecurring'
+  | 'prevYair'
+  | 'prevGiat'
+  | 'prevRetail';
+
+const BREAKDOWN_CHIPS: Array<{ key: BreakdownComponentKey; label: string }> = [
+  { key: 'prevStock', label: 'מלאי משבוע שעבר' },
+  { key: 'prevPreorder', label: 'מוקדמות שבוע שעבר' },
+  { key: 'prevRecurring', label: 'קבועות שבוע שעבר' },
+  { key: 'prevYair', label: 'יאיר שרפי שבוע שעבר' },
+  { key: 'prevGiat', label: 'נחמה גיאת שבוע שעבר' },
+  { key: 'prevRetail', label: 'סחורה למזדמנים' },
+];
 
 function round2(n: number): number {
   return Math.round((Number(n) || 0) * 100) / 100;
@@ -99,7 +115,14 @@ export function CashAndWastePage() {
     recurring: true,
     subsidized: true,
   });
-  const [prevBreakdownFilter, setPrevBreakdownFilter] = useState<PrevBreakdownFilter>('all');
+  const [activeComponents, setActiveComponents] = useState<Record<BreakdownComponentKey, boolean>>({
+    prevStock: true,
+    prevPreorder: true,
+    prevRecurring: true,
+    prevYair: true,
+    prevGiat: true,
+    prevRetail: true,
+  });
   const [expandedBreakdownProdId, setExpandedBreakdownProdId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [savingCloud, setSavingCloud] = useState(false);
@@ -215,7 +238,7 @@ export function CashAndWastePage() {
     return { maps, counts };
   }, [products, weekOrders]);
 
-  // --- פירוק נתוני "שבוע שעבר" (משלב את prevOps + הזמנות אמיתיות מהשישי האחרון לפני fridayDate) ---
+  // --- פירוק מלא של 6 רכיבי "שבוע שעבר" (מלאי קודם, מוקדמות, קבועות, יאיר שרפי, נחמה גיאת, מזדמנים) ---
   const prevWeekData = useMemo(() => {
     const prodById = new Map(products.map((p) => [p.id, p]));
     const prevDatesFromOrders = Array.from(
@@ -236,21 +259,50 @@ export function CashAndWastePage() {
       : [];
 
     const prevPreorderMap = new Map<number, number>();
+    const prevRecurringMap = new Map<number, number>();
+    const prevYairMap = new Map<number, number>();
+    const prevGiatMap = new Map<number, number>();
     const prevRetailMap = new Map<number, number>();
 
-    for (const o of prevOrders) {
-      const isRetail = o.order_type === 'customer' && o.price_tier === 'customer_price';
-      const target = isRetail ? prevRetailMap : prevPreorderMap;
+    const addUnits = (map: Map<number, number>, o: Order) => {
       for (const it of o.items) {
         const itemProd = prodById.get(it.product_id);
         const resolvedBaseId = itemProd?.base_product_id || it.product_id;
         const mult = itemProd?.base_product_id ? Math.max(1, Number(itemProd.units_per_pack) || 1) : 1;
         const units = Number(it.quantity || 0) * mult;
-        target.set(resolvedBaseId, (target.get(resolvedBaseId) || 0) + units);
+        map.set(resolvedBaseId, (map.get(resolvedBaseId) || 0) + units);
+      }
+    };
+
+    for (const o of prevOrders) {
+      const name = String(o.recipient_name || '');
+      const isYair =
+        o.order_type === 'charity' || name.includes('יאיר שרפי') || name.includes('שרפי') || name.includes('כולל');
+      const isGiat = name.includes('גיאת');
+      const isRec = isRecurringOrder(o);
+      const isRetail = o.order_type === 'customer' && o.price_tier === 'customer_price';
+
+      if (isYair) {
+        addUnits(prevYairMap, o);
+      } else if (isGiat) {
+        addUnits(prevGiatMap, o);
+      } else if (isRec) {
+        addUnits(prevRecurringMap, o);
+      } else if (isRetail) {
+        addUnits(prevRetailMap, o);
+      } else {
+        addUnits(prevPreorderMap, o);
       }
     }
 
-    return { resolvedPrevDate, prevPreorderMap, prevRetailMap };
+    return {
+      resolvedPrevDate,
+      prevPreorderMap,
+      prevRecurringMap,
+      prevYairMap,
+      prevGiatMap,
+      prevRetailMap,
+    };
   }, [products, allHistoryOrders, fridayDate, prevOps]);
 
   const applyOrderSources = (
@@ -323,34 +375,48 @@ export function CashAndWastePage() {
         const fridayQty = preorderUnits;
         const closedTotal = preorderUnits + recurringUnits + subsidizedUnits;
 
-        // פירוק שבוע שעבר ל-3 רכיבים: מוזמן מראש | מכירה חופשית | נשאר/לא נמכר
+        // 6 רכיבים נפרדים של שבוע שעבר + מלאי שנשאר משישי שעבר (נמשך אוטומטית וניתן לדריסה ידנית)
         const opsPrevOrdered =
           prevOps && prevOps.fridayDate === prevWeekData.resolvedPrevDate
             ? Math.max(0, Number(prevOps.supplierOrderedQty[p.id] ?? 0))
-            : 0;
-        const opsPrevPlanned =
-          prevOps && prevOps.fridayDate === prevWeekData.resolvedPrevDate
-            ? Math.max(0, Number(prevOps.plannedPreorderQty[p.id] ?? 0))
             : 0;
         const prevLeftover =
           prevOps && prevOps.fridayDate === prevWeekData.resolvedPrevDate
             ? Math.max(0, Number(prevOps.leftoverQty[p.id] ?? 0))
             : 0;
-        const ordersPrevPreorder = prevWeekData.prevPreorderMap.get(p.id) || 0;
-        const ordersPrevRetail = prevWeekData.prevRetailMap.get(p.id) || 0;
 
-        const prevPreorder = Math.max(opsPrevPlanned, ordersPrevPreorder);
-        const prevTotalFromOpsOrOrders = Math.max(opsPrevOrdered, prevPreorder + ordersPrevRetail);
-        const prevFreeSale = Math.max(ordersPrevRetail, prevTotalFromOpsOrOrders - prevPreorder);
-        const prevOrderedQty = prevTotalFromOpsOrOrders;
+        const prevPreorder = prevWeekData.prevPreorderMap.get(p.id) || 0;
+        const prevRecurring = prevWeekData.prevRecurringMap.get(p.id) || 0;
+        const prevYair = prevWeekData.prevYairMap.get(p.id) || 0;
+        const prevGiat = prevWeekData.prevGiatMap.get(p.id) || 0;
+        const ordersPrevRetail = prevWeekData.prevRetailMap.get(p.id) || 0;
+        const orderedChannelsSum = prevPreorder + prevRecurring + prevYair + prevGiat;
+        const prevRetail = Math.max(ordersPrevRetail, opsPrevOrdered - orderedChannelsSum);
+
+        // מלאי משבוע שעבר: נמשך אוטומטית מהשאריות שנשמרו בשישי הקודם, וניתן לדריסה ידנית תמיד
+        const prevStock =
+          ops.frozenPulledQty && ops.frozenPulledQty[p.id] !== undefined
+            ? Math.max(0, Number(ops.frozenPulledQty[p.id]) || 0)
+            : prevLeftover;
+
+        // סה״כ שבוע שעבר בהתאם לרכיבים הדלוקים בלבד (טוגל עצמאי לכל רכיב!)
+        const activePrevFilteredTotal =
+          (activeComponents.prevStock ? prevStock : 0) +
+          (activeComponents.prevPreorder ? prevPreorder : 0) +
+          (activeComponents.prevRecurring ? prevRecurring : 0) +
+          (activeComponents.prevYair ? prevYair : 0) +
+          (activeComponents.prevGiat ? prevGiat : 0) +
+          (activeComponents.prevRetail ? prevRetail : 0);
+
+        const prevOrderedQty = activePrevFilteredTotal;
 
         let prevInsight = '';
         let prevInsightTone: 'up' | 'down' | 'neutral' = 'neutral';
         if (prevLeftover > 0) {
           prevInsight = `נשארו ${prevLeftover} שלא נמכרו – מומלץ להפחית`;
           prevInsightTone = 'down';
-        } else if (prevFreeSale > 0 && prevLeftover === 0) {
-          prevInsight = `נמכרו ${prevFreeSale} מעל המוזמן – מומלץ להגדיל`;
+        } else if (prevRetail > 0 && prevLeftover === 0) {
+          prevInsight = `נמכרו ${prevRetail} למזדמנים מעל המוזמן – מומלץ להגדיל`;
           prevInsightTone = 'up';
         } else if (prevOrderedQty > 0) {
           prevInsight = 'נמכר בדיוק לפי המוזמן (0 שאריות)';
@@ -359,10 +425,10 @@ export function CashAndWastePage() {
 
         let recommendedExtra = 0;
         if (prevOrderedQty > 0 || prevLeftover > 0) {
-          const prevSoldExtra = Math.max(0, prevFreeSale - prevLeftover);
+          const prevSoldExtra = Math.max(0, prevRetail - prevLeftover);
           recommendedExtra =
-            prevLeftover === 0 && prevFreeSale > 0
-              ? Math.ceil(prevFreeSale * 1.15)
+            prevLeftover === 0 && prevRetail > 0
+              ? Math.ceil(prevRetail * 1.15)
               : Math.round(prevSoldExtra);
         }
 
@@ -375,9 +441,8 @@ export function CashAndWastePage() {
         const diffUnits = finalOrderedQty - prevOrderedQty;
         const diffPct =
           prevOrderedQty > 0 ? Math.round((diffUnits / prevOrderedQty) * 100) : null;
-        const manualAdded = Math.max(0, Number(ops.manualAddedQty?.[p.id] ?? 0));
-        const frozenPulled = Math.max(0, Number(ops.frozenPulledQty?.[p.id] ?? 0));
-        const incomingStock = finalOrderedQty + manualAdded + frozenPulled;
+        const frozenPulled = prevStock;
+        const incomingStock = finalOrderedQty + frozenPulled;
         const autoRemaining = Math.max(0, incomingStock - closedTotal);
 
         return {
@@ -387,14 +452,17 @@ export function CashAndWastePage() {
           fridayQty,
           closedTotal,
           prevOrderedQty,
+          prevStock,
           prevPreorder,
-          prevFreeSale,
+          prevRecurring,
+          prevYair,
+          prevGiat,
+          prevRetail,
           prevLeftover,
           prevInsight,
           prevInsightTone,
           recommendedTotal,
           finalOrderedQty,
-          manualAdded,
           frozenPulled,
           incomingStock,
           autoRemaining,
@@ -408,8 +476,8 @@ export function CashAndWastePage() {
     orderSourcesData,
     prevOps,
     prevWeekData,
+    activeComponents,
     ops.supplierOrderedQty,
-    ops.manualAddedQty,
     ops.frozenPulledQty,
   ]);
 
@@ -621,6 +689,21 @@ export function CashAndWastePage() {
         ? { ...register, openingManualTotal: null }
         : { ...register, closingManualTotal: null };
     setRegister(saveFridayCashRegister(nextReg));
+  };
+
+  const fillMaxCoinPouch = () => {
+    const nextReg: FridayCashRegisterEntry = {
+      ...register,
+      openingCounts: {
+        ...register.openingCounts,
+        ...FULL_COIN_POUCH_MAX,
+      },
+      openingManualTotal: null,
+    };
+    const saved = saveFridayCashRegister(nextReg);
+    setRegister(saved);
+    const pouchSum = computeCountsTotal(FULL_COIN_POUCH_MAX);
+    showToast(`✓ פאוץ׳ מטבעות מולא למקסימום (${formatILS(pouchSum)}) — ניתן לערוך חופשית`);
   };
 
   const resetCashCounts = (mode: 'opening' | 'closing') => {
@@ -998,14 +1081,26 @@ export function CashAndWastePage() {
             >
               ₪{d.value}
             </div>
-            <div className="mt-1 flex items-center justify-center gap-1">
-              <span
-                className={`px-1.5 py-0.5 rounded-md text-[11px] font-extrabold tabular-nums ${
-                  count > 0 ? 'bg-[#C85A17] text-white' : 'bg-[#FAF6F0] text-slate-500'
+            <div className="mt-1 flex items-center justify-center gap-1" onClick={(e) => e.stopPropagation()}>
+              <input
+                type="number"
+                inputMode="numeric"
+                min="0"
+                dir="ltr"
+                disabled={isManualLocked}
+                value={count > 0 ? count : ''}
+                placeholder="0"
+                onFocus={(e) => e.currentTarget.select()}
+                onChange={(e) => {
+                  const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
+                  updateCashCount(mode, key, Math.max(0, Math.floor(Number(cleaned) || 0)));
+                }}
+                className={`w-12 py-0.5 rounded-md text-center text-[11px] font-extrabold tabular-nums border focus:outline-none ${
+                  count > 0
+                    ? 'bg-[#C85A17] text-white border-[#C85A17]'
+                    : 'bg-[#FAF6F0] text-slate-600 border-[#E8D5BE]'
                 }`}
-              >
-                ×{count}
-              </span>
+              />
             </div>
             <div className="text-[10px] font-bold text-slate-500 tabular-nums mt-0.5">
               {subtotal > 0 ? formatILS(subtotal) : '₪0'}
@@ -1148,125 +1243,81 @@ export function CashAndWastePage() {
         </div>
       )}
 
-      {/* ==================== שלב 1: בניית הזמנת רכש למאפייה + מלאי נכנס וקפוא (*) ==================== */}
+      {/* ==================== שלב 1: בניית הזמנת רכש למאפייה + מלאי משבוע שעבר ==================== */}
       {step === 1 && (
         <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div className="text-sm font-extrabold text-slate-900">הזמנת רכש למאפייה ומלאי נכנס</div>
-              <div className="text-[11px] text-slate-500">
-                מלאי נכנס = מאפייה + ידני + מלאי משבוע שעבר · יורד אוטומטית עם כל הזמנה
-              </div>
-            </div>
-
-            {/* כפתורי פעולה ושמירה נגישים בראש המסך */}
-            <div className="flex flex-wrap items-center gap-1.5">
+          {/* סרגל פעולה דביק ומסודר בשורה אחת בראש המסך (שמור | וואטסאפ | טען הכל) */}
+          <div className="sticky top-0 z-20 bg-[#FAF6F0]/95 backdrop-blur-sm py-1.5 -mx-1 px-1 space-y-2">
+            <div className="grid grid-cols-3 gap-1.5">
               <button
                 type="button"
                 disabled={savingCloud}
                 onClick={() => void handleSaveCurrentToCloud('✓ ההזמנה והמלאי נשמרו בענן')}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm"
+                className="h-10 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm whitespace-nowrap"
               >
-                <Save className="w-3.5 h-3.5" />
+                <Save className="w-3.5 h-3.5 shrink-0" />
                 <span>{savingCloud ? 'שומר...' : 'שמור'}</span>
               </button>
               <button
                 type="button"
                 onClick={handleSendBakeryWhatsApp}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#25D366] hover:bg-[#1EB958] text-white text-xs font-extrabold"
+                className="h-10 px-2 rounded-xl bg-[#25D366] hover:bg-[#1EB958] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm whitespace-nowrap"
               >
-                <Send className="w-3.5 h-3.5" />
+                <Send className="w-3.5 h-3.5 shrink-0" />
                 <span>וואטסאפ</span>
               </button>
               <button
                 type="button"
                 onClick={handleLoadAllExistingOrders}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-xs font-extrabold shadow-sm"
+                className="h-10 px-2 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm whitespace-nowrap"
                 title="טוען במכה אחת את כל ההזמנות הקיימות לתאריך השישי הפעיל"
               >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>טען הכל (הזמנות קיימות)</span>
+                <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                <span>טען הכל</span>
               </button>
-              <button
-                type="button"
-                onClick={() => openSupplierEdit('bakery')}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#E8D5BE] bg-white hover:bg-[#FAF6F0] text-xs font-bold text-slate-600"
-                title="ערוך טלפון מאפייה"
-              >
-                <Edit3 className="w-3.5 h-3.5" />
-                <span>טלפון מאפייה</span>
-              </button>
+            </div>
+
+            {/* שורת צ'יפים אופקית נקייה לבידוד/ביטול כל אחד מ-6 רכיבי הפירוק בנפרד */}
+            <div className="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap pb-1">
+              {BREAKDOWN_CHIPS.map((chip) => {
+                const isOn = activeComponents[chip.key];
+                return (
+                  <button
+                    key={chip.key}
+                    type="button"
+                    onClick={() =>
+                      setActiveComponents((prev) => ({ ...prev, [chip.key]: !prev[chip.key] }))
+                    }
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold border transition-colors shrink-0 ${
+                      isOn
+                        ? 'bg-[#2B1B12] text-amber-50 border-[#2B1B12]'
+                        : 'bg-white text-slate-400 border-[#E8D5BE] line-through'
+                    }`}
+                    title={isOn ? 'לחץ כדי לבטל רכיב זה מהתצוגה והחישוב' : 'לחץ כדי להחזיר רכיב זה'}
+                  >
+                    {isOn ? '✓ ' : ''}
+                    {chip.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          {/* צ'יפים לטעינה/בידוד של כל מקור הזמנה בנפרד (לחיצה חוזרת מבטלת בלי כפילויות) */}
-          <div className="bg-white rounded-2xl border border-[#E8D5BE] px-3 py-2 space-y-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-extrabold text-slate-600 ml-1">מקורות טעונים:</span>
-              <button
-                type="button"
-                onClick={() => handleToggleSingleSource('preorder', 'הזמנות מוקדמות')}
-                className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold border transition-colors ${
-                  loadedSources.preorder
-                    ? 'bg-[#2B1B12] text-amber-50 border-[#2B1B12]'
-                    : 'bg-[#FAF6F0] text-slate-600 border-[#E8D5BE] hover:bg-[#FFF7ED]'
-                }`}
-              >
-                {loadedSources.preorder ? '✓ ' : ''}הזמנות מוקדמות ({orderSourcesData.counts.preorder.units} יח׳)
-              </button>
-              <button
-                type="button"
-                onClick={() => handleToggleSingleSource('recurring', 'משפחות / קבועות')}
-                className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold border transition-colors ${
-                  loadedSources.recurring
-                    ? 'bg-[#C85A17] text-white border-[#C85A17]'
-                    : 'bg-[#FAF6F0] text-slate-600 border-[#E8D5BE] hover:bg-[#FFF7ED]'
-                }`}
-              >
-                {loadedSources.recurring ? '✓ ' : ''}משפחות / קבועות ({orderSourcesData.counts.recurring.units} יח׳)
-              </button>
-              {orderSourcesData.counts.subsidized.orders > 0 && (
-                <button
-                  type="button"
-                  onClick={() => handleToggleSingleSource('subsidized', 'מסובסדות')}
-                  className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold border transition-colors ${
-                    loadedSources.subsidized
-                      ? 'bg-purple-700 text-white border-purple-700'
-                      : 'bg-purple-50 text-purple-900 border-purple-200 hover:bg-purple-100'
-                  }`}
-                >
-                  {loadedSources.subsidized ? '✓ ' : ''}מסובסדות ({orderSourcesData.counts.subsidized.units} יח׳)
-                </button>
-              )}
+          <div className="flex items-center justify-between gap-2 px-1">
+            <div>
+              <div className="text-sm font-extrabold text-slate-900">הזמנת רכש למאפייה ומלאי נכנס</div>
+              <div className="text-[11px] text-slate-500">
+                מלאי נכנס = מלאי משבוע שעבר + כמות היום מהמאפייה
+              </div>
             </div>
-
-            {/* מסנני בידוד רכיבים לנתוני שבוע שעבר */}
-            <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-[#F1E6D8]">
-              <span className="text-[11px] font-extrabold text-slate-600 ml-1">
-                תצוגת שבוע שעבר{prevWeekData.resolvedPrevDate ? ` (${prevWeekData.resolvedPrevDate.split('-').reverse().slice(0, 2).join('/')})` : ''}:
-              </span>
-              {(
-                [
-                  ['all', 'הכל'],
-                  ['preorder', 'הוזמן מראש'],
-                  ['freesale', 'מכירה חופשית'],
-                  ['leftover', 'נשאר / לא נמכר'],
-                ] as Array<[PrevBreakdownFilter, string]>
-              ).map(([fKey, label]) => (
-                <button
-                  key={fKey}
-                  type="button"
-                  onClick={() => setPrevBreakdownFilter(fKey)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
-                    prevBreakdownFilter === fKey
-                      ? 'bg-[#1E242B] text-white border-[#1E242B]'
-                      : 'bg-[#FDFBF7] text-slate-600 border-[#E8D5BE] hover:bg-[#FAF6F0]'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+            <button
+              type="button"
+              onClick={() => setProfitModalOpen(true)}
+              className="px-2.5 py-1.5 rounded-xl bg-white border border-[#E8D5BE] hover:bg-[#FAF6F0] text-slate-700 text-[11px] font-extrabold inline-flex items-center gap-1 shrink-0"
+            >
+              <BarChart3 className="w-3.5 h-3.5 text-[#C85A17]" />
+              <span>רווחים %</span>
+            </button>
           </div>
 
           {/* טבלת מוצרים דקה וקומפקטית (שורה אחת לכל מוצר) */}
@@ -1301,14 +1352,7 @@ export function CashAndWastePage() {
                             : 'text-slate-400'
                           : 'text-slate-400';
 
-                      const prevDisplayVal =
-                        prevBreakdownFilter === 'preorder'
-                          ? r.prevPreorder
-                          : prevBreakdownFilter === 'freesale'
-                          ? r.prevFreeSale
-                          : prevBreakdownFilter === 'leftover'
-                          ? r.prevLeftover
-                          : r.prevOrderedQty;
+                      const prevDisplayVal = r.prevOrderedQty;
                       const isExpanded = expandedBreakdownProdId === r.product.id;
 
                       return (
@@ -1334,24 +1378,17 @@ export function CashAndWastePage() {
                                 <span className="text-sky-800 font-bold">מלאי משבוע שעבר:</span>
                                 <input
                                   type="number"
+                                  inputMode="numeric"
                                   min="0"
                                   dir="ltr"
-                                  value={r.frozenPulled || ''}
+                                  value={r.frozenPulled > 0 ? r.frozenPulled : ''}
                                   placeholder="0"
-                                  onChange={(e) => updatePrevStockQty(r.product.id, Number(e.target.value) || 0)}
+                                  onFocus={(e) => e.currentTarget.select()}
+                                  onChange={(e) => {
+                                    const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
+                                    updatePrevStockQty(r.product.id, Math.max(0, Number(cleaned) || 0));
+                                  }}
                                   className="w-11 px-1 py-0.5 rounded border border-sky-300 bg-sky-50/50 text-center text-[10px] font-extrabold text-sky-950"
-                                />
-                              </label>
-                              <label className="inline-flex items-center gap-1">
-                                <span>+ידני:</span>
-                                <input
-                                  type="number"
-                                  min="0"
-                                  dir="ltr"
-                                  value={r.manualAdded || ''}
-                                  placeholder="0"
-                                  onChange={(e) => updateManualAddedQty(r.product.id, Number(e.target.value) || 0)}
-                                  className="w-10 px-1 py-0.5 rounded border border-[#E8D5BE] bg-white text-center text-[10px] font-bold"
                                 />
                               </label>
                             </div>
@@ -1376,17 +1413,16 @@ export function CashAndWastePage() {
                                 setExpandedBreakdownProdId(isExpanded ? null : r.product.id)
                               }
                               className="inline-flex items-center justify-center gap-0.5 px-2 py-1 rounded-lg hover:bg-[#FAF6F0] border border-transparent hover:border-[#E8D5BE] transition-colors"
-                              title="לחץ לפירוק שבוע שעבר (מוזמן מראש / מכירה חופשית / נשאר)"
+                              title="לחץ לפירוק 6 רכיבי שבוע שעבר"
                             >
                               <span className={prevDisplayVal > 0 ? 'text-slate-900 font-extrabold' : 'text-slate-400'}>
                                 {prevDisplayVal > 0 ? prevDisplayVal : '—'}
                               </span>
-                              {(r.prevOrderedQty > 0 || r.prevLeftover > 0) &&
-                                (isExpanded ? (
-                                  <ChevronUp className="w-3 h-3 text-[#C85A17]" />
-                                ) : (
-                                  <ChevronDown className="w-3 h-3 text-slate-400" />
-                                ))}
+                              {isExpanded ? (
+                                <ChevronUp className="w-3 h-3 text-[#C85A17]" />
+                              ) : (
+                                <ChevronDown className="w-3 h-3 text-slate-400" />
+                              )}
                             </button>
                           </td>
                           <td className="py-2 px-2">
@@ -1409,14 +1445,17 @@ export function CashAndWastePage() {
                                 inputMode="numeric"
                                 min="0"
                                 dir="ltr"
-                                value={r.finalOrderedQty}
-                                onChange={(e) =>
+                                value={r.finalOrderedQty > 0 ? r.finalOrderedQty : ''}
+                                placeholder="0"
+                                onFocus={(e) => e.currentTarget.select()}
+                                onChange={(e) => {
+                                  const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
                                   updateSupplierOrderedQty(
                                     r.product.id,
                                     r.closedTotal,
-                                    Number(e.target.value) || 0
-                                  )
-                                }
+                                    Math.max(0, Number(cleaned) || 0)
+                                  );
+                                }}
                                 className="w-11 h-7 text-center rounded-lg border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-extrabold tabular-nums"
                               />
                               <button
@@ -1440,20 +1479,35 @@ export function CashAndWastePage() {
                         </tr>
                         {isExpanded && (
                           <tr className="bg-[#FDFBF7]">
-                            <td colSpan={4} className="px-3 py-2 border-t border-dashed border-[#E8D5BE]">
-                              <div className="grid grid-cols-3 gap-2 text-center tabular-nums">
-                                <div className="p-2 rounded-xl bg-teal-50 border border-teal-200">
-                                  <div className="text-[10px] font-bold text-teal-800">מוזמן מראש</div>
-                                  <div className="text-sm font-black text-teal-950">{r.prevPreorder}</div>
-                                </div>
-                                <div className="p-2 rounded-xl bg-emerald-50 border border-emerald-200">
-                                  <div className="text-[10px] font-bold text-emerald-800">הוזמן מעבר (חופשית)</div>
-                                  <div className="text-sm font-black text-emerald-950">{r.prevFreeSale}</div>
-                                </div>
-                                <div className="p-2 rounded-xl bg-amber-50 border border-amber-200">
-                                  <div className="text-[10px] font-bold text-amber-800">נשאר / לא נמכר</div>
-                                  <div className="text-sm font-black text-amber-950">{r.prevLeftover}</div>
-                                </div>
+                            <td colSpan={4} className="px-3 py-2.5 border-t border-dashed border-[#E8D5BE]">
+                              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-center tabular-nums">
+                                {(
+                                  [
+                                    { key: 'prevStock' as BreakdownComponentKey, label: 'מלאי משבוע שעבר', val: r.prevStock, cls: 'bg-sky-50 border-sky-200 text-sky-950' },
+                                    { key: 'prevPreorder' as BreakdownComponentKey, label: 'הזמנות מוקדמות שבוע שעבר', val: r.prevPreorder, cls: 'bg-teal-50 border-teal-200 text-teal-950' },
+                                    { key: 'prevRecurring' as BreakdownComponentKey, label: 'הזמנות קבועות שבוע שעבר', val: r.prevRecurring, cls: 'bg-indigo-50 border-indigo-200 text-indigo-950' },
+                                    { key: 'prevYair' as BreakdownComponentKey, label: 'הזמנות יאיר שרפי', val: r.prevYair, cls: 'bg-purple-50 border-purple-200 text-purple-950' },
+                                    { key: 'prevGiat' as BreakdownComponentKey, label: 'הזמנות נחמה גיאת', val: r.prevGiat, cls: 'bg-amber-50 border-amber-200 text-amber-950' },
+                                    { key: 'prevRetail' as BreakdownComponentKey, label: 'כמות סחורה למזדמנים', val: r.prevRetail, cls: 'bg-emerald-50 border-emerald-200 text-emerald-950' },
+                                  ]
+                                ).map((item) => {
+                                  const isOn = activeComponents[item.key];
+                                  return (
+                                    <button
+                                      key={item.key}
+                                      type="button"
+                                      onClick={() =>
+                                        setActiveComponents((prev) => ({ ...prev, [item.key]: !prev[item.key] }))
+                                      }
+                                      className={`p-2 rounded-xl border transition-all ${
+                                        isOn ? item.cls : 'bg-slate-100 border-slate-200 text-slate-400 opacity-55 line-through'
+                                      }`}
+                                    >
+                                      <div className="text-[10px] font-bold">{item.label}</div>
+                                      <div className="text-sm font-black">{item.val}</div>
+                                    </button>
+                                  );
+                                })}
                               </div>
                             </td>
                           </tr>
@@ -1541,15 +1595,25 @@ export function CashAndWastePage() {
                 )}
               </div>
             </div>
-            {prevCoinPouch.total > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                onClick={loadPreviousCoinPouch}
-                className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 font-extrabold text-xs"
+                onClick={fillMaxCoinPouch}
+                className="px-3 py-2 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white font-extrabold text-xs shadow-sm inline-flex items-center gap-1.5"
               >
-                טען פאוץ׳ מטבעות משישי קודם
+                <Coins className="w-3.5 h-3.5" />
+                <span>מלא פאוץ׳ מטבעות (מקסימום)</span>
               </button>
-            )}
+              {prevCoinPouch.total > 0 && (
+                <button
+                  type="button"
+                  onClick={loadPreviousCoinPouch}
+                  className="px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 font-extrabold text-xs"
+                >
+                  טען משישי קודם
+                </button>
+              )}
+            </div>
           </div>
 
           {renderCashBlocksCounter('opening')}
@@ -1717,11 +1781,22 @@ export function CashAndWastePage() {
         </div>
       )}
 
-      {/* ==================== שלב 4: שאריות פיזיות מול חישוב פחת לרווח והפסד ==================== */}
+      {/* ==================== שלב 4: שגרה קבועה לסוף שישי — מלאי שנשאר בסוף היום ==================== */}
       {step === 4 && (
         <div className="space-y-3">
-          <div className="bg-amber-50/80 rounded-2xl border border-amber-200 px-4 py-2.5 text-[11px] font-bold text-amber-950">
-            הפרדה מלאה: הזנת הכמויות כאן היא <strong>ספירת השאריות הפיזיות בסוף היום</strong> (ניתן לעדכן/לדרוס ידנית). אחוזי הפחת משמשים אך ורק לחישוב <strong>הפסד פחת בדו״ח הרווח והפסד</strong> (0%: קובנה, ג׳חנון, סחוג · 50%: סאלוף, חילבה · 100%: כל השאר).
+          <div className="bg-amber-50/80 rounded-2xl border border-amber-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-[11px] font-bold text-amber-950">
+              <strong>שגרה קבועה לסוף שישי — מלאי שנשאר בסוף היום:</strong> הכמויות שמזינים כאן נשמרות תחת {formatFridayLabel(fridayDate)} ונמשכות אוטומטית לשדה ״מלאי משבוע שעבר״ בשישי הבא (ותמיד ניתנות לעריכה ידנית).
+            </div>
+            <button
+              type="button"
+              disabled={savingCloud}
+              onClick={() => void handleSaveCurrentToCloud('✓ מלאי שנשאר בסוף היום נשמר בענן ויימשך לשישי הבא')}
+              className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center gap-1 shrink-0"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{savingCloud ? 'שומר...' : 'שמור מלאי שנשאר'}</span>
+            </button>
           </div>
           <div className="bg-[#FAF6F0] rounded-2xl border border-[#E8D5BE] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
             <span>
@@ -1743,7 +1818,7 @@ export function CashAndWastePage() {
                     <span className="font-bold text-sm text-slate-900">{r.product.name}</span>
                     {r.frozenPulled > 0 && (
                       <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 text-[10px] font-extrabold tabular-nums">
-                        *{r.frozenPulled} קפוא נמשך
+                        +{r.frozenPulled} משבוע שעבר
                       </span>
                     )}
                     <span className="text-[11px] text-slate-500 tabular-nums">
@@ -1794,7 +1869,11 @@ export function CashAndWastePage() {
                     dir="ltr"
                     value={r.leftover === 0 ? '' : String(r.leftover)}
                     placeholder="0"
-                    onChange={(e) => updateLeftoverQty(r.product.id, Number(e.target.value) || 0)}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) => {
+                      const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
+                      updateLeftoverQty(r.product.id, Number(cleaned) || 0);
+                    }}
                     className="w-12 h-8 text-center rounded-lg border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-extrabold tabular-nums"
                   />
                   <button

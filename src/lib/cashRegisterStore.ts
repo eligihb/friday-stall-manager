@@ -12,6 +12,15 @@ export const ISRAELI_DENOMINATIONS = [
   { value: 0.5, label: '0.5 ₪', kind: 'coin' as const, colorCls: 'from-amber-300 to-yellow-600 border-amber-500 text-slate-950' },
 ];
 
+/** ערכי המקסימום הקבועים של פאוץ׳ המטבעות המלא לפתיחת קופה */
+export const FULL_COIN_POUCH_MAX: Record<string, number> = {
+  '10': 20,  // 200 ₪
+  '5': 20,   // 100 ₪
+  '2': 25,   // 50 ₪
+  '1': 30,   // 30 ₪
+  '0.5': 20, // 10 ₪ (סה״כ 390 ₪)
+};
+
 export interface FridayCashRegisterEntry {
   fridayDate: string;
   openingCounts: Record<string, number>;

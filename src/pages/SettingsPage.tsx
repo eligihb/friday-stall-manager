@@ -44,6 +44,7 @@ import {
   type CloudSyncStatusSnapshot,
 } from '../lib/supabaseSync';
 import { BackupRestoreCard } from '../components/BackupRestoreCard';
+import { loadStallOpsState, saveStallOpsState } from '../lib/stallOpsStore';
 import { UsersDirectoryView } from '../components/UsersDirectoryView';
 import { PermanentUsersView } from '../components/PermanentUsersView';
 import { RecurringSubsidizedSettingsView } from '../components/RecurringSubsidizedSettingsView';
@@ -98,6 +99,32 @@ export function SettingsPage() {
     whatsapp_footer: 'שבת שלום ומבורכת! 🕯️',
   });
   const [savingBusiness, setSavingBusiness] = useState(false);
+
+  // הגדרות מאפייה (שם מאפייה, איש קשר, טלפון להזמנות בוואטסאפ)
+  const [bakeryName, setBakeryName] = useState(() => loadStallOpsState().suppliers.bakery?.name || 'מאפיית תימן');
+  const [bakeryContact, setBakeryContact] = useState(() => loadStallOpsState().suppliers.bakery?.notes || '');
+  const [bakeryPhone, setBakeryPhone] = useState(() => loadStallOpsState().suppliers.bakery?.phone || '');
+  const [savingBakery, setSavingBakery] = useState(false);
+
+  const handleSaveBakerySettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isSuperAdmin) return;
+    setSavingBakery(true);
+    try {
+      const st = loadStallOpsState();
+      st.suppliers.bakery = {
+        key: 'bakery',
+        name: bakeryName.trim() || 'מאפיית תימן',
+        phone: bakeryPhone.trim(),
+        notes: bakeryContact.trim(),
+      };
+      saveStallOpsState(st, true);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+      notify('✓ הגדרות המאפייה נשמרו וסונכרנו לענן (כפתור הוואטסאפ ישאב מספר זה אוטומטית)');
+    } finally {
+      setSavingBakery(false);
+    }
+  };
 
   // סנכרון ונתונים (הגדרות נוספות)
   const [cloudCfg, setCloudCfg] = useState<CloudConfig>(() => getSavedCloudConfig());
@@ -908,6 +935,68 @@ export function SettingsPage() {
               <span>הגדרות העסק נעולות לעריכה עבור משתמש (צפייה בלבד).</span>
             </div>
           )}
+
+          {/* כרטיס ייעודי: הגדרות מאפייה (נשאב אוטומטית בכפתור הוואטסאפ של הזמנת הרכש) */}
+          <form
+            onSubmit={handleSaveBakerySettings}
+            className="bg-white rounded-2xl border border-[#E8D5BE] p-4 space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-sm font-extrabold text-slate-900">הגדרות מאפייה</div>
+                <div className="text-[11px] text-slate-500">
+                  כפתור הוואטסאפ במסך הזמנת הרכש למאפייה שואב אוטומטית את המספר שמוגדר כאן
+                </div>
+              </div>
+              {isSuperAdmin && (
+                <button
+                  type="submit"
+                  disabled={savingBakery}
+                  className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-60 text-white text-xs font-extrabold shrink-0"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{savingBakery ? 'שומר...' : 'שמור מאפייה'}</span>
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">שם המאפייה</label>
+                <input
+                  type="text"
+                  disabled={!isSuperAdmin}
+                  value={bakeryName}
+                  onChange={(e) => setBakeryName(e.target.value)}
+                  placeholder="לדוגמה: מאפיית תימן"
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:bg-slate-100 text-xs font-bold"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">שם איש קשר</label>
+                <input
+                  type="text"
+                  disabled={!isSuperAdmin}
+                  value={bakeryContact}
+                  onChange={(e) => setBakeryContact(e.target.value)}
+                  placeholder="לדוגמה: יוסי / מאפייה"
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:bg-slate-100 text-xs font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">מספר טלפון (לוואטסאפ)</label>
+                <input
+                  type="tel"
+                  inputMode="tel"
+                  dir="ltr"
+                  disabled={!isSuperAdmin}
+                  value={bakeryPhone}
+                  onChange={(e) => setBakeryPhone(e.target.value)}
+                  placeholder="050-0000000"
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:bg-slate-100 text-left text-xs font-bold tabular-nums"
+                />
+              </div>
+            </div>
+          </form>
 
           <form
             onSubmit={handleSaveBusiness}
