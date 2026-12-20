@@ -131,7 +131,11 @@ export function SettingsPage() {
       setSettings({ ...extra, ...setRes.settings });
       const allUsers = usrRes.users || [];
       setUsersCount(allUsers.filter((u) => u.role !== 'admin' && u.role !== 'staff').length);
-      setStaffAccounts(allUsers.filter((u) => u.role === 'staff'));
+      setStaffAccounts(
+        allUsers
+          .filter((u) => u.role === 'admin' || u.role === 'staff')
+          .sort((a, b) => (a.id === 1 ? -1 : b.id === 1 ? 1 : a.id - b.id))
+      );
       setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה בטעינת ההגדרות');
@@ -616,17 +620,28 @@ export function SettingsPage() {
                     <div key={st.id} className="px-3 py-2.5 space-y-2">
                       <div className="flex items-center justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="font-bold text-sm text-slate-900 flex items-center gap-1.5">
+                          <div className="font-bold text-sm text-slate-900 flex items-center gap-1.5 flex-wrap">
                             <span>{st.name}</span>
-                            <span className="px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-800 text-[10px] font-bold">
-                              משתמש
-                            </span>
+                            {st.id === 1 ? (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-extrabold">
+                                מנהל ראשי (מוגן)
+                              </span>
+                            ) : st.role === 'admin' ? (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-extrabold">
+                                מנהל
+                              </span>
+                            ) : (
+                              <span className="px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-800 text-[10px] font-bold">
+                                משתמש
+                              </span>
+                            )}
                           </div>
                           <div className="text-[11px] text-slate-500" dir="ltr">
                             {st.phone ? `טלפון: ${st.phone} · ` : ''}
                             {st.mustChangePassword ? 'ממתין להחלפת סיסמה בכניסה' : 'סיסמה אישית פעילה'}
                           </div>
                         </div>
+                        {!(st.id === 1 && currentUser?.id !== 1) && (
                         <div className="flex items-center gap-1 shrink-0">
                           <button
                             type="button"
@@ -646,15 +661,18 @@ export function SettingsPage() {
                           >
                             שנה סיסמה
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeleteStaffTarget(st)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600"
-                            title="מחק משתמש"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {st.id !== 1 && st.id !== currentUser?.id && (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteStaffTarget(st)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600"
+                              title="מחק משתמש"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
                         </div>
+                        )}
                       </div>
 
                       {resetStaffId === st.id && (

@@ -115,6 +115,7 @@ interface LocalDb {
   catalogRulesV237?: boolean;
   wasteRulesV238?: boolean;
   catalogExactV239?: boolean;
+  accountsOrderV243?: boolean;
   settings: BusinessSettings;
 }
 
@@ -156,9 +157,56 @@ function createInitialDb(): LocalDb {
   ];
 
   const users: StoredUser[] = [
-    { id: 1, name: 'אליאב מנהל', phone: '0542452100', email: 'admin@teimani.co.il', password: '123456', role: 'admin', balance: 0, notes: 'מנהל ראשי — דוכן שישי תימני', created_at: today },
-    { id: 2, name: 'מעדניית ראש העין', phone: '052-4442211', email: 'supplier@teimani.co.il', password: '123456', role: 'supplier', balance: 0, notes: 'ספק קבוע — משלוח בשישי ב-06:30', created_at: today },
-    { id: 3, name: 'מינימרקט השכונה', phone: '054-8883322', email: 'market@teimani.co.il', password: '123456', role: 'supplier', balance: 0, notes: 'העברה בנקאית בתחילת שבוע', created_at: today },
+    {
+      id: 1,
+      name: 'אליאב מנהל',
+      phone: '0542452100',
+      email: 'admin@teimani.co.il',
+      password: DEFAULT_TEMP_PASSWORD,
+      role: 'admin',
+      roleLabel: 'מנהל ראשי',
+      mustChangePassword: true,
+      balance: 0,
+      notes: 'מנהל ראשי — דוכן שישי תימני (מוגן)',
+      created_at: today,
+    },
+    {
+      id: 2,
+      name: 'אליה מנהל',
+      phone: '0543362775',
+      email: 'eliyah@teimani.co.il',
+      password: DEFAULT_TEMP_PASSWORD,
+      role: 'admin',
+      roleLabel: 'מנהל',
+      mustChangePassword: true,
+      balance: 0,
+      notes: 'מנהל דוכן — הרשאות מלאות (למעט מחיקה/שינוי של המנהל הראשי)',
+      created_at: today,
+    },
+    {
+      id: 3,
+      name: 'נחמה גיאת (פיצוחי גיאת פרדס חנה)',
+      phone: '',
+      email: 'giat@supplier.local',
+      password: DEFAULT_TEMP_PASSWORD,
+      role: 'supplier',
+      mustChangePassword: true,
+      balance: 0,
+      notes: 'לקוח גדול / ספק — פיצוחי גיאת פרדס חנה',
+      created_at: today,
+    },
+    {
+      id: 4,
+      name: 'יאיר שרפי',
+      phone: '',
+      email: 'yair@supplier.local',
+      password: DEFAULT_TEMP_PASSWORD,
+      role: 'supplier',
+      mustChangePassword: true,
+      balance: 0,
+      notes: 'לקוח גדול — כולל ומשפחות',
+      created_at: today,
+    },
   ];
 
   return {
@@ -1465,6 +1513,152 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     }
 
     db.catalogExactV239 = true;
+    dbMutated = true;
+  }
+
+  if (!db.accountsOrderV243) {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const normTail9 = (p?: string) => String(p || '').replace(/\D/g, '').slice(-9);
+    const allocUserId = () => {
+      const next = Math.max(
+        Number(db.nextIds.users) || 1,
+        db.users.reduce((m, u) => Math.max(m, Number(u.id) || 0), 0) + 1
+      );
+      db.nextIds.users = next + 1;
+      return next;
+    };
+
+    // 1) המנהל הראשי (id: 1) — אליאב מנהל, טלפון 0542452100 (בלעדי ומוגן)
+    let superAdmin = db.users.find((u) => u.id === 1);
+    if (!superAdmin) {
+      superAdmin = {
+        id: 1,
+        name: 'אליאב מנהל',
+        phone: '0542452100',
+        email: 'admin@teimani.co.il',
+        password: DEFAULT_TEMP_PASSWORD,
+        role: 'admin',
+        roleLabel: 'מנהל ראשי',
+        mustChangePassword: true,
+        balance: 0,
+        notes: 'מנהל ראשי — דוכן שישי תימני (מוגן)',
+        created_at: todayIso,
+      };
+      db.users.unshift(superAdmin);
+    } else {
+      superAdmin.name = 'אליאב מנהל';
+      superAdmin.phone = '0542452100';
+      superAdmin.email = 'admin@teimani.co.il';
+      superAdmin.role = 'admin';
+      superAdmin.roleLabel = 'מנהל ראשי';
+      if (!superAdmin.password || superAdmin.password === '123456') {
+        superAdmin.password = DEFAULT_TEMP_PASSWORD;
+        superAdmin.mustChangePassword = true;
+      }
+    }
+
+    // ודא שאף משתמש אחר לא מחזיק בטלפון של המנהל הראשי (0542452100)
+    for (const u of db.users) {
+      if (u.id !== 1 && normTail9(u.phone) === '542452100') {
+        u.phone = u.name.includes('אליה') ? '0543362775' : '';
+      }
+    }
+
+    // 2) אליה מנהל — הרשאות ניהול מלאות (למעט מחיקה/שינוי של המנהל הראשי), טלפון 0543362775
+    let eliyah = db.users.find(
+      (u) =>
+        u.id !== 1 &&
+        (normTail9(u.phone) === '543362775' ||
+          (u.email || '').toLowerCase() === 'eliyah@teimani.co.il' ||
+          ((u.role === 'admin' || u.role === 'staff') && u.name.includes('אליה')))
+    );
+    if (!eliyah) {
+      eliyah = {
+        id: allocUserId(),
+        name: 'אליה מנהל',
+        phone: '0543362775',
+        email: 'eliyah@teimani.co.il',
+        password: DEFAULT_TEMP_PASSWORD,
+        role: 'admin',
+        roleLabel: 'מנהל',
+        mustChangePassword: true,
+        balance: 0,
+        notes: 'מנהל דוכן — הרשאות מלאות (למעט מחיקה/שינוי של המנהל הראשי)',
+        created_at: todayIso,
+      };
+      db.users.push(eliyah);
+    } else {
+      eliyah.name = 'אליה מנהל';
+      eliyah.phone = '0543362775';
+      eliyah.email = 'eliyah@teimani.co.il';
+      eliyah.role = 'admin';
+      eliyah.roleLabel = 'מנהל';
+      if (!eliyah.password || eliyah.password === '123456') {
+        eliyah.password = DEFAULT_TEMP_PASSWORD;
+        eliyah.mustChangePassword = true;
+      }
+    }
+
+    // 3) לקוח גדול / ספק — נחמה גיאת (פיצוחי גיאת פרדס חנה)
+    let giat = db.users.find(
+      (u) =>
+        u.role === 'supplier' &&
+        (u.name.includes('גיאת') || (u.email || '').toLowerCase() === 'giat@supplier.local')
+    );
+    if (!giat) {
+      giat = {
+        id: allocUserId(),
+        name: 'נחמה גיאת (פיצוחי גיאת פרדס חנה)',
+        phone: '',
+        email: 'giat@supplier.local',
+        password: DEFAULT_TEMP_PASSWORD,
+        role: 'supplier',
+        mustChangePassword: true,
+        balance: 0,
+        notes: 'לקוח גדול / ספק — פיצוחי גיאת פרדס חנה',
+        created_at: todayIso,
+      };
+      db.users.push(giat);
+    } else {
+      giat.name = 'נחמה גיאת (פיצוחי גיאת פרדס חנה)';
+      if (!giat.email) giat.email = 'giat@supplier.local';
+      if (!giat.password || giat.password === '123456') {
+        giat.password = DEFAULT_TEMP_PASSWORD;
+        giat.mustChangePassword = true;
+      }
+    }
+
+    // 4) לקוח גדול — יאיר שרפי (כולל ומשפחות)
+    const yairEntity = (db.subsidized_entities || []).find((e) => e.name.includes('יאיר שרפי'));
+    let yair = db.users.find(
+      (u) =>
+        u.role === 'supplier' &&
+        (u.name.includes('יאיר שרפי') || (u.email || '').toLowerCase() === 'yair@supplier.local')
+    );
+    if (!yair) {
+      yair = {
+        id: allocUserId(),
+        name: 'יאיר שרפי',
+        phone: String(yairEntity?.phone || '').trim(),
+        email: 'yair@supplier.local',
+        password: DEFAULT_TEMP_PASSWORD,
+        role: 'supplier',
+        mustChangePassword: true,
+        balance: 0,
+        notes: 'לקוח גדול — כולל ומשפחות',
+        created_at: todayIso,
+      };
+      db.users.push(yair);
+    } else {
+      if (!yair.phone && yairEntity?.phone) yair.phone = String(yairEntity.phone).trim();
+      if (!yair.email) yair.email = 'yair@supplier.local';
+      if (!yair.password || yair.password === '123456') {
+        yair.password = DEFAULT_TEMP_PASSWORD;
+        yair.mustChangePassword = true;
+      }
+    }
+
+    db.accountsOrderV243 = true;
     dbMutated = true;
   }
 
@@ -3565,6 +3759,9 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       if (targetIdx === -1) throwErr('המשתמש לא נמצא', 404);
 
       const targetUser = db.users[targetIdx];
+      if (Number(targetUser.id) === 1) {
+        throwErr('לא ניתן למחוק את המנהל הראשי', 403);
+      }
       if (targetUser.role === 'admin' || targetUser.role === 'staff') {
         requireSuperAdmin();
       }
@@ -3607,11 +3804,20 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     if (!u) throwErr('המשתמש לא נמצא', 404);
 
     if (!action && method === 'PUT') {
+      if (Number(u.id) === 1 && Number(me.id) !== 1) {
+        throwErr('אין הרשאה לשנות את פרטי המנהל הראשי או את מספר הטלפון שלו', 403);
+      }
       if (u.role === 'admin' || u.role === 'staff' || body.role === 'admin' || body.role === 'staff') {
         requireSuperAdmin();
       }
       if (body.name !== undefined) u.name = String(body.name).trim();
-      if (body.phone !== undefined) u.phone = String(body.phone).trim();
+      if (body.phone !== undefined) {
+        const nextPhone = String(body.phone).trim();
+        if (Number(u.id) !== 1 && nextPhone.replace(/\D/g, '').slice(-9) === '542452100') {
+          throwErr('מספר הטלפון 054-245-2100 שמור למנהל הראשי בלבד', 403);
+        }
+        u.phone = nextPhone;
+      }
       if (body.email !== undefined && String(body.email).trim()) u.email = String(body.email).trim().toLowerCase();
       if (body.role) u.role = body.role;
       if (body.roleLabel !== undefined) u.roleLabel = String(body.roleLabel).trim();
@@ -3635,6 +3841,9 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     }
     if (action === 'reset-password' && method === 'POST') {
       requireSuperAdmin();
+      if (Number(u.id) === 1 && Number(me.id) !== 1) {
+        throwErr('אין הרשאה לאפס או לשנות את סיסמת המנהל הראשי', 403);
+      }
       if (u.role === 'customer') {
         throwErr('ללקוח רגיל אין סיסמת כניסה למערכת', 400);
       }
