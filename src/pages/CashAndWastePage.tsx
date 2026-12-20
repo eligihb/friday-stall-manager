@@ -20,7 +20,6 @@ import {
   ChevronUp,
   Printer,
   StickyNote,
-  Check,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatFridayLabel, formatILS, getNextFridayISO } from '../lib/format';
@@ -79,13 +78,20 @@ type BreakdownComponentKey =
   | 'prevGiat'
   | 'prevRetail';
 
-const BREAKDOWN_CHIPS: Array<{ key: BreakdownComponentKey; label: string }> = [
-  { key: 'prevStock', label: 'מלאי משבוע שעבר' },
-  { key: 'prevPreorder', label: 'מוקדמות שבוע שעבר' },
-  { key: 'prevRecurring', label: 'קבועות שבוע שעבר' },
-  { key: 'prevYair', label: 'יאיר שרפי שבוע שעבר' },
-  { key: 'prevGiat', label: 'נחמה גיאת שבוע שעבר' },
-  { key: 'prevRetail', label: 'סחורה למזדמנים' },
+type PullDataCategory =
+  | { key: LoadOrderSourceKey; label: string; kind: 'source' }
+  | { key: BreakdownComponentKey; label: string; kind: 'component' };
+
+const PULL_DATA_CATEGORIES: PullDataCategory[] = [
+  { key: 'prevStock', label: 'מלאי משבוע שעבר', kind: 'component' },
+  { key: 'preorder', label: 'הזמנות מוקדמות', kind: 'source' },
+  { key: 'recurring', label: 'הזמנות קבועות / משפחות', kind: 'source' },
+  { key: 'subsidized', label: 'הזמנות מסובסדות', kind: 'source' },
+  { key: 'prevYair', label: 'יאיר שרפי / כולל ומשפחות', kind: 'component' },
+  { key: 'prevGiat', label: 'הזמנות נחמה גיאת', kind: 'component' },
+  { key: 'prevPreorder', label: 'מוקדמות משבוע שעבר', kind: 'component' },
+  { key: 'prevRecurring', label: 'קבועות משבוע שעבר', kind: 'component' },
+  { key: 'prevRetail', label: 'כמות למזדמנים משבוע שעבר', kind: 'component' },
 ];
 
 function round2(n: number): number {
@@ -121,6 +127,7 @@ export function CashAndWastePage() {
   const [whatsappGeneralNote, setWhatsappGeneralNote] = useState('');
   const [dateSendConfirmed, setDateSendConfirmed] = useState(false);
   const [printModalOpen, setPrintModalOpen] = useState(false);
+  const [printMode, setPrintMode] = useState<'full' | 'compact' | null>(null);
   const [expandedNoteProdId, setExpandedNoteProdId] = useState<number | null>(null);
   const [sensitiveConfirm, setSensitiveConfirm] = useState<{
     title: string;
@@ -590,34 +597,9 @@ export function CashAndWastePage() {
   };
 
   const printBakeryOrder = (mode: 'full' | 'compact') => {
-    const rows = activeSupplierRows.filter((r) => r.finalOrderedQty > 0);
-    const escapeHtml = (value: string) =>
-      value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    const compactRows = rows
-      .map((r) => {
-        const note = (ops.productNotes || {})[r.product.id]?.trim();
-        return `<tr><td>${escapeHtml(r.product.name)}</td><td><strong>${r.finalOrderedQty}</strong></td><td>${escapeHtml(note || '')}</td></tr>`;
-      })
-      .join('');
-    const fullRows = activeSupplierRows
-      .map((r) => {
-        const note = (ops.productNotes || {})[r.product.id]?.trim();
-        return `<tr><td>${escapeHtml(r.product.name)}</td><td>${r.prevStock}</td><td>${r.prevPreorder}</td><td>${r.prevRecurring}</td><td>${r.prevYair}</td><td>${r.prevGiat}</td><td>${r.prevRetail}</td><td><strong>${r.finalOrderedQty}</strong></td><td>${escapeHtml(note || '')}</td></tr>`;
-      })
-      .join('');
-    const html = `<!doctype html><html dir="rtl" lang="he"><head><meta charset="utf-8"><title>הזמנה למאפייה</title><style>@page{margin:12mm}body{font-family:Arial,sans-serif;color:#111;direction:rtl}h1{font-size:22px;margin:0 0 8px}table{width:100%;border-collapse:collapse;font-size:12px}th,td{border:1px solid #bbb;padding:6px;text-align:right}th{background:#eee}.total{margin-top:10px;font-weight:bold}</style></head><body><h1>הזמנה למאפייה — ${escapeHtml(formatFridayLabel(fridayDate))}</h1>${
-      mode === 'compact'
-        ? `<table><thead><tr><th>מוצר</th><th>כמות למאפייה</th><th>הערות</th></tr></thead><tbody>${compactRows}</tbody></table>`
-        : `<table><thead><tr><th>מוצר</th><th>מלאי משבוע שעבר</th><th>מוקדמות</th><th>קבועות</th><th>יאיר שרפי</th><th>נחמה גיאת</th><th>מזדמנים</th><th>כמות להזמנה</th><th>הערות</th></tr></thead><tbody>${fullRows}</tbody></table>`
-    }<div class="total">סה״כ יחידות: ${rows.reduce((sum, r) => sum + r.finalOrderedQty, 0)}</div></body></html>`;
-    const printWindow = window.open('', '_blank', 'noopener,noreferrer');
-    if (!printWindow) return;
-    printWindow.document.open();
-    printWindow.document.write(html);
-    printWindow.document.close();
-    printWindow.focus();
-    printWindow.onload = () => printWindow.print();
     setPrintModalOpen(false);
+    setPrintMode(mode);
+    window.setTimeout(() => window.print(), 150);
   };
 
   const prevFrozenCandidates = useMemo(() => {
@@ -1208,116 +1190,6 @@ export function CashAndWastePage() {
             </button>
           </div>
 
-          {/* מודאל משיכת נתונים: בחירה גורפת של קטגוריות, ללא מחיקה מהמערכת */}
-          <BottomSheet
-            open={pullDataModalOpen}
-            onClose={() => setPullDataModalOpen(false)}
-            title="משוך נתונים להזמנת המאפייה"
-            subtitle="סימון קובע רק אילו קטגוריות ייכנסו לחישוב — לא מוחק הזמנות"
-            maxWidthClass="md:max-w-2xl"
-          >
-            <div dir="rtl" className="space-y-2">
-              <div className="flex gap-2">
-                <button type="button" onClick={() => {
-                  setPullDraftSources({ preorder: true, recurring: true, subsidized: true });
-                  setPullDraftComponents({ prevStock: true, prevPreorder: true, prevRecurring: true, prevYair: true, prevGiat: true, prevRetail: true });
-                }} className="flex-1 py-2 rounded-xl bg-emerald-600 text-white text-xs font-extrabold">סמן הכל</button>
-                <button type="button" onClick={() => {
-                  setPullDraftSources({ preorder: false, recurring: false, subsidized: false });
-                  setPullDraftComponents({ prevStock: false, prevPreorder: false, prevRecurring: false, prevYair: false, prevGiat: false, prevRetail: false });
-                }} className="flex-1 py-2 rounded-xl border border-slate-300 text-slate-700 text-xs font-extrabold">בטל סימון</button>
-              </div>
-
-              {([
-                { key: 'preorder', label: 'הזמנות מוקדמות', checked: pullDraftSources.preorder, source: 'preorder' as const },
-                { key: 'recurring', label: 'הזמנות קבועות / משפחות', checked: pullDraftSources.recurring, source: 'recurring' as const },
-                { key: 'subsidized', label: 'מסובסדות', checked: pullDraftSources.subsidized, source: 'subsidized' as const },
-                { key: 'yair', label: 'הזמנות יאיר שרפי', checked: pullDraftComponents.prevYair, component: 'prevYair' as BreakdownComponentKey },
-                { key: 'giat', label: 'הזמנות נחמה גיאת', checked: pullDraftComponents.prevGiat, component: 'prevGiat' as BreakdownComponentKey },
-                { key: 'stock', label: 'מלאי משבוע שעבר', checked: pullDraftComponents.prevStock, component: 'prevStock' as BreakdownComponentKey },
-              ]).map((cat) => (
-                <div key={cat.key} className="rounded-xl border border-[#E8D5BE] overflow-hidden bg-white">
-                  <div className="px-3 py-2.5 flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={cat.checked}
-                      onChange={(e) => {
-                        if (cat.key === 'preorder') setPullDraftSources((prev) => ({ ...prev, preorder: e.target.checked }));
-                        else if (cat.key === 'recurring') setPullDraftSources((prev) => ({ ...prev, recurring: e.target.checked }));
-                        else if (cat.key === 'subsidized') setPullDraftSources((prev) => ({ ...prev, subsidized: e.target.checked }));
-                        else if (cat.key === 'yair') setPullDraftComponents((prev) => ({ ...prev, prevYair: e.target.checked }));
-                        else if (cat.key === 'giat') setPullDraftComponents((prev) => ({ ...prev, prevGiat: e.target.checked }));
-                        else if (cat.key === 'stock') setPullDraftComponents((prev) => ({ ...prev, prevStock: e.target.checked }));
-                      }}
-                      className="w-4 h-4 accent-emerald-600"
-                    />
-                    <span className="flex-1 text-sm font-extrabold text-slate-800">{cat.label}</span>
-                    <button type="button" onClick={() => setPullExpandedCategory(pullExpandedCategory === cat.key ? null : cat.key)} className="px-2 py-1 rounded-lg border border-[#E8D5BE] text-[11px] font-bold text-slate-600">
-                      צפה/ערוך
-                    </button>
-                  </div>
-                  {pullExpandedCategory === cat.key && (
-                    <div className="px-3 py-2 border-t border-[#F1E6D8] bg-[#FDFBF7] space-y-1.5 text-xs">
-                      {cat.key === 'stock' ? (
-                        activeSupplierRows.map((r) => (
-                          <div key={r.product.id} className="flex items-center justify-between gap-2">
-                            <span className="font-bold">{r.product.name}</span>
-                            <input
-                              type="number"
-                              inputMode="numeric"
-                              min="0"
-                              value={r.prevStock > 0 ? r.prevStock : ''}
-                              placeholder="0"
-                              onFocus={(e) => e.currentTarget.select()}
-                              onChange={(e) => updatePrevStockQty(r.product.id, Math.max(0, Number(e.target.value) || 0))}
-                              className="w-16 px-2 py-1 rounded-lg border border-sky-300 text-center"
-                            />
-                          </div>
-                        ))
-                      ) : (
-                        weekOrders
-                          .filter((o) => {
-                            const name = `${o.recipient_name || ''} ${o.user_name || ''}`.toLowerCase();
-                            if (cat.key === 'preorder') return o.order_type !== 'charity' && !isRecurringOrder(o) && !name.includes('יאיר') && !name.includes('שרפי') && !name.includes('נחמה') && !name.includes('גיאת');
-                            if (cat.key === 'recurring') return isRecurringOrder(o);
-                            if (cat.key === 'subsidized') return o.order_type === 'charity';
-                            if (cat.key === 'yair') return name.includes('יאיר') || name.includes('שרפי');
-                            return name.includes('נחמה') || name.includes('גיאת');
-                          })
-                          .map((o) => (
-                            <div key={o.id} className="flex items-center justify-between gap-2 rounded-lg border border-[#E8D5BE] bg-white px-2 py-1.5">
-                              <span className="font-bold">#{o.id} · {o.recipient_name || o.user_name || 'לקוח'}</span>
-                              <span className="tabular-nums">{o.items?.reduce((sum, item) => sum + item.quantity, 0) || 0} יח׳</span>
-                            </div>
-                          ))
-                      )}
-                      {cat.key !== 'stock' && weekOrders.filter((o) => {
-                        const name = `${o.recipient_name || ''} ${o.user_name || ''}`.toLowerCase();
-                        if (cat.key === 'preorder') return o.order_type !== 'charity' && !isRecurringOrder(o);
-                        if (cat.key === 'recurring') return isRecurringOrder(o);
-                        if (cat.key === 'subsidized') return o.order_type === 'charity';
-                        if (cat.key === 'yair') return name.includes('יאיר') || name.includes('שרפי');
-                        return name.includes('נחמה') || name.includes('גיאת');
-                      }).length === 0 && <div className="text-slate-400 text-center py-2">אין הזמנות בקטגוריה זו</div>}
-                    </div>
-                  )}
-                </div>
-              ))}
-
-              <button
-                type="button"
-                onClick={() => {
-                  applyOrderSources(pullDraftSources, 'הנתונים המעודכנים הופעלו בהזמנת המאפייה');
-                  setActiveComponents(pullDraftComponents);
-                  setPullDataModalOpen(false);
-                }}
-                className="w-full py-3 mt-2 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-sm font-extrabold"
-              >
-                אישור
-              </button>
-            </div>
-          </BottomSheet>
-
           <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#F1E6D8]">
             <label className="text-xs font-bold text-slate-700 shrink-0">
               רישום ידני של סה״כ (₪):
@@ -1486,30 +1358,6 @@ export function CashAndWastePage() {
               </button>
             </div>
 
-            {/* שורת צ'יפים אופקית נקייה לבידוד/ביטול כל אחד מ-6 רכיבי הפירוק בנפרד */}
-            <div className="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap pb-1">
-              {BREAKDOWN_CHIPS.map((chip) => {
-                const isOn = activeComponents[chip.key];
-                return (
-                  <button
-                    key={chip.key}
-                    type="button"
-                    onClick={() =>
-                      setActiveComponents((prev) => ({ ...prev, [chip.key]: !prev[chip.key] }))
-                    }
-                    className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold border transition-colors shrink-0 ${
-                      isOn
-                        ? 'bg-[#2B1B12] text-amber-50 border-[#2B1B12]'
-                        : 'bg-white text-slate-400 border-[#E8D5BE] line-through'
-                    }`}
-                    title={isOn ? 'לחץ כדי לבטל רכיב זה מהתצוגה והחישוב' : 'לחץ כדי להחזיר רכיב זה'}
-                  >
-                    {isOn ? '✓ ' : ''}
-                    {chip.label}
-                  </button>
-                );
-              })}
-            </div>
           </div>
 
           <div className="flex items-center justify-between gap-2 px-1">
@@ -2349,6 +2197,257 @@ export function CashAndWastePage() {
           <ChevronLeft className="w-4 h-4" />
         </button>
       </div>
+
+      <BottomSheet
+        open={pullDataModalOpen}
+        onClose={() => setPullDataModalOpen(false)}
+        title="משוך נתונים להזמנת המאפייה"
+        subtitle="הסרת סימון משנה את החישוב בלבד ואינה מוחקת הזמנות"
+        maxWidthClass="md:max-w-2xl"
+      >
+        <div dir="rtl" className="space-y-3">
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setPullDraftSources({ preorder: true, recurring: true, subsidized: true });
+                setPullDraftComponents({
+                  prevStock: true,
+                  prevPreorder: true,
+                  prevRecurring: true,
+                  prevYair: true,
+                  prevGiat: true,
+                  prevRetail: true,
+                });
+              }}
+              className="py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-extrabold"
+            >
+              סמן הכל
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPullDraftSources({ preorder: false, recurring: false, subsidized: false });
+                setPullDraftComponents({
+                  prevStock: false,
+                  prevPreorder: false,
+                  prevRecurring: false,
+                  prevYair: false,
+                  prevGiat: false,
+                  prevRetail: false,
+                });
+              }}
+              className="py-2.5 rounded-xl border border-slate-300 text-slate-700 text-xs font-extrabold"
+            >
+              בטל הכל
+            </button>
+          </div>
+          <div className="space-y-2">
+            {PULL_DATA_CATEGORIES.map((category) => {
+              const checked =
+                category.kind === 'source'
+                  ? pullDraftSources[category.key]
+                  : pullDraftComponents[category.key];
+              return (
+                <div key={category.key} className="rounded-xl border border-[#E8D5BE] bg-white overflow-hidden">
+                  <div className="flex items-center gap-2 px-3 py-2.5">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(event) => {
+                        if (category.kind === 'source') {
+                          setPullDraftSources((current) => ({
+                            ...current,
+                            [category.key]: event.target.checked,
+                          }));
+                        } else {
+                          setPullDraftComponents((current) => ({
+                            ...current,
+                            [category.key]: event.target.checked,
+                          }));
+                        }
+                      }}
+                      className="w-4 h-4 accent-emerald-600"
+                    />
+                    <span className="flex-1 text-sm font-extrabold text-slate-800">{category.label}</span>
+                    <button
+                      type="button"
+                      aria-expanded={pullExpandedCategory === category.key}
+                      onClick={() =>
+                        setPullExpandedCategory(
+                          pullExpandedCategory === category.key ? null : category.key
+                        )
+                      }
+                      className="px-2.5 py-1.5 rounded-lg border border-[#E8D5BE] text-[11px] font-bold text-slate-600"
+                    >
+                      {pullExpandedCategory === category.key ? 'סגור' : 'צפה/ערוך'}
+                    </button>
+                  </div>
+                  {pullExpandedCategory === category.key && (
+                    <div className="px-3 py-2 border-t border-[#F1E6D8] bg-[#FDFBF7] space-y-1.5 text-xs">
+                      {category.key === 'prevStock' ? (
+                        activeSupplierRows.map((row) => (
+                          <label key={row.product.id} className="flex items-center justify-between gap-2">
+                            <span className="font-bold">{row.product.name}</span>
+                            <input
+                              type="number"
+                              inputMode="numeric"
+                              min="0"
+                              value={row.prevStock || ''}
+                              placeholder="0"
+                              onFocus={(event) => event.currentTarget.select()}
+                              onChange={(event) =>
+                                updatePrevStockQty(
+                                  row.product.id,
+                                  Math.max(0, Number(event.target.value) || 0)
+                                )
+                              }
+                              className="w-16 px-2 py-1 rounded-lg border border-sky-300 text-center"
+                            />
+                          </label>
+                        ))
+                      ) : category.kind === 'source' ? (
+                        weekOrders
+                          .filter((order) => {
+                            if (category.key === 'preorder') {
+                              return order.order_type !== 'charity' && !isRecurringOrder(order);
+                            }
+                            if (category.key === 'recurring') return isRecurringOrder(order);
+                            return order.order_type === 'charity';
+                          })
+                          .map((order) => (
+                            <div
+                              key={order.id}
+                              className="flex justify-between gap-2 rounded-lg border border-[#E8D5BE] bg-white px-2 py-1.5"
+                            >
+                              <span className="font-bold">
+                                #{order.id} · {order.recipient_name || order.user_name || 'לקוח'}
+                              </span>
+                              <span className="tabular-nums">
+                                {order.items?.reduce((sum, item) => sum + item.quantity, 0) || 0} יח׳
+                              </span>
+                            </div>
+                          ))
+                      ) : (
+                        activeSupplierRows.map((row) => {
+                          const quantities: Record<BreakdownComponentKey, number> = {
+                            prevStock: row.prevStock,
+                            prevPreorder: row.prevPreorder,
+                            prevRecurring: row.prevRecurring,
+                            prevYair: row.prevYair,
+                            prevGiat: row.prevGiat,
+                            prevRetail: row.prevRetail,
+                          };
+                          return (
+                            <div
+                              key={row.product.id}
+                              className="flex justify-between gap-2 rounded-lg border border-[#E8D5BE] bg-white px-2 py-1.5"
+                            >
+                              <span className="font-bold">{row.product.name}</span>
+                              <span className="tabular-nums">{quantities[category.key]} יח׳</span>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              applyOrderSources(pullDraftSources, 'הנתונים שסומנו הופעלו בהזמנת המאפייה');
+              setActiveComponents(pullDraftComponents);
+              setPullDataModalOpen(false);
+            }}
+            className="w-full py-3 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-sm font-extrabold"
+          >
+            אישור ומשיכה
+          </button>
+        </div>
+      </BottomSheet>
+
+      {printMode && (
+        <div className="fixed inset-0 z-[100] overflow-y-auto bg-slate-100 p-3 sm:p-8">
+          <div className="print-preview-controls sticky top-0 z-10 mx-auto mb-3 flex max-w-4xl items-center justify-between gap-2 rounded-xl bg-white p-3 shadow">
+            <button
+              type="button"
+              onClick={() => setPrintMode(null)}
+              className="px-4 py-2 rounded-lg border border-slate-300 text-sm font-bold"
+            >
+              חזור
+            </button>
+            <span className="text-sm font-extrabold text-slate-800">
+              {printMode === 'full' ? 'הדפס הכל' : 'רק הזמנה בפועל למאפייה'}
+            </span>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="px-4 py-2 rounded-lg bg-slate-800 text-white text-sm font-bold"
+            >
+              הדפס
+            </button>
+          </div>
+          <article className="bakery-print-document mx-auto max-w-4xl rounded-xl bg-white p-5 shadow sm:p-8">
+            <h1 className="mb-1 text-2xl font-extrabold">הזמנה למאפייה</h1>
+            <p className="mb-5 text-sm text-slate-600">{formatFridayLabel(fridayDate)}</p>
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-right text-sm">
+                <thead>
+                  <tr>
+                    <th className="border border-slate-400 bg-slate-100 p-2">מוצר</th>
+                    {printMode === 'full' && (
+                      <>
+                        <th className="border border-slate-400 bg-slate-100 p-2">מלאי משבוע שעבר</th>
+                        <th className="border border-slate-400 bg-slate-100 p-2">מוקדמות היום</th>
+                        <th className="border border-slate-400 bg-slate-100 p-2">קבועות/מסובסדות היום</th>
+                        <th className="border border-slate-400 bg-slate-100 p-2">מוקדמות</th>
+                        <th className="border border-slate-400 bg-slate-100 p-2">קבועות</th>
+                        <th className="border border-slate-400 bg-slate-100 p-2">יאיר שרפי</th>
+                        <th className="border border-slate-400 bg-slate-100 p-2">נחמה גיאת</th>
+                        <th className="border border-slate-400 bg-slate-100 p-2">מזדמנים</th>
+                      </>
+                    )}
+                    <th className="border border-slate-400 bg-slate-100 p-2">כמות למאפייה</th>
+                    <th className="border border-slate-400 bg-slate-100 p-2">הערות</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(printMode === 'full'
+                    ? activeSupplierRows
+                    : activeSupplierRows.filter((row) => row.finalOrderedQty > 0)
+                  ).map((row) => (
+                    <tr key={row.product.id}>
+                      <td className="border border-slate-400 p-2 font-bold">{row.product.name}</td>
+                      {printMode === 'full' && (
+                        <>
+                          <td className="border border-slate-400 p-2">{row.prevStock}</td>
+                          <td className="border border-slate-400 p-2">{row.fridayQty}</td>
+                          <td className="border border-slate-400 p-2">{row.recurringQty}</td>
+                          <td className="border border-slate-400 p-2">{row.prevPreorder}</td>
+                          <td className="border border-slate-400 p-2">{row.prevRecurring}</td>
+                          <td className="border border-slate-400 p-2">{row.prevYair}</td>
+                          <td className="border border-slate-400 p-2">{row.prevGiat}</td>
+                          <td className="border border-slate-400 p-2">{row.prevRetail}</td>
+                        </>
+                      )}
+                      <td className="border border-slate-400 p-2 font-extrabold">{row.finalOrderedQty}</td>
+                      <td className="border border-slate-400 p-2">
+                        {(ops.productNotes || {})[row.product.id]?.trim() || '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="mt-4 font-extrabold">
+              סה״כ יחידות להזמנה: {activeSupplierRows.reduce((sum, row) => sum + row.finalOrderedQty, 0)}
+            </p>
+          </article>
+        </div>
+      )}
 
       {/* תצוגה מקדימה לשליחת ההזמנה למאפייה */}
       <BottomSheet
