@@ -15,6 +15,8 @@ import {
   Copy,
   ArrowUp,
   ArrowDown,
+  ChevronRight,
+  ChevronLeft,
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
@@ -400,13 +402,12 @@ export function ProductsCatalog() {
     return { custProfit, custPct, supProfit, supPct, subGap, warnings };
   }, [form]);
 
-  const handleSaveProduct = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canEditCatalog) return;
+  const saveProductCore = async (closeAfterSave: boolean): Promise<boolean> => {
+    if (!canEditCatalog) return true;
     const cleanName = form.name.trim();
     if (!cleanName) {
       setError('יש להזין שם מוצר');
-      return;
+      return false;
     }
 
     setSaving(true);
@@ -418,15 +419,12 @@ export function ProductsCatalog() {
           ? Math.max(0, Number(form.preorder_price) || 0)
           : custVal;
       const costVal = Math.max(0, Number(form.cost_price) || 0);
-      const subVal =
-        form.subsidized_price.trim() !== ''
-          ? Math.max(0, Number(form.subsidized_price) || 0)
-          : costVal;
+      const subVal = costVal;
       const baseProdObj = form.base_product_id ? productById.get(Number(form.base_product_id)) : null;
       if (form.sale_format === 'tray' && !isTrayAllowedForProduct(cleanName, baseProdObj?.name)) {
         setError('תצורת "מגש" קיימת רק עבור ג\'חנון');
         setSaving(false);
-        return;
+        return false;
       }
       const unitsVal =
         form.sale_format === 'unit'
@@ -474,7 +472,6 @@ export function ProductsCatalog() {
         savedProduct = res.product;
       }
 
-      // סנכרון נראות בתפריט לקוחות ומלאי
       const nextCfg = setProductCustomerVisibility(savedProduct.id, form.visible_to_customers);
       setStorefrontCfg(nextCfg);
 
@@ -487,13 +484,39 @@ export function ProductsCatalog() {
 
       await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
       await loadProducts();
-      setEditorOpen(false);
+      if (closeAfterSave) {
+        setEditorOpen(false);
+      }
       notify(editingProduct ? `✓ "${savedProduct.name}" עודכן במחירון` : `✓ "${savedProduct.name}" נוסף למחירון`);
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה בשמירת המוצר');
+      return false;
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSaveProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await saveProductCore(true);
+  };
+
+  const editingIndex = useMemo(() => {
+    if (!editingProduct) return -1;
+    return filteredProducts.findIndex((p) => p.id === editingProduct.id);
+  }, [editingProduct, filteredProducts]);
+
+  const handleNavigateEditor = async (delta: -1 | 1) => {
+    if (editingIndex < 0) return;
+    const nextIdx = editingIndex + delta;
+    if (nextIdx < 0 || nextIdx >= filteredProducts.length) return;
+    const targetProduct = filteredProducts[nextIdx];
+    if (canEditCatalog) {
+      const ok = await saveProductCore(false);
+      if (!ok) return;
+    }
+    openEditModal(targetProduct);
   };
 
   const handleConfirmDelete = async () => {
@@ -796,29 +819,30 @@ export function ProductsCatalog() {
             <span className="tabular-nums font-bold text-slate-700">{filteredProducts.length} שורות</span>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="max-h-[70vh] overflow-auto">
             <table className="w-full text-right text-xs border-collapse">
               <thead>
-                <tr className="bg-[#F3E9DC]/80 text-slate-700 border-b border-[#E8D5BE] divide-x divide-x-reverse divide-[#E8D5BE]/70">
+                <tr className="bg-[#F3E9DC] text-slate-700 border-b border-[#E8D5BE] divide-x divide-x-reverse divide-[#E8D5BE]/70">
+                  <th className="sticky top-0 right-0 z-30 bg-[#F3E9DC] py-2 px-2.5 font-extrabold border-l border-[#E8D5BE]">
+                    שם מוצר
+                  </th>
                   {!search.trim() && formatFilter === 'all' && !onlyActiveFilter && canEditCatalog && (
-                    <th className="py-2 px-1.5 text-center font-extrabold w-12">סדר</th>
+                    <th className="sticky top-0 z-20 bg-[#F3E9DC] py-2 px-1.5 text-center font-extrabold w-12">סדר</th>
                   )}
-                  <th className="py-2 px-2.5 font-extrabold whitespace-nowrap">SKU</th>
-                  <th className="py-2 px-2.5 font-extrabold">שם מוצר</th>
-                  <th className="py-2 px-2.5 font-extrabold whitespace-nowrap">תצורת מכירה</th>
-                  <th className="py-2 px-2 text-center font-extrabold whitespace-nowrap">פחת %</th>
-                  <th className="py-2 px-2.5 font-extrabold whitespace-nowrap bg-slate-100/80">
+                  <th className="sticky top-0 z-20 bg-[#F3E9DC] py-2 px-2.5 font-extrabold whitespace-nowrap">SKU</th>
+                  <th className="sticky top-0 z-20 bg-[#F3E9DC] py-2 px-2.5 font-extrabold whitespace-nowrap">תצורת מכירה</th>
+                  <th className="sticky top-0 z-20 bg-[#F3E9DC] py-2 px-2 text-center font-extrabold whitespace-nowrap">פחת %</th>
+                  <th className="sticky top-0 z-20 bg-slate-100 py-2 px-2.5 font-extrabold whitespace-nowrap">
                     <span className="inline-flex items-center gap-1">
                       <Lock className="w-3 h-3 text-slate-500" />
                       <span>עלות (חסוי)</span>
                     </span>
                   </th>
-                  <th className="py-2 px-2.5 font-extrabold whitespace-nowrap">
-                    לקוח גדול (פרדס חנה/נחמה)
+                  <th className="sticky top-0 z-20 bg-[#F3E9DC] py-2 px-2.5 font-extrabold whitespace-nowrap">
+                    ספק (לקוח גדול)
                   </th>
-                  <th className="py-2 px-2.5 font-extrabold whitespace-nowrap">מחיר רגיל (דוכן)</th>
-                  <th className="py-2 px-2.5 font-extrabold whitespace-nowrap">הזמנה מוקדמת</th>
-                  <th className="py-2 px-2.5 font-extrabold whitespace-nowrap">סבסוד</th>
+                  <th className="sticky top-0 z-20 bg-[#F3E9DC] py-2 px-2.5 font-extrabold whitespace-nowrap">מזדמן (דוכן)</th>
+                  <th className="sticky top-0 z-20 bg-[#F3E9DC] py-2 px-2.5 font-extrabold whitespace-nowrap">הזמנה מוקדמת</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EFE4D6] tabular-nums">
@@ -827,7 +851,6 @@ export function ProductsCatalog() {
                   const inStock = isProductInStock(p.id, stockMap);
                   const visibleCust = isProductVisibleToCustomers(p.id, storefrontCfg);
                   const wastePct = p.waste_percentage ?? getDefaultWastePercentage(p.name);
-                  const subPrice = p.subsidized_price ?? p.cost_price;
                   const showReorderCol =
                     !search.trim() && formatFilter === 'all' && !onlyActiveFilter && canEditCatalog;
 
@@ -835,12 +858,50 @@ export function ProductsCatalog() {
                     <tr
                       key={p.id}
                       onClick={() => openEditModal(p)}
-                      className={`cursor-pointer transition-colors divide-x divide-x-reverse divide-[#F3E9DC] ${
+                      className={`group cursor-pointer transition-colors divide-x divide-x-reverse divide-[#F3E9DC] ${
                         !p.is_active
                           ? 'bg-slate-50 text-slate-400 hover:bg-slate-100'
-                          : 'hover:bg-[#FFF7ED]'
+                          : 'bg-white hover:bg-[#FFF7ED]'
                       }`}
                     >
+                      <td
+                        className={`sticky right-0 z-10 py-1.5 px-2.5 min-w-[165px] border-l border-[#E8D5BE] transition-colors ${
+                          !p.is_active
+                            ? 'bg-slate-50 group-hover:bg-slate-100'
+                            : 'bg-white group-hover:bg-[#FFF7ED]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2">
+                          {p.image_url ? (
+                            <img
+                              src={p.image_url}
+                              alt={p.name}
+                              className="w-6 h-6 rounded object-cover border border-[#E8D5BE] shrink-0"
+                            />
+                          ) : (
+                            <div className="w-6 h-6 rounded bg-[#FAF6F0] border border-[#E8D5BE] flex items-center justify-center text-slate-400 shrink-0">
+                              <ImageIcon className="w-3 h-3" />
+                            </div>
+                          )}
+                          <span className="font-extrabold text-slate-900 truncate">{p.name}</span>
+                          {!p.is_active && (
+                            <span className="px-1.5 py-0.2 rounded bg-slate-200 text-slate-600 text-[10px] font-bold">
+                              מושבת
+                            </span>
+                          )}
+                          {p.is_active && !inStock && (
+                            <span className="px-1.5 py-0.2 rounded bg-red-100 text-red-700 text-[10px] font-bold">
+                              אזל
+                            </span>
+                          )}
+                          {p.is_active && !visibleCust && (
+                            <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">
+                              מוסתר מתפריט
+                            </span>
+                          )}
+                        </div>
+                      </td>
+
                       {showReorderCol && (
                         <td
                           className="py-1 px-1 text-center"
@@ -871,38 +932,6 @@ export function ProductsCatalog() {
 
                       <td className="py-1.5 px-2.5 font-mono text-[11px] font-bold text-slate-600 whitespace-nowrap">
                         {p.sku || `PRD-${p.id}`}
-                      </td>
-
-                      <td className="py-1.5 px-2.5 min-w-[165px]">
-                        <div className="flex items-center gap-2">
-                          {p.image_url ? (
-                            <img
-                              src={p.image_url}
-                              alt={p.name}
-                              className="w-6 h-6 rounded object-cover border border-[#E8D5BE] shrink-0"
-                            />
-                          ) : (
-                            <div className="w-6 h-6 rounded bg-[#FAF6F0] border border-[#E8D5BE] flex items-center justify-center text-slate-400 shrink-0">
-                              <ImageIcon className="w-3 h-3" />
-                            </div>
-                          )}
-                          <span className="font-extrabold text-slate-900 truncate">{p.name}</span>
-                          {!p.is_active && (
-                            <span className="px-1.5 py-0.2 rounded bg-slate-200 text-slate-600 text-[10px] font-bold">
-                              מושבת
-                            </span>
-                          )}
-                          {p.is_active && !inStock && (
-                            <span className="px-1.5 py-0.2 rounded bg-red-100 text-red-700 text-[10px] font-bold">
-                              אזל
-                            </span>
-                          )}
-                          {p.is_active && !visibleCust && (
-                            <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">
-                              מוסתר מתפריט
-                            </span>
-                          )}
-                        </div>
                       </td>
 
                       <td className="py-1.5 px-2.5 whitespace-nowrap">
@@ -945,10 +974,6 @@ export function ProductsCatalog() {
 
                       <td className="py-1.5 px-2.5 font-extrabold text-teal-800 whitespace-nowrap">
                         {formatILS(p.preorder_price)}
-                      </td>
-
-                      <td className="py-1.5 px-2.5 font-bold text-purple-800 whitespace-nowrap">
-                        {formatILS(subPrice)}
                       </td>
                     </tr>
                   );
@@ -1060,11 +1085,6 @@ export function ProductsCatalog() {
                       {formatILS(p.preorder_price)}
                     </div>
                   </div>
-
-                  <div className="col-span-2 px-2.5 py-1.5 rounded-xl bg-purple-50/70 border border-purple-200 flex items-center justify-between">
-                    <span className="text-[10px] font-bold text-purple-900">מחיר סבסוד</span>
-                    <span className="font-extrabold text-purple-800">{formatILS(subPrice)}</span>
-                  </div>
                 </div>
               </div>
             );
@@ -1085,6 +1105,33 @@ export function ProductsCatalog() {
         maxWidthClass="md:max-w-xl"
       >
         <form onSubmit={handleSaveProduct} className="space-y-3.5">
+          {/* סרגל ניווט רציף בין מוצרים (אחורה / מיקום / הבא) עם שמירה אוטומטית */}
+          {editingProduct && editingIndex >= 0 && filteredProducts.length > 1 && (
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] text-xs">
+              <button
+                type="button"
+                disabled={saving || editingIndex <= 0}
+                onClick={() => void handleNavigateEditor(-1)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-[#E8D5BE] hover:bg-[#FFF7ED] disabled:opacity-40 font-extrabold text-slate-800"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+                <span>אחורה</span>
+              </button>
+              <span className="font-extrabold text-slate-700 tabular-nums">
+                {editingIndex + 1} / {filteredProducts.length}
+              </span>
+              <button
+                type="button"
+                disabled={saving || editingIndex >= filteredProducts.length - 1}
+                onClick={() => void handleNavigateEditor(1)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1E242B] hover:bg-slate-800 disabled:opacity-40 font-extrabold text-white"
+              >
+                <span>הבא</span>
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {error && (
             <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold">
               {error}
@@ -1267,13 +1314,13 @@ export function ProductsCatalog() {
             );
           })()}
 
-          {/* שורה 3: רמות מחיר מופרדות במפורש (עלות, לקוח גדול, רגיל בדוכן, הזמנה מוקדמת, סבסוד) */}
+          {/* שורה 3: 4 רמות מחיר בלבד (עלות, ספק, מזדמן, הזמנה מוקדמת — ללא סבסוד גלובלי) */}
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-extrabold text-slate-800">רמות מחיר במחירון הראשי (₪)</span>
-              <span className="text-[10px] font-bold text-slate-500">הנחות אישיות מנוהלות בכרטיס הלקוח בלבד</span>
+              <span className="text-xs font-extrabold text-slate-800">4 רמות מחיר במחירון הראשי (₪)</span>
+              <span className="text-[10px] font-bold text-slate-500">סבסוד מוגדר דינמית ברמת ההזמנה בלבד</span>
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-2 gap-2.5">
               <div className="p-2.5 rounded-xl bg-slate-100 border border-slate-300">
                 <label className="block text-[11px] font-extrabold text-slate-700 mb-1 flex items-center gap-1">
                   <Lock className="w-3 h-3 text-slate-600" />
@@ -1294,7 +1341,7 @@ export function ProductsCatalog() {
 
               <div className="p-2.5 rounded-xl bg-[#FFF7ED] border border-[#E8D5BE]">
                 <label className="block text-[11px] font-extrabold text-[#8A330B] mb-1 truncate">
-                  2. לקוח גדול (פרדס חנה/נחמה)
+                  2. מחיר ספק (לקוח גדול)
                 </label>
                 <input
                   type="number"
@@ -1309,26 +1356,9 @@ export function ProductsCatalog() {
                 />
               </div>
 
-              <div className="p-2.5 rounded-xl bg-purple-50/70 border border-purple-200">
-                <label className="block text-[11px] font-extrabold text-purple-900 mb-1">
-                  3. מחיר סבסוד
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  dir="ltr"
-                  disabled={!canEditCatalog}
-                  value={form.subsidized_price}
-                  placeholder={form.cost_price || '0'}
-                  onChange={(e) => setForm({ ...form, subsidized_price: e.target.value })}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-purple-300 bg-white text-left text-sm font-extrabold tabular-nums"
-                />
-              </div>
-
               <div className="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
                 <label className="block text-[11px] font-extrabold text-emerald-900 mb-1">
-                  4. מחיר רגיל (דוכן)
+                  3. מחיר מזדמן (דוכן)
                 </label>
                 <input
                   type="number"
@@ -1343,9 +1373,9 @@ export function ProductsCatalog() {
                 />
               </div>
 
-              <div className="p-2.5 rounded-xl bg-teal-50/70 border border-teal-200 sm:col-span-2">
+              <div className="p-2.5 rounded-xl bg-teal-50/70 border border-teal-200">
                 <label className="block text-[11px] font-extrabold text-teal-900 mb-1">
-                  5. מחיר הזמנה מוקדמת (נפרד ממחיר רגיל)
+                  4. מחיר הזמנה מוקדמת
                 </label>
                 <input
                   type="number"
@@ -1364,13 +1394,10 @@ export function ProductsCatalog() {
             {/* שורת רווחיות ואזהרות */}
             <div className="px-3 py-2 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-slate-700 tabular-nums">
               <span>
-                רווח רגיל: <strong className="text-emerald-700">{formatILS(priceMargins.custProfit)}</strong> ({priceMargins.custPct}%)
+                רווח מזדמן: <strong className="text-emerald-700">{formatILS(priceMargins.custProfit)}</strong> ({priceMargins.custPct}%)
               </span>
               <span>
-                רווח לקוח גדול: <strong className="text-[#8A330B]">{formatILS(priceMargins.supProfit)}</strong> ({priceMargins.supPct}%)
-              </span>
-              <span>
-                פער סבסוד: <strong className="text-purple-800">{formatILS(priceMargins.subGap)}</strong>
+                רווח ספק: <strong className="text-[#8A330B]">{formatILS(priceMargins.supProfit)}</strong> ({priceMargins.supPct}%)
               </span>
             </div>
 
@@ -1650,10 +1677,9 @@ export function ProductsCatalog() {
                 <tr>
                   <th className="py-2 px-2.5">מתאריך</th>
                   <th className="py-2 px-2">עלות</th>
-                  <th className="py-2 px-2">לקוח גדול</th>
-                  <th className="py-2 px-2">רגיל (דוכן)</th>
+                  <th className="py-2 px-2">ספק</th>
+                  <th className="py-2 px-2">מזדמן (דוכן)</th>
                   <th className="py-2 px-2">מוקדמת</th>
-                  <th className="py-2 px-2">סבסוד</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F1E6D8]">
@@ -1666,9 +1692,6 @@ export function ProductsCatalog() {
                     <td className="py-2 px-2 text-[#8A330B] font-bold">{formatILS(h.supplier_price)}</td>
                     <td className="py-2 px-2 text-emerald-800 font-bold">{formatILS(h.customer_price)}</td>
                     <td className="py-2 px-2 text-teal-800 font-bold">{formatILS(h.preorder_price)}</td>
-                    <td className="py-2 px-2 text-purple-800 font-bold">
-                      {formatILS(h.subsidized_price ?? h.cost_price)}
-                    </td>
                   </tr>
                 ))}
               </tbody>

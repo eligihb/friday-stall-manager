@@ -2870,6 +2870,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       product_id: number;
       quantity: number;
       unit_price?: number;
+      subsidy_amount_per_unit?: number;
     }>;
     const validItems = itemsInput.filter((i) => i.product_id && i.quantity > 0);
     if (!validItems.length) throwErr('יש לבחור לפחות מוצר אחד', 400);
@@ -2962,6 +2963,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         !Number.isNaN(Number(it.unit_price)) &&
         Number(it.unit_price) >= 0;
       const unitPrice = hasManagerLineOverride ? round2(Number(it.unit_price)) : listPrice;
+      const subsidyPerUnit =
+        tier === 'charity'
+          ? it.subsidy_amount_per_unit !== undefined && !Number.isNaN(Number(it.subsidy_amount_per_unit))
+            ? Math.max(0, round2(Number(it.subsidy_amount_per_unit)))
+            : eff.cost_price
+          : undefined;
       subtotal += unitPrice * it.quantity;
       db.order_items.push({
         id: db.nextIds.order_items++,
@@ -2971,8 +2978,18 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         unit_price_snapshot: unitPrice,
         list_price_snapshot: listPrice,
         cost_price_snapshot: eff.cost_price,
+        ...(subsidyPerUnit !== undefined ? { subsidy_amount_per_unit: subsidyPerUnit } : {}),
       });
     }
+
+    const totalSubsidyAmount =
+      order_type === 'charity'
+        ? round2(
+            db.order_items
+              .filter((oi) => oi.order_id === orderId)
+              .reduce((s, oi) => s + oi.quantity * (oi.subsidy_amount_per_unit ?? oi.cost_price_snapshot), 0)
+          )
+        : undefined;
 
     const pctDisc = discountPercent > 0 ? round2((subtotal * discountPercent) / 100) : 0;
     const finalDiscount = order_type === 'charity' ? 0 : round2(fixed_discount + pctDisc);
@@ -3003,6 +3020,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       fixed_discount,
       discount_percent: discountPercent,
       manager_discount_note: managerDiscountNote,
+      ...(totalSubsidyAmount !== undefined ? { total_subsidy_amount: totalSubsidyAmount } : {}),
       include_vat: includeVat,
       vat_amount,
       total_amount,
@@ -3251,7 +3269,13 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             : 'preorder_price';
         const userCustomPrices = ord.user_id ? userMap.get(ord.user_id)?.custom_prices || {} : {};
         db.order_items = db.order_items.filter((i) => i.order_id !== oid);
-        for (const it of body.items as Array<{ product_id: number; quantity: number; unit_price?: number }>) {
+        let totalSubsidyAcc = 0;
+        for (const it of body.items as Array<{
+          product_id: number;
+          quantity: number;
+          unit_price?: number;
+          subsidy_amount_per_unit?: number;
+        }>) {
           const p = prodMap.get(Number(it.product_id));
           if (!p || it.quantity <= 0) continue;
           const hist = (db.product_price_history || [])
@@ -3268,6 +3292,17 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             !Number.isNaN(Number(it.unit_price)) &&
             Number(it.unit_price) >= 0;
           const up = hasManagerLineOverride ? round2(Number(it.unit_price)) : listPrice;
+          const subsidyPerUnit =
+            ord.order_type === 'charity' &&
+            it.subsidy_amount_per_unit !== undefined &&
+            it.subsidy_amount_per_unit !== null &&
+            !Number.isNaN(Number(it.subsidy_amount_per_unit)) &&
+            Number(it.subsidy_amount_per_unit) >= 0
+              ? round2(Number(it.subsidy_amount_per_unit))
+              : undefined;
+          if (subsidyPerUnit !== undefined) {
+            totalSubsidyAcc += round2(subsidyPerUnit * it.quantity);
+          }
           sub += up * it.quantity;
           db.order_items.push({
             id: db.nextIds.order_items++,
@@ -3277,7 +3312,17 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             unit_price_snapshot: up,
             list_price_snapshot: listPrice,
             cost_price_snapshot: eff.cost_price,
+            ...(subsidyPerUnit !== undefined ? { subsidy_amount_per_unit: subsidyPerUnit } : {}),
           });
+        }
+        if (ord.order_type === 'charity') {
+          const bodySubsidy =
+            body.total_subsidy_amount !== undefined && !Number.isNaN(Number(body.total_subsidy_amount))
+              ? round2(Math.max(0, Number(body.total_subsidy_amount)))
+              : undefined;
+          ord.total_subsidy_amount = bodySubsidy !== undefined ? bodySubsidy : round2(totalSubsidyAcc);
+        } else {
+          ord.total_subsidy_amount = undefined;
         }
       } else {
         sub = db.order_items

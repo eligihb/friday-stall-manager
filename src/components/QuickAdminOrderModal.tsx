@@ -79,6 +79,7 @@ export function QuickAdminOrderModal({
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [quantities, setQuantities] = useState<Record<number, number>>({});
   const [itemPriceOverrides, setItemPriceOverrides] = useState<Record<number, string>>({});
+  const [itemSubsidyOverrides, setItemSubsidyOverrides] = useState<Record<number, string>>({});
   const [discountPercent, setDiscountPercent] = useState('0');
   const [fixedDiscount, setFixedDiscount] = useState('0');
   const [specialHistoryByProduct, setSpecialHistoryByProduct] = useState<
@@ -116,6 +117,7 @@ export function QuickAdminOrderModal({
       setCustomPaidAmount((editOrder.paid_amount || 0) > 0 ? String(editOrder.paid_amount) : '');
       const qMap: Record<number, number> = {};
       const ovMap: Record<number, string> = {};
+      const subMap: Record<number, string> = {};
       for (const it of editOrder.items || []) {
         qMap[it.product_id] = it.quantity;
         if (
@@ -124,9 +126,13 @@ export function QuickAdminOrderModal({
         ) {
           ovMap[it.product_id] = String(it.unit_price_snapshot);
         }
+        if (it.subsidy_amount_per_unit !== undefined) {
+          subMap[it.product_id] = String(it.subsidy_amount_per_unit);
+        }
       }
       setQuantities(qMap);
       setItemPriceOverrides(ovMap);
+      setItemSubsidyOverrides(subMap);
     } else {
       setOrderType(initialOrderType);
       setSpecialEventLabel('בית כנסת');
@@ -135,6 +141,7 @@ export function QuickAdminOrderModal({
       setSelectedUser(null);
       setQuantities({});
       setItemPriceOverrides({});
+      setItemSubsidyOverrides({});
       setDiscountPercent('0');
       setFixedDiscount('0');
       setPayOption('unpaid');
@@ -238,16 +245,28 @@ export function QuickAdminOrderModal({
     };
   }, [open, orderType, quantities]);
 
+  const getItemSubsidyPerUnit = (p: AdminProduct) => {
+    const raw = itemSubsidyOverrides[p.id];
+    if (raw !== undefined && raw.trim() !== '' && !Number.isNaN(Number(raw)) && Number(raw) >= 0) {
+      return Number(raw);
+    }
+    return p.cost_price;
+  };
+
   const totals = useMemo(() => {
     let sub = 0;
     let units = 0;
     let cost = 0;
+    let totalSubsidy = 0;
     for (const p of products) {
       const q = quantities[p.id] || 0;
       if (q <= 0) continue;
       units += q;
       sub += q * getUnitPrice(p);
       cost += q * p.cost_price;
+      if (orderType === 'charity') {
+        totalSubsidy += q * getItemSubsidyPerUnit(p);
+      }
     }
     const pct = orderType === 'charity' ? 0 : Math.max(0, Math.min(100, Number(discountPercent) || 0));
     const fixed = orderType === 'charity' ? 0 : Math.max(0, Number(fixedDiscount) || 0);
@@ -262,10 +281,11 @@ export function QuickAdminOrderModal({
       totalDiscount,
       units,
       cost: roundedCost,
+      totalSubsidy: Math.round(totalSubsidy * 100) / 100,
       profit,
       profitMarginPct,
     };
-  }, [products, quantities, itemPriceOverrides, discountPercent, fixedDiscount, orderType, selectedUser, customerPriceTier]);
+  }, [products, quantities, itemPriceOverrides, itemSubsidyOverrides, discountPercent, fixedDiscount, orderType, selectedUser, customerPriceTier]);
 
   const resetFormForNext = () => {
     setCustomerInput('');
@@ -299,10 +319,18 @@ export function QuickAdminOrderModal({
         const rawOv = itemPriceOverrides[pid];
         const hasOv =
           rawOv !== undefined && rawOv.trim() !== '' && !Number.isNaN(Number(rawOv)) && Number(rawOv) >= 0;
+        const rawSub = itemSubsidyOverrides[pid];
+        const hasSub =
+          orderType === 'charity' &&
+          rawSub !== undefined &&
+          rawSub.trim() !== '' &&
+          !Number.isNaN(Number(rawSub)) &&
+          Number(rawSub) >= 0;
         return {
           product_id: pid,
           quantity,
           ...(hasOv ? { unit_price: Number(rawOv) } : {}),
+          ...(hasSub ? { subsidy_amount_per_unit: Number(rawSub) } : {}),
         };
       });
 
@@ -818,6 +846,29 @@ export function QuickAdminOrderModal({
                         </div>
                       </div>
 
+                      {/* סבסוד דינמי ברמת ההזמנה בלבד — מוצג רק כשהזמנה מסומנת כמסובסדת */}
+                      {q > 0 && orderType === 'charity' && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-purple-200 bg-purple-50/60 -mx-3 px-3 py-1.5 text-[11px]">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-extrabold text-purple-900">גובה סבסוד ליח׳ (₪):</span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.5"
+                              dir="ltr"
+                              value={itemSubsidyOverrides[p.id] ?? String(p.cost_price)}
+                              onChange={(e) =>
+                                setItemSubsidyOverrides((prev) => ({ ...prev, [p.id]: e.target.value }))
+                              }
+                              className="w-16 px-1.5 py-0.5 rounded-lg border border-purple-300 bg-white text-left font-extrabold tabular-nums text-purple-950"
+                            />
+                          </div>
+                          <span className="font-extrabold text-purple-900 tabular-nums">
+                            סבסוד שורה: {formatILS(q * getItemSubsidyPerUnit(p))}
+                          </span>
+                        </div>
+                      )}
+
                       {q > 0 && orderType !== 'charity' && (
                         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#E8D5BE]/60 text-[11px]">
                           <div className="flex items-center gap-1.5">
@@ -1071,10 +1122,10 @@ export function QuickAdminOrderModal({
         <div className="bg-white border-t border-[#E8D5BE] px-4 sm:px-5 py-3.5 space-y-2.5 shrink-0">
           <div className="flex items-center justify-between text-sm font-extrabold tabular-nums">
             <span className="text-slate-600">
-              {orderType === 'charity' ? 'עלות משוערת:' : 'סה״כ לתשלום:'}
+              {orderType === 'charity' ? 'סה״כ גובה הסבסוד להזמנה:' : 'סה״כ לתשלום:'}
             </span>
-            <span className="text-xl text-[#C85A17]">
-              {orderType === 'charity' ? formatILS(totals.cost) : formatILS(totals.amount)}
+            <span className={orderType === 'charity' ? 'text-xl text-purple-800' : 'text-xl text-[#C85A17]'}>
+              {orderType === 'charity' ? formatILS(totals.totalSubsidy) : formatILS(totals.amount)}
             </span>
           </div>
 

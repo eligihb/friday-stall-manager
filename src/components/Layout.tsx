@@ -30,6 +30,12 @@ import { useContactDrawer } from '../context/ContactDrawerContext';
 import { formatShortFriday, getFridaysRange, ROLE_LABELS } from '../lib/format';
 import { APP_BRAND_NAME, APP_VERSION } from '../lib/version';
 import {
+  formatRelativeLastSeen,
+  getOnlineUsers,
+  sendPresenceHeartbeat,
+  type PresenceEntry,
+} from '../lib/presenceStore';
+import {
   getCloudSyncStatus,
   subscribeCloudSyncStatus,
   syncWithCloudOnStartupOrPoll,
@@ -106,6 +112,9 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
   const { openCreateContact } = useContactDrawer();
   const [moreOpen, setMoreOpen] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [presenceModalOpen, setPresenceModalOpen] = useState(false);
+  const [onlineUsers, setOnlineUsers] = useState<PresenceEntry[]>([]);
   const [editProfileOpen, setEditProfileOpen] = useState(false);
   const [profileNameDraft, setProfileNameDraft] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
@@ -116,6 +125,36 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
   useEffect(() => {
     return subscribeCloudSyncStatus(setCloudStatus);
   }, []);
+
+  // מנגנון נוכחות בלייב: מעדכן lastSeen כל 45 שניות ובעת מעבר מסך
+  useEffect(() => {
+    if (!user) return;
+    const ping = () => {
+      sendPresenceHeartbeat({
+        userId: user.id,
+        name: user.name,
+        role: user.role,
+        activeTab,
+      });
+      setOnlineUsers(getOnlineUsers());
+    };
+    ping();
+    const timer = window.setInterval(ping, 45000);
+    return () => window.clearInterval(timer);
+  }, [user, activeTab]);
+
+  const handleSwitchUser = async () => {
+    setUserMenuOpen(false);
+    setMoreOpen(false);
+    await logout();
+    window.location.hash = '#/admin';
+  };
+
+  const handleLogoutClean = async () => {
+    setUserMenuOpen(false);
+    setMoreOpen(false);
+    await logout();
+  };
 
   const cloudBadge =
     cloudStatus.state === 'synced'
@@ -340,28 +379,79 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
                 <span>{activeTab === 'archive' ? 'חזרה להזמנות הפעילות' : 'הזמנות קודמות'}</span>
               </button>
 
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] text-xs">
-                <span className="font-bold text-slate-800">{user.name}</span>
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
-                    isSuperAdmin
-                      ? 'bg-[#1E242B] text-amber-300'
-                      : 'bg-sky-100 text-sky-800 border border-sky-200'
-                  }`}
-                >
-                  {ROLE_LABELS[user.role]}
-                </span>
-              </div>
-
+              {/* אינדיקטור נוכחות בלייב */}
               <button
                 type="button"
-                onClick={() => logout()}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#E8D5BE] bg-white hover:bg-red-50 hover:text-red-700 hover:border-red-200 text-xs font-bold text-slate-600 transition-colors"
-                title="התנתקות והחלפת משתמש"
+                onClick={() => {
+                  setOnlineUsers(getOnlineUsers());
+                  setPresenceModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 text-xs font-extrabold tabular-nums transition-colors"
+                title="משתמשים פעילים כעת במערכת"
               >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>התנתק</span>
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                <span>{Math.max(1, onlineUsers.length)} מחוברים</span>
               </button>
+
+              {/* תפריט משתמש לחיץ עם z-index תקין */}
+              <div className="relative z-50">
+                <button
+                  type="button"
+                  onClick={() => setUserMenuOpen((v) => !v)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#FAF6F0] hover:bg-[#FFF7ED] border border-[#E8D5BE] text-xs transition-colors"
+                >
+                  <span className="font-bold text-slate-800">{user.name}</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                      isSuperAdmin
+                        ? 'bg-[#1E242B] text-amber-300'
+                        : 'bg-sky-100 text-sky-800 border border-sky-200'
+                    }`}
+                  >
+                    {ROLE_LABELS[user.role]}
+                  </span>
+                </button>
+
+                {userMenuOpen && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-40"
+                      onClick={() => setUserMenuOpen(false)}
+                    />
+                    <div className="absolute left-0 mt-1.5 w-48 rounded-2xl bg-white border border-[#E8D5BE] shadow-xl z-50 overflow-hidden py-1 text-xs">
+                      {isSuperAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUserMenuOpen(false);
+                            openEditProfile();
+                          }}
+                          className="w-full px-3.5 py-2 text-right font-bold text-slate-700 hover:bg-[#FAF6F0] flex items-center gap-2"
+                        >
+                          <Edit3 className="w-3.5 h-3.5 text-[#C85A17]" />
+                          <span>עריכת שם מוצג</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleSwitchUser()}
+                        className="w-full px-3.5 py-2 text-right font-bold text-slate-800 hover:bg-[#FFF7ED] flex items-center gap-2"
+                      >
+                        <Repeat className="w-3.5 h-3.5 text-[#C85A17]" />
+                        <span>החלפת משתמש</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleLogoutClean()}
+                        className="w-full px-3.5 py-2 text-right font-bold text-red-700 hover:bg-red-50 flex items-center gap-2 border-t border-[#F3E9DC]"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>התנתקות</span>
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -396,20 +486,31 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
                     {cloudBadge.text}
                   </button>
                 </div>
-                <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 leading-tight mt-0.5">
+                <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 leading-tight mt-0.5 flex-wrap">
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      if (isSuperAdmin) openEditProfile();
+                      setUserMenuOpen(true);
                     }}
-                    className={`inline-flex items-center gap-1 truncate ${
-                      isSuperAdmin ? 'hover:text-amber-300' : 'cursor-default'
-                    }`}
+                    className="inline-flex items-center gap-1 truncate hover:text-amber-300 font-bold"
                   >
                     <span className="truncate">{user.name}</span>
-                    {isSuperAdmin && <Edit3 className="w-3 h-3 text-amber-300/80 shrink-0" />}
                   </button>
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setOnlineUsers(getOnlineUsers());
+                        setPresenceModalOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[9px] font-extrabold tabular-nums shrink-0"
+                    >
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      <span>{Math.max(1, onlineUsers.length)} מחוברים</span>
+                    </button>
+                  )}
                   <span
                     className={`px-1.5 py-0.5 rounded-full text-[9px] font-extrabold shrink-0 ${
                       isSuperAdmin
@@ -698,27 +799,109 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
             </div>
           ))}
 
-          <div className="pt-2 border-t border-[#F3E9DC] flex items-center justify-between gap-2">
+          <div className="pt-2 border-t border-[#F3E9DC] flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] font-bold text-slate-400 tabular-nums">
               {user.name} · {ROLE_LABELS[user.role]}
             </span>
-            <button
-              type="button"
-              onClick={() => {
-                setMoreOpen(false);
-                logout();
-              }}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 font-bold text-xs"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>התנתקות</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void handleSwitchUser()}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#FAF6F0] hover:bg-[#FFF7ED] border border-[#E8D5BE] text-slate-800 font-bold text-xs"
+              >
+                <Repeat className="w-3.5 h-3.5 text-[#C85A17]" />
+                <span>החלפת משתמש</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleLogoutClean()}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 font-bold text-xs"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>התנתקות</span>
+              </button>
+            </div>
           </div>
         </div>
       </BottomSheet>
 
       {/* מגש הזמנה קומפקטי (+ הוסף הזמנה) */}
       {isAdmin && <OrderDrawer open={quickOpen} onClose={() => setQuickOpen(false)} />}
+
+      {/* חלונית נוכחות בלייב — מי מחובר כרגע */}
+      <BottomSheet
+        open={presenceModalOpen}
+        onClose={() => setPresenceModalOpen(false)}
+        title="משתמשים פעילים כעת בלייב"
+        subtitle="מתעדכן אוטומטית כל 45 שניות ובמעבר מסכים"
+        maxWidthClass="md:max-w-sm"
+      >
+        <div className="divide-y divide-[#F1E6D8] border border-[#E8D5BE] rounded-2xl overflow-hidden bg-white">
+          {onlineUsers.length === 0 ? (
+            <div className="p-5 text-center text-xs text-slate-400">אין משתמשים פעילים נוספים כרגע.</div>
+          ) : (
+            onlineUsers.map((entry) => (
+              <div key={entry.userId} className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="font-extrabold text-slate-900 truncate">{entry.name}</div>
+                    <div className="text-[10px] font-bold text-slate-500">
+                      {ROLE_LABELS[entry.role] || entry.role}
+                    </div>
+                  </div>
+                </div>
+                <span className="text-[11px] font-bold text-emerald-700 tabular-nums shrink-0">
+                  {formatRelativeLastSeen(entry.lastSeen)}
+                </span>
+              </div>
+            ))
+          )}
+        </div>
+      </BottomSheet>
+
+      {/* חלונית תפריט משתמש למובייל (החלפת משתמש / התנתקות / עריכת שם) */}
+      <div className="md:hidden">
+        <BottomSheet
+          open={userMenuOpen}
+          onClose={() => setUserMenuOpen(false)}
+          title={user.name}
+          subtitle={ROLE_LABELS[user.role]}
+          maxWidthClass="md:max-w-xs"
+        >
+          <div className="space-y-2 text-xs">
+            {isSuperAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  setUserMenuOpen(false);
+                  openEditProfile();
+                }}
+                className="w-full py-2.5 px-3.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] font-extrabold text-slate-800 flex items-center justify-center gap-2"
+              >
+                <Edit3 className="w-4 h-4 text-[#C85A17]" />
+                <span>עריכת שם מוצג</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void handleSwitchUser()}
+              className="w-full py-2.5 px-3.5 rounded-xl bg-[#1E242B] text-white font-extrabold flex items-center justify-center gap-2"
+            >
+              <Repeat className="w-4 h-4 text-amber-300" />
+              <span>החלפת משתמש</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleLogoutClean()}
+              className="w-full py-2.5 px-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 font-extrabold flex items-center justify-center gap-2"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>התנתקות</span>
+            </button>
+          </div>
+        </BottomSheet>
+      </div>
 
       {/* חלונית עריכת שם מנהל / משתמש */}
       <BottomSheet

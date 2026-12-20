@@ -100,6 +100,8 @@ export interface OrderItem {
   unit_price_snapshot: number;
   list_price_snapshot?: number;
   cost_price_snapshot?: number;
+  /** גובה הסבסוד ליח' — רלוונטי להזמנות מסובסדות בלבד */
+  subsidy_amount_per_unit?: number;
 }
 
 export type OrderType = 'customer' | 'supplier' | 'charity' | 'special';
@@ -146,6 +148,8 @@ export interface Order {
   fixed_discount?: number;
   discount_percent?: number;
   manager_discount_note?: string;
+  /** סה"כ גובה הסבסוד לכל ההזמנה — רלוונטי להזמנות מסובסדות בלבד */
+  total_subsidy_amount?: number;
   include_vat?: boolean;
   vat_amount?: number;
   total_amount: number;
