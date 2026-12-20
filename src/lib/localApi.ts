@@ -116,6 +116,7 @@ interface LocalDb {
   wasteRulesV238?: boolean;
   catalogExactV239?: boolean;
   accountsOrderV243?: boolean;
+  catalogCleanOrderV248?: boolean;
   settings: BusinessSettings;
 }
 
@@ -1659,6 +1660,61 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     }
 
     db.accountsOrderV243 = true;
+    dbMutated = true;
+  }
+
+  if (!db.catalogCleanOrderV248) {
+    // סדר מחירון נקי של 18 שורות בדיוק לפי גיליון המחירון החדש (כל מארז מיד מתחת לבודד שלו),
+    // והשבתה גורפת של כל שורה כפולה/ישנה (כולל "מארז פיתה זעתר" ו-"מארז זלביה" כפולים).
+    const orderedSpecs: Array<{
+      sku: string;
+      name: string;
+      match: (p: AdminProduct) => boolean;
+      sort_order: number;
+    }> = [
+      { sku: 'LAH-1', name: 'לחוח', sort_order: 1, match: (p) => (p.sku || '').toUpperCase() === 'LAH-1' || (!p.base_product_id && p.name.trim() === 'לחוח') },
+      { sku: 'LAH-P5', name: 'לחוח — מארז 5', sort_order: 2, match: (p) => (p.sku || '').toUpperCase() === 'LAH-P5' || (p.name.includes('לחוח') && p.name.includes('5')) },
+      { sku: 'SAL-1', name: 'סאלוף', sort_order: 3, match: (p) => (p.sku || '').toUpperCase() === 'SAL-1' || (!p.base_product_id && p.name.trim() === 'סאלוף') },
+      { sku: 'SAL-P5', name: 'סאלוף — מארז 5', sort_order: 4, match: (p) => (p.sku || '').toUpperCase() === 'SAL-P5' || (p.name.includes('סאלוף') && p.name.includes('5')) },
+      { sku: 'LAF-1', name: 'לאפה', sort_order: 5, match: (p) => (p.sku || '').toUpperCase() === 'LAF-1' || p.name.trim() === 'לאפה' },
+      { sku: 'KUB-1', name: 'קובנה', sort_order: 6, match: (p) => (p.sku || '').toUpperCase() === 'KUB-1' || p.name.trim() === 'קובנה' },
+      { sku: 'KBN-1', name: 'קובנית', sort_order: 7, match: (p) => (p.sku || '').toUpperCase() === 'KBN-1' || p.name.trim() === 'קובנית' },
+      { sku: 'ZAL-P3', name: 'זלביה (מארז שלישייה)', sort_order: 8, match: (p) => (p.sku || '').toUpperCase() === 'ZAL-P3' || p.name.includes('זלביה') },
+      { sku: 'PITA-Z-1', name: 'פיתה זעתר / שום', sort_order: 9, match: (p) => (p.sku || '').toUpperCase() === 'PITA-Z-1' || (!p.base_product_id && p.name.includes('פיתה זעתר') && !p.name.includes('מארז')) },
+      { sku: 'PITA-Z-P3', name: 'פיתה זעתר / שום — מארז 3', sort_order: 10, match: (p) => (p.sku || '').toUpperCase() === 'PITA-Z-P3' || (p.name.includes('פיתה זעתר') && p.name.includes('מארז')) },
+      { sku: 'FAL-P10', name: "פיתות פלאפל (מארז 10 יח')", sort_order: 11, match: (p) => (p.sku || '').toUpperCase() === 'FAL-P10' || p.name.includes('פלאפל') },
+      { sku: 'JAC-1', name: "ג'חנון", sort_order: 12, match: (p) => (p.sku || '').toUpperCase() === 'JAC-1' || (!p.base_product_id && (p.name.trim() === "ג'חנון" || p.name.trim() === 'גחנון')) },
+      { sku: 'JAC-T5', name: "ג'חנון — מגש 5", sort_order: 13, match: (p) => (p.sku || '').toUpperCase() === 'JAC-T5' || (p.name.includes("ג'חנון") && p.name.includes('מגש')) },
+      { sku: 'FRN-S-1', name: 'פרנה קטנה', sort_order: 14, match: (p) => (p.sku || '').toUpperCase() === 'FRN-S-1' || (!p.base_product_id && (p.name.trim() === 'פרנה קטנה' || p.name.trim() === 'פרנה')) },
+      { sku: 'FRN-L-1', name: 'פרנה גדולה', sort_order: 15, match: (p) => (p.sku || '').toUpperCase() === 'FRN-L-1' || (!p.base_product_id && p.name.includes('פרנה גדולה')) },
+      { sku: 'SKH-1', name: 'סחוג ירוק / אדום', sort_order: 16, match: (p) => (p.sku || '').toUpperCase() === 'SKH-1' || p.name.includes('סחוג') },
+      { sku: 'HLB-250', name: "חילבה 250 ג'", sort_order: 17, match: (p) => (p.sku || '').toUpperCase() === 'HLB-250' || (p.name.includes('חילבה') && p.name.includes('250')) },
+      { sku: 'HLB-500', name: "חילבה 500 ג'", sort_order: 18, match: (p) => (p.sku || '').toUpperCase() === 'HLB-500' || (p.name.includes('חילבה') && p.name.includes('500')) },
+    ];
+
+    const keptIds = new Set<number>();
+    for (const spec of orderedSpecs) {
+      // עדיפות להתאמה מדויקת לפי SKU, אח״כ לפי match
+      const exactSku = db.products.find((p) => !keptIds.has(p.id) && (p.sku || '').toUpperCase() === spec.sku);
+      const found = exactSku || db.products.find((p) => !keptIds.has(p.id) && spec.match(p));
+      if (found) {
+        found.sku = spec.sku;
+        found.name = spec.name;
+        found.sort_order = spec.sort_order;
+        found.is_active = true;
+        keptIds.add(found.id);
+      }
+    }
+
+    // השבתה מוחלטת של כל מוצר כפול או ישן שלא נכלל ב-18 הקנוניים (בלי למחוק הזמנות עבר)
+    for (const p of db.products) {
+      if (!keptIds.has(p.id)) {
+        p.is_active = false;
+        p.sort_order = 900 + p.id;
+      }
+    }
+
+    db.catalogCleanOrderV248 = true;
     dbMutated = true;
   }
 

@@ -143,8 +143,9 @@ export function ProductsCatalog() {
   const [loading, setLoading] = useState(true);
   const [viewMode, setViewMode] = useState<CatalogViewMode>('excel');
   const [formatFilter, setFormatFilter] = useState<FormatFilter>('all');
-  const [onlyActiveFilter, setOnlyActiveFilter] = useState(false);
+  const [onlyActiveFilter, setOnlyActiveFilter] = useState(true);
   const [search, setSearch] = useState('');
+  const [draggedProductId, setDraggedProductId] = useState<number | null>(null);
 
   const [storefrontCfg, setStorefrontCfg] = useState<StorefrontConfig>(() => loadStorefrontConfig());
   const [stockMap, setStockMap] = useState<Record<number, ProductStockEntry>>(() => loadStockMap());
@@ -563,24 +564,47 @@ export function ProductsCatalog() {
     }
   };
 
-  const stepProductOrder = async (productId: number, delta: -1 | 1) => {
-    if (!canEditCatalog || reordering) return;
-    const list = [...products];
-    const idx = list.findIndex((p) => p.id === productId);
-    const nextIdx = idx + delta;
-    if (idx < 0 || nextIdx < 0 || nextIdx >= list.length) return;
-    const [moved] = list.splice(idx, 1);
-    list.splice(nextIdx, 0, moved);
-    setProducts(list);
+  const persistProductOrder = async (nextFullList: AdminProduct[]) => {
+    setProducts(nextFullList);
     setReordering(true);
     try {
       await apiFetch('/api/products/reorder', {
         method: 'PUT',
-        body: JSON.stringify({ ordered_ids: list.map((p) => p.id) }),
+        body: JSON.stringify({ ordered_ids: nextFullList.map((p) => p.id) }),
       });
     } finally {
       setReordering(false);
     }
+  };
+
+  const stepProductOrder = async (productId: number, delta: -1 | 1) => {
+    if (!canEditCatalog || reordering) return;
+    const visible = [...filteredProducts];
+    const visIdx = visible.findIndex((p) => p.id === productId);
+    const nextVisIdx = visIdx + delta;
+    if (visIdx < 0 || nextVisIdx < 0 || nextVisIdx >= visible.length) return;
+    const [moved] = visible.splice(visIdx, 1);
+    visible.splice(nextVisIdx, 0, moved);
+    const visibleIds = new Set(visible.map((p) => p.id));
+    const hiddenRest = products.filter((p) => !visibleIds.has(p.id));
+    await persistProductOrder([...visible, ...hiddenRest]);
+  };
+
+  const handleDropOnProduct = async (targetProductId: number) => {
+    if (!canEditCatalog || reordering || !draggedProductId || draggedProductId === targetProductId) {
+      setDraggedProductId(null);
+      return;
+    }
+    const visible = [...filteredProducts];
+    const fromIdx = visible.findIndex((p) => p.id === draggedProductId);
+    const toIdx = visible.findIndex((p) => p.id === targetProductId);
+    setDraggedProductId(null);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const [moved] = visible.splice(fromIdx, 1);
+    visible.splice(toIdx, 0, moved);
+    const visibleIds = new Set(visible.map((p) => p.id));
+    const hiddenRest = products.filter((p) => !visibleIds.has(p.id));
+    await persistProductOrder([...visible, ...hiddenRest]);
   };
 
   const openPriceHistory = async (p: AdminProduct) => {
@@ -860,9 +884,6 @@ export function ProductsCatalog() {
                   <th className="sticky top-0 right-0 z-30 bg-[#F3E9DC] py-2 px-2.5 font-extrabold border-l border-[#E8D5BE]">
                     שם מוצר
                   </th>
-                  {!search.trim() && formatFilter === 'all' && !onlyActiveFilter && canEditCatalog && (
-                    <th className="sticky top-0 z-20 bg-[#F3E9DC] py-2 px-1.5 text-center font-extrabold w-12">סדר</th>
-                  )}
                   <th className="sticky top-0 z-20 bg-[#F3E9DC] py-2 px-2.5 font-extrabold whitespace-nowrap">SKU</th>
                   <th className="sticky top-0 z-20 bg-[#F3E9DC] py-2 px-2.5 font-extrabold whitespace-nowrap">תצורת מכירה</th>
                   <th className="sticky top-0 z-20 bg-[#F3E9DC] py-2 px-2 text-center font-extrabold whitespace-nowrap">פחת %</th>
@@ -880,32 +901,65 @@ export function ProductsCatalog() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EFE4D6] tabular-nums">
-                {filteredProducts.map((p) => {
+                {filteredProducts.map((p, rowIdx) => {
                   const baseProd = p.base_product_id ? productById.get(p.base_product_id) : null;
                   const inStock = isProductInStock(p.id, stockMap);
                   const visibleCust = isProductVisibleToCustomers(p.id, storefrontCfg);
                   const wastePct = p.waste_percentage ?? getDefaultWastePercentage(p.name);
-                  const showReorderCol =
-                    !search.trim() && formatFilter === 'all' && !onlyActiveFilter && canEditCatalog;
+                  const canReorderNow = !search.trim() && formatFilter === 'all' && canEditCatalog;
 
                   return (
                     <tr
                       key={p.id}
+                      draggable={canReorderNow}
+                      onDragStart={() => setDraggedProductId(p.id)}
+                      onDragOver={(e) => {
+                        if (canReorderNow) e.preventDefault();
+                      }}
+                      onDrop={() => void handleDropOnProduct(p.id)}
+                      onDragEnd={() => setDraggedProductId(null)}
                       onClick={() => openEditModal(p)}
                       className={`group cursor-pointer transition-colors divide-x divide-x-reverse divide-[#F3E9DC] ${
-                        !p.is_active
+                        draggedProductId === p.id
+                          ? 'opacity-50 bg-amber-50'
+                          : !p.is_active
                           ? 'bg-slate-50 text-slate-400 hover:bg-slate-100'
                           : 'bg-white hover:bg-[#FFF7ED]'
                       }`}
                     >
                       <td
-                        className={`sticky right-0 z-10 py-1.5 px-2.5 min-w-[165px] border-l border-[#E8D5BE] transition-colors ${
+                        className={`sticky right-0 z-10 py-1.5 px-2 min-w-[185px] border-l border-[#E8D5BE] transition-colors ${
                           !p.is_active
                             ? 'bg-slate-50 group-hover:bg-slate-100'
                             : 'bg-white group-hover:bg-[#FFF7ED]'
                         }`}
                       >
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1.5">
+                          {canReorderNow && (
+                            <div
+                              className="flex flex-col items-center justify-center shrink-0 border-l border-[#EFE4D6] pl-1 ml-0.5 print:hidden"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                disabled={reordering || rowIdx === 0}
+                                onClick={() => void stepProductOrder(p.id, -1)}
+                                className="p-0.5 text-slate-400 hover:text-[#C85A17] disabled:opacity-20"
+                                title="הזז למעלה"
+                              >
+                                <ArrowUp className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={reordering || rowIdx === filteredProducts.length - 1}
+                                onClick={() => void stepProductOrder(p.id, 1)}
+                                className="p-0.5 text-slate-400 hover:text-[#C85A17] disabled:opacity-20"
+                                title="הזז למטה"
+                              >
+                                <ArrowDown className="w-3 h-3" />
+                              </button>
+                            </div>
+                          )}
                           {p.image_url ? (
                             <img
                               src={p.image_url}
@@ -935,34 +989,6 @@ export function ProductsCatalog() {
                           )}
                         </div>
                       </td>
-
-                      {showReorderCol && (
-                        <td
-                          className="py-1 px-1 text-center"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <div className="inline-flex items-center gap-0.5 text-slate-400">
-                            <button
-                              type="button"
-                              disabled={reordering || products[0]?.id === p.id}
-                              onClick={() => void stepProductOrder(p.id, -1)}
-                              className="p-0.5 hover:text-[#C85A17] disabled:opacity-25"
-                              title="הזז למעלה"
-                            >
-                              <ArrowUp className="w-3 h-3" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={reordering || products[products.length - 1]?.id === p.id}
-                              onClick={() => void stepProductOrder(p.id, 1)}
-                              className="p-0.5 hover:text-[#C85A17] disabled:opacity-25"
-                              title="הזז למטה"
-                            >
-                              <ArrowDown className="w-3 h-3" />
-                            </button>
-                          </div>
-                        </td>
-                      )}
 
                       <td className="py-1.5 px-2.5 font-mono text-[11px] font-bold text-slate-600 whitespace-nowrap">
                         {p.sku || `PRD-${p.id}`}
