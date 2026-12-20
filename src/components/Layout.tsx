@@ -22,6 +22,7 @@ import {
   Coins,
   History,
   ChefHat,
+  TrendingUp,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useFriday } from '../context/FridayContext';
@@ -49,6 +50,7 @@ export type AdminTab =
   | 'flyer'
   | 'finance'
   | 'cash-waste'
+  | 'profitability'
   | 'reports'
   | 'settings';
 
@@ -69,7 +71,8 @@ const ADMIN_NAV: NavItem[] = [
   { id: 'products', label: 'מחירון מוצרים', icon: Tag },
   { id: 'flyer', label: 'פלייר מחירון', icon: ImageIcon },
   { id: 'finance', label: 'כספים', icon: Wallet },
-  { id: 'cash-waste', label: 'פתיחת וסגירת דוכן', icon: Coins },
+  { id: 'cash-waste', label: 'ניהול שישי', icon: Coins },
+  { id: 'profitability', label: 'חישובים ותובנות רווחיות', icon: TrendingUp },
   { id: 'reports', label: 'דוחות וניתוח נתונים', icon: BarChart3 },
   { id: 'settings', label: 'הגדרות ומשתמשים', icon: Settings },
 ];
@@ -85,7 +88,8 @@ const TAB_TITLES: Record<AdminTab, string> = {
   products: 'מחירון מוצרים',
   flyer: 'פלייר מחירון',
   finance: 'כספים',
-  'cash-waste': 'ניהול דוכן (שישי)',
+  'cash-waste': 'ניהול שישי',
+  profitability: 'תובנות רווחיות',
   reports: 'דוחות ורווח והפסד',
   settings: 'הגדרות ומשתמשים',
 };
@@ -659,6 +663,7 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
                 group: 'כספים וניהול',
                 items: [
                   { tab: 'finance' as AdminTab, label: 'כספים', icon: Wallet },
+                  { tab: 'profitability' as AdminTab, label: 'תובנות רווחיות', icon: TrendingUp },
                   { tab: 'reports' as AdminTab, label: 'רווח והפסד', icon: BarChart3 },
                   { tab: 'settings' as AdminTab, label: 'הגדרות', icon: Settings },
                 ],

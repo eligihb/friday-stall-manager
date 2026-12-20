@@ -114,6 +114,7 @@ interface LocalDb {
   catalogUnifiedV236?: boolean;
   catalogRulesV237?: boolean;
   wasteRulesV238?: boolean;
+  catalogExactV239?: boolean;
   settings: BusinessSettings;
 }
 
@@ -1101,6 +1102,369 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       p.waste_percentage = getDefaultWastePercentage(p.name);
     }
     db.wasteRulesV238 = true;
+    dbMutated = true;
+  }
+
+  // מיגרציה v2.39.0: מחירון מדויק וסדר תצוגה קבוע (מקור אמת אחד sort_order) + העברת אליה כהן ממסובסדות למכירות מיוחדות
+  if (!db.catalogExactV239) {
+    const todayStr = new Date().toISOString().slice(0, 10);
+
+    const ensureProduct = (spec: {
+      sku: string;
+      name: string;
+      matchPred: (p: AdminProduct) => boolean;
+      sort_order: number;
+      sale_format: SaleFormat;
+      baseSku?: string;
+      units_per_pack: number;
+      cost_price: number;
+      supplier_price: number;
+      customer_price: number;
+      preorder_price: number;
+    }): AdminProduct => {
+      let prod =
+        db.products.find((p) => (p.sku || '').toUpperCase() === spec.sku) ||
+        db.products.find(spec.matchPred);
+      const baseProd = spec.baseSku
+        ? db.products.find((p) => (p.sku || '').toUpperCase() === spec.baseSku) || null
+        : null;
+
+      if (!prod) {
+        const nextId = Math.max(
+          Number(db.nextIds.products) || 1,
+          db.products.reduce((m, p) => Math.max(m, Number(p.id) || 0), 0) + 1
+        );
+        db.nextIds.products = nextId + 1;
+        prod = {
+          id: nextId,
+          sku: spec.sku,
+          name: spec.name,
+          sale_format: spec.sale_format,
+          base_product_id: baseProd ? baseProd.id : null,
+          units_per_pack: spec.units_per_pack,
+          cost_price: spec.cost_price,
+          supplier_price: spec.supplier_price,
+          customer_price: spec.customer_price,
+          preorder_price: spec.preorder_price,
+          subsidized_price: spec.cost_price,
+          waste_percentage: getDefaultWastePercentage(spec.name),
+          sort_order: spec.sort_order,
+          is_active: true,
+        };
+        db.products.push(prod);
+      } else {
+        prod.sku = spec.sku;
+        prod.name = spec.name;
+        prod.sale_format = spec.sale_format;
+        prod.base_product_id = baseProd ? baseProd.id : null;
+        prod.units_per_pack = spec.units_per_pack;
+        prod.cost_price = spec.cost_price;
+        prod.supplier_price = spec.supplier_price;
+        prod.customer_price = spec.customer_price;
+        prod.preorder_price = spec.preorder_price;
+        prod.subsidized_price = spec.cost_price;
+        prod.waste_percentage = getDefaultWastePercentage(spec.name);
+        prod.sort_order = spec.sort_order;
+        prod.is_active = true;
+      }
+
+      if (!db.product_price_history) db.product_price_history = [];
+      const existingHist = db.product_price_history.find(
+        (h) => h.product_id === prod!.id && h.effective_date === todayStr
+      );
+      if (existingHist) {
+        existingHist.cost_price = spec.cost_price;
+        existingHist.supplier_price = spec.supplier_price;
+        existingHist.customer_price = spec.customer_price;
+        existingHist.preorder_price = spec.preorder_price;
+        existingHist.subsidized_price = spec.cost_price;
+      } else {
+        db.product_price_history.push({
+          id: db.nextIds.price_history!++,
+          product_id: prod.id,
+          effective_date: todayStr,
+          cost_price: spec.cost_price,
+          supplier_price: spec.supplier_price,
+          customer_price: spec.customer_price,
+          preorder_price: spec.preorder_price,
+          subsidized_price: spec.cost_price,
+          created_at: todayStr,
+        });
+      }
+      return prod;
+    };
+
+    const canonicalSpecs = [
+      // 1) סאלוף: יח' + מארז 5
+      {
+        sku: 'SAL-1',
+        name: 'סאלוף',
+        matchPred: (p: AdminProduct) => !p.base_product_id && (p.name.trim() === 'סאלוף' || p.name.trim() === 'סלוף'),
+        sort_order: 1,
+        sale_format: 'unit' as SaleFormat,
+        units_per_pack: 1,
+        cost_price: 2.5,
+        supplier_price: 3.7,
+        customer_price: 6,
+        preorder_price: 4,
+      },
+      {
+        sku: 'SAL-P5',
+        name: 'סאלוף — מארז 5',
+        matchPred: (p: AdminProduct) => p.name.includes('סאלוף') && (p.units_per_pack === 5 || p.name.includes('5')),
+        sort_order: 2,
+        sale_format: 'pack' as SaleFormat,
+        baseSku: 'SAL-1',
+        units_per_pack: 5,
+        cost_price: 12.5,
+        supplier_price: 18.5,
+        customer_price: 27,
+        preorder_price: 22,
+      },
+      // 2) לחוח: יח' + מארז 5
+      {
+        sku: 'LAH-1',
+        name: 'לחוח',
+        matchPred: (p: AdminProduct) => !p.base_product_id && p.name.trim() === 'לחוח',
+        sort_order: 3,
+        sale_format: 'unit' as SaleFormat,
+        units_per_pack: 1,
+        cost_price: 2.5,
+        supplier_price: 3.7,
+        customer_price: 6,
+        preorder_price: 4,
+      },
+      {
+        sku: 'LAH-P5',
+        name: 'לחוח — מארז 5',
+        matchPred: (p: AdminProduct) => p.name.includes('לחוח') && (p.units_per_pack === 5 || p.name.includes('5')),
+        sort_order: 4,
+        sale_format: 'pack' as SaleFormat,
+        baseSku: 'LAH-1',
+        units_per_pack: 5,
+        cost_price: 12.5,
+        supplier_price: 18.5,
+        customer_price: 27,
+        preorder_price: 22,
+      },
+      // 3) לאפה
+      {
+        sku: 'LAF-1',
+        name: 'לאפה',
+        matchPred: (p: AdminProduct) => !p.base_product_id && p.name.trim() === 'לאפה',
+        sort_order: 5,
+        sale_format: 'unit' as SaleFormat,
+        units_per_pack: 1,
+        cost_price: 2.5,
+        supplier_price: 3.5,
+        customer_price: 6,
+        preorder_price: 4,
+      },
+      // 4) קובנה
+      {
+        sku: 'KUB-1',
+        name: 'קובנה',
+        matchPred: (p: AdminProduct) => !p.base_product_id && p.name.trim() === 'קובנה',
+        sort_order: 6,
+        sale_format: 'unit' as SaleFormat,
+        units_per_pack: 1,
+        cost_price: 20,
+        supplier_price: 29,
+        customer_price: 35,
+        preorder_price: 30,
+      },
+      // 5) קובנית
+      {
+        sku: 'KUBN-1',
+        name: 'קובנית',
+        matchPred: (p: AdminProduct) => !p.base_product_id && (p.name.trim() === 'קובנית' || p.name.trim() === 'כובנית'),
+        sort_order: 7,
+        sale_format: 'unit' as SaleFormat,
+        units_per_pack: 1,
+        cost_price: 18,
+        supplier_price: 28,
+        customer_price: 30,
+        preorder_price: 28,
+      },
+      // 6) פיתה זעתר / שום: יח' + מארז שלישייה
+      {
+        sku: 'PITA-Z-1',
+        name: 'פיתה זעתר / שום',
+        matchPred: (p: AdminProduct) => !p.base_product_id && (p.name.includes('פיתה זעתר') || p.sku === 'PITA-Z-1'),
+        sort_order: 8,
+        sale_format: 'unit' as SaleFormat,
+        units_per_pack: 1,
+        cost_price: 2.2,
+        supplier_price: 3.3,
+        customer_price: 6,
+        preorder_price: 5,
+      },
+      {
+        sku: 'PITA-Z-P3',
+        name: 'פיתה זעתר / שום — מארז 3',
+        matchPred: (p: AdminProduct) => p.sku === 'PITA-Z-P3' || (p.name.includes('זעתר') && (p.units_per_pack === 3 || p.name.includes('מארז'))),
+        sort_order: 9,
+        sale_format: 'pack' as SaleFormat,
+        baseSku: 'PITA-Z-1',
+        units_per_pack: 3,
+        cost_price: 6.6,
+        supplier_price: 10,
+        customer_price: 15,
+        preorder_price: 12,
+      },
+      // 7) פרנה קטנה
+      {
+        sku: 'FRN-S-1',
+        name: 'פרנה קטנה',
+        matchPred: (p: AdminProduct) => !p.base_product_id && (p.name.trim() === 'פרנה' || p.name.trim() === 'פרנה קטנה'),
+        sort_order: 10,
+        sale_format: 'unit' as SaleFormat,
+        units_per_pack: 1,
+        cost_price: 2.3,
+        supplier_price: 4,
+        customer_price: 6,
+        preorder_price: 4,
+      },
+      // 8) פרנה גדולה (שום / זעתר / שומשום)
+      {
+        sku: 'FRN-L-1',
+        name: 'פרנה גדולה',
+        matchPred: (p: AdminProduct) => !p.base_product_id && p.name.includes('פרנה גדולה'),
+        sort_order: 11,
+        sale_format: 'unit' as SaleFormat,
+        units_per_pack: 1,
+        cost_price: 6,
+        supplier_price: 9,
+        customer_price: 14,
+        preorder_price: 12,
+      },
+      // 9) זלביה (מארז שלישייה)
+      {
+        sku: 'ZAL-P3',
+        name: 'זלביה (מארז שלישייה)',
+        matchPred: (p: AdminProduct) => p.sku === 'ZAL-P3' || p.name.includes('מארז זלביה') || p.name.trim() === 'זלביה',
+        sort_order: 12,
+        sale_format: 'pack' as SaleFormat,
+        units_per_pack: 3,
+        cost_price: 7,
+        supplier_price: 9.5,
+        customer_price: 15,
+        preorder_price: 12,
+      },
+      // 10) ג'חנון: יח' + מגש 5
+      {
+        sku: 'JAC-1',
+        name: "ג'חנון",
+        matchPred: (p: AdminProduct) => !p.base_product_id && (p.name.trim() === "ג'חנון" || p.name.trim() === 'גחנון'),
+        sort_order: 13,
+        sale_format: 'unit' as SaleFormat,
+        units_per_pack: 1,
+        cost_price: 5,
+        supplier_price: 7,
+        customer_price: 10,
+        preorder_price: 8,
+      },
+      {
+        sku: 'JAC-T5',
+        name: "ג'חנון — מגש 5",
+        matchPred: (p: AdminProduct) => p.sku === 'JAC-T5' || (p.name.includes("ג'חנון") && p.name.includes('מגש')),
+        sort_order: 14,
+        sale_format: 'tray' as SaleFormat,
+        baseSku: 'JAC-1',
+        units_per_pack: 5,
+        cost_price: 25,
+        supplier_price: 35,
+        customer_price: 45,
+        preorder_price: 40,
+      },
+      // 11) סחוג ירוק / אדום
+      {
+        sku: 'SHUG-1',
+        name: 'סחוג ירוק / אדום',
+        matchPred: (p: AdminProduct) => !p.base_product_id && p.name.includes('סחוג'),
+        sort_order: 15,
+        sale_format: 'unit' as SaleFormat,
+        units_per_pack: 1,
+        cost_price: 8,
+        supplier_price: 15,
+        customer_price: 15,
+        preorder_price: 15,
+      },
+      // 12) חילבה 250 ג' + 500 ג'
+      {
+        sku: 'HIL-250',
+        name: "חילבה 250 ג'",
+        matchPred: (p: AdminProduct) => p.name.includes('חילבה') && p.name.includes('250'),
+        sort_order: 16,
+        sale_format: 'unit' as SaleFormat,
+        units_per_pack: 1,
+        cost_price: 5,
+        supplier_price: 12,
+        customer_price: 12,
+        preorder_price: 12,
+      },
+      {
+        sku: 'HIL-500',
+        name: "חילבה 500 ג'",
+        matchPred: (p: AdminProduct) => p.name.includes('חילבה') && p.name.includes('500'),
+        sort_order: 17,
+        sale_format: 'unit' as SaleFormat,
+        units_per_pack: 1,
+        cost_price: 8,
+        supplier_price: 20,
+        customer_price: 20,
+        preorder_price: 20,
+      },
+      // 13) פיתות פלאפל (מארז 10 יח')
+      {
+        sku: 'FAL-P10',
+        name: "פיתות פלאפל (מארז 10 יח')",
+        matchPred: (p: AdminProduct) => p.name.includes('פלאפל'),
+        sort_order: 18,
+        sale_format: 'pack' as SaleFormat,
+        units_per_pack: 10,
+        cost_price: 10,
+        supplier_price: 18,
+        customer_price: 18,
+        preorder_price: 18,
+      },
+    ];
+
+    const keptIds = new Set<number>();
+    for (const spec of canonicalSpecs) {
+      const p = ensureProduct(spec);
+      keptIds.add(p.id);
+    }
+
+    // השבתת מארזים כפולים/ישנים שאינם חלק מ-13 פריטי המחירון הקנוני (מבלי למחוק שורות היסטוריות)
+    const legacySkusToDeactivate = new Set([
+      'SAL-P3',
+      'LAH-P3',
+      'ZAL-1',
+      'FRN-S-P3',
+      'FRN-L-P2',
+      'PITA-G-1',
+      'PITA-G-P3',
+      'PITA-S-P3',
+    ]);
+    for (const p of db.products) {
+      if (!keptIds.has(p.id) && (legacySkusToDeactivate.has((p.sku || '').toUpperCase()) || p.name.includes('מארז פיתה שומשום') || p.name.includes('מארז לחם שום'))) {
+        p.is_active = false;
+        p.sort_order = 900 + p.id;
+      }
+    }
+
+    // העברת הזמנות "אליה כהן" מהקטגוריה "מסובסדות" אל "מכירות מיוחדות" (חשבון חודשי נפרד ללא סבסוד)
+    for (const ord of db.orders) {
+      const rName = String(ord.recipient_name || '').trim();
+      if (ord.order_type === 'charity' && rName.includes('אליה כהן')) {
+        ord.order_type = 'special';
+        ord.special_event_label = 'חשבון חודשי — אליה כהן';
+        ord.subsidized_entity_id = null;
+      }
+    }
+
+    db.catalogExactV239 = true;
     dbMutated = true;
   }
 

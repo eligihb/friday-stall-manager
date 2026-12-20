@@ -28,6 +28,7 @@ import {
   computeSubsidySettlement,
   loadRecurringTemplates,
   loadSubsidyPricingConfig,
+  parseKollelNamesLines,
   saveRecurringTemplates,
   type RecurringSubsidizedTemplate,
   type SubsidyPricingConfig,
@@ -127,6 +128,8 @@ export function CharityOrdersPage() {
   const [allCharityOrders, setAllCharityOrders] = useState<Order[]>([]);
   const [settlementScope, setSettlementScope] = useState<'week' | 'month'>('week');
   const [seedingRecurring, setSeedingRecurring] = useState(false);
+  const [kollelNamesInput, setKollelNamesInput] = useState('');
+  const [applyingKollelNames, setApplyingKollelNames] = useState(false);
   const [showRecurringList, setShowRecurringList] = useState(false);
   const [freeTextModalOpen, setFreeTextModalOpen] = useState(() => {
     try {
@@ -280,6 +283,57 @@ export function CharityOrdersPage() {
     },
     [products, overview, recurringTemplates, orders, loadData]
   );
+
+  const handleApplyKollelNamesInPlace = async () => {
+    const parsedNames = parseKollelNamesLines(kollelNamesInput);
+    if (parsedNames.length === 0) {
+      setError('יש להדביק לפחות שם אחד (שורה מתחת לשורה)');
+      return;
+    }
+    // איתור 10 משבצות הכולל (001..010) בשבוע הנבחר — החלפת שמות במקום בלי לשכפל הזמנות ובלי לשנות כמויות!
+    const kollelOrders = orders
+      .filter(
+        (o) =>
+          o.status !== 'cancelled' &&
+          o.status !== 'deleted_by_vendor' &&
+          (String(o.recurring_template_id || '').startsWith('kollel-') ||
+            /^\d{3}$/.test(String(o.recipient_name || '').trim()))
+      )
+      .sort((a, b) =>
+        String(a.recurring_template_id || a.recipient_name).localeCompare(
+          String(b.recurring_template_id || b.recipient_name)
+        )
+      );
+
+    if (kollelOrders.length === 0) {
+      setError('לא נמצאו משבצות כולל (001–010) לשבוע זה — לחץ קודם על "טען הזמנות קבועות לשבוע זה"');
+      return;
+    }
+
+    setApplyingKollelNames(true);
+    setError('');
+    try {
+      const countToUpdate = Math.min(parsedNames.length, kollelOrders.length);
+      for (let i = 0; i < countToUpdate; i++) {
+        const ord = kollelOrders[i];
+        const realName = parsedNames[i];
+        await apiFetch(`/api/orders/${ord.id}`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            recipient_name: realName,
+          }),
+        });
+      }
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+      setKollelNamesInput('');
+      await loadData();
+      showToast(`✓ עודכנו ${countToUpdate} שמות אברכים במקום (ללא שכפול וללא שינוי כמויות למאפייה)`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה בעדכון שמות הכולל');
+    } finally {
+      setApplyingKollelNames(false);
+    }
+  };
 
   // חידוש אוטומטי בכל מעבר לתאריך יום שישי חדש (ללא כפילויות)
   useEffect(() => {
@@ -761,10 +815,10 @@ export function CharityOrdersPage() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="text-sm font-extrabold text-slate-900">
-              סיכום סבסוד וקיזוז — משלם מרוכז: {subsidyPricing.defaultPayerName || 'יאיר שרפי'}
+              מודל יאיר שרפי — משלם מרוכז אחד (כולל + משפחות)
             </div>
             <div className="text-xs text-slate-500">
-              10 אברכים + 2 משפחות · קיזוז מול {subsidyPricing.ownerOffsetName || 'אליה'}
+              10 מארזי כולל מראש (001–010) + משפחות מתחדשות · תקבולים מופרדים מהרווח הרגיל
             </div>
           </div>
 
@@ -823,12 +877,43 @@ export function CharityOrdersPage() {
 
           <div className="rounded-xl bg-purple-50 border border-purple-300 p-3">
             <div className="text-[11px] font-extrabold text-purple-900">
-              הפרש סבסוד לקיזוז מול {subsidyPricing.ownerOffsetName || 'אליה'}
+              עלות סבסוד מופרדת בדו״ח רווח והפסד
             </div>
             <div className="text-xl font-extrabold text-purple-900 mt-0.5">
-              {formatILS(settlementSummary.offsetWithOwner)}
+              {formatILS(settlementSummary.totalCost)}
             </div>
-            <div className="text-[10px] text-purple-700">סה״כ עלות פחות סה״כ לחיוב</div>
+            <div className="text-[10px] text-purple-700">מופחתת בנפרד — לא מעוותת רווח מכירות רגיל</div>
+          </div>
+        </div>
+
+        {/* תיבת הדבקת שמות לכולל (001..010) — מחליפה שמות זמניים במקום בלי לשכפל הזמנות ובלי לשנות כמויות */}
+        <div className="pt-3 border-t border-[#F1E6D8] space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-extrabold text-slate-900">
+                החלפת שמות זמניים לכולל (001–010) — שורה מתחת לשורה
+              </div>
+              <div className="text-[11px] text-slate-500">
+                הדבק רשימת שמות (למשל יעקב פרטוש, אברהם אבהר, ניסן רחמים) — השמות יחליפו את 001–010 במקום בלי לשכפל הזמנות ובלי לשנות כמויות למאפייה.
+              </div>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+            <textarea
+              rows={3}
+              value={kollelNamesInput}
+              onChange={(e) => setKollelNamesInput(e.target.value)}
+              placeholder={'יעקב פרטוש\nאברהם אבהר\nניסן רחמים'}
+              className="sm:col-span-9 px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-semibold leading-relaxed"
+            />
+            <button
+              type="button"
+              disabled={applyingKollelNames || !kollelNamesInput.trim()}
+              onClick={() => void handleApplyKollelNamesInPlace()}
+              className="sm:col-span-3 py-2.5 px-3 rounded-xl bg-[#1E242B] hover:bg-slate-800 disabled:opacity-45 text-white text-xs font-extrabold"
+            >
+              {applyingKollelNames ? 'מעדכן...' : 'החלף שמות (001–010)'}
+            </button>
           </div>
         </div>
       </div>

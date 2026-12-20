@@ -1,19 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Flame, Share2, Link2, Check, Printer, Copy } from 'lucide-react';
+import { Flame, Share2, Link2, Check, Printer } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { formatFridayLabel, formatILS } from '../lib/format';
-import { buildClassicMenuRows, formatClassicMenuWhatsAppText } from '../lib/classicMenuFormat';
+import { formatFridayLabel } from '../lib/format';
+import { buildClassicMenuRows } from '../lib/classicMenuFormat';
 import { useFriday } from '../context/FridayContext';
-import {
-  buildDigitalMenuUrl,
-  buildWhatsAppShareUrl,
-} from '../lib/whatsappFormat';
-import {
-  SALE_FORMAT_LABELS,
-  isProductActiveForPricingMode,
-  isProductVisibleToCustomers,
-  loadStorefrontConfig,
-} from '../lib/storefrontConfig';
+import { buildDigitalMenuUrl } from '../lib/whatsappFormat';
+import { isProductVisibleToCustomers, loadStorefrontConfig } from '../lib/storefrontConfig';
+import { WhatsAppShareModal } from '../components/WhatsAppShareModal';
 import type { AdminProduct, BusinessSettings } from '../types';
 
 export function FlyerPage() {
@@ -21,10 +14,8 @@ export function FlyerPage() {
   const [products, setProducts] = useState<AdminProduct[]>([]);
   const [settings, setSettings] = useState<BusinessSettings | undefined>(undefined);
   const [storefrontCfg, setStorefrontCfg] = useState(() => loadStorefrontConfig());
-  const [sharing, setSharing] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
-  const [copiedMenuText, setCopiedMenuText] = useState(false);
-  const [shareNote, setShareNote] = useState('');
+  const [shareModalOpen, setShareModalOpen] = useState(false);
 
   useEffect(() => {
     setStorefrontCfg(loadStorefrontConfig());
@@ -32,7 +23,7 @@ export function FlyerPage() {
       apiFetch<{ products: AdminProduct[] }>('/api/products'),
       apiFetch<{ settings: BusinessSettings }>('/api/settings'),
     ]).then(([pRes, sRes]) => {
-      setProducts(pRes.products);
+      setProducts(pRes.products || []);
       setSettings(sRes.settings);
     });
   }, []);
@@ -40,9 +31,7 @@ export function FlyerPage() {
   const visibleProducts = useMemo(
     () =>
       products.filter(
-        (p) =>
-          isProductActiveForPricingMode(p, storefrontCfg.catalogPricingMode) &&
-          isProductVisibleToCustomers(p.id, storefrontCfg)
+        (p) => p.is_active && isProductVisibleToCustomers(p.id, storefrontCfg)
       ),
     [products, storefrontCfg]
   );
@@ -50,133 +39,47 @@ export function FlyerPage() {
   const bizName = settings?.business_name || 'דוכן שישי תימני';
   const menuUrl = buildDigitalMenuUrl();
   const classicRows = useMemo(() => buildClassicMenuRows(visibleProducts), [visibleProducts]);
-  const shareText = useMemo(
-    () =>
-      formatClassicMenuWhatsAppText(classicRows, {
-        businessName: bizName,
-        address: settings?.business_address,
-        pickupHours: '08:00–13:00',
-        menuUrl,
-      }),
-    [classicRows, bizName, settings, menuUrl]
-  );
-
-  const formatFlyerPrice = (p: AdminProduct) => {
-    if (p.preorder_price < p.customer_price && p.preorder_price > 0) {
-      return `${formatILS(p.preorder_price)} (במקום ${formatILS(p.customer_price)})`;
-    }
-    return formatILS(p.customer_price);
-  };
-
-  const renderFlyerPngBlob = async (): Promise<Blob | null> => {
-    const rowsCount = Math.max(1, visibleProducts.length);
-    const canvas = document.createElement('canvas');
-    const width = 900;
-    const height = Math.max(1050, 420 + rowsCount * 68);
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
-
-    ctx.fillStyle = '#FAF3E8';
-    ctx.fillRect(0, 0, width, height);
-
-    ctx.fillStyle = '#2B1B12';
-    ctx.fillRect(0, 0, width, 260);
-
-    ctx.textAlign = 'center';
-    ctx.direction = 'rtl';
-
-    ctx.fillStyle = '#FEF3C7';
-    ctx.font = 'bold 52px serif';
-    ctx.fillText(bizName, width / 2, 110);
-
-    ctx.fillStyle = '#FCD34D';
-    ctx.font = 'bold 28px sans-serif';
-    ctx.fillText(`מחירון יום שישי · ${formatFridayLabel(fridayDate)}`, width / 2, 175);
-
-    ctx.fillStyle = '#FDE68A';
-    ctx.font = '600 22px sans-serif';
-    ctx.fillText('מחירי מכירה מוקדמת תקפים להזמנות עד יום חמישי בשעה 24:00', width / 2, 222);
-
-    let y = 315;
-    for (const p of visibleProducts) {
-      ctx.fillStyle = '#FFFFFF';
-      ctx.beginPath();
-      ctx.roundRect(60, y - 28, width - 120, 56, 14);
-      ctx.fill();
-
-      const fmt = p.sale_format || 'unit';
-      const units = p.units_per_pack || 1;
-      const fmtSuffix =
-        fmt !== 'unit' || units > 1 ? ` (${SALE_FORMAT_LABELS[fmt]} ×${units})` : '';
-
-      ctx.fillStyle = '#1E242B';
-      ctx.font = 'bold 25px sans-serif';
-      ctx.textAlign = 'right';
-      ctx.fillText(`${p.name}${fmtSuffix}`, width - 90, y + 8);
-
-      ctx.fillStyle = '#C85A17';
-      ctx.font = 'bold 26px sans-serif';
-      ctx.textAlign = 'left';
-      ctx.fillText(formatFlyerPrice(p), 90, y + 8);
-
-      y += 66;
-    }
-
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#4A2816';
-    ctx.font = 'bold 24px sans-serif';
-    ctx.fillText('להזמנה מהירה אונליין — לחצו על הקישור בהודעה', width / 2, height - 45);
-
-    return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob), 'image/png'));
-  };
-
-  const handleShareFlyerDirect = async () => {
-    setSharing(true);
-    setShareNote('');
-    try {
-      const blob = await renderFlyerPngBlob();
-      if (blob && navigator.share) {
-        const file = new File([blob], 'friday-menu-flyer.png', { type: 'image/png' });
-        const navAny = navigator as Navigator & {
-          canShare?: (data: ShareData) => boolean;
-        };
-        if (navAny.canShare && navAny.canShare({ files: [file] })) {
-          await navigator.share({
-            files: [file],
-            title: bizName,
-            text: shareText,
-          });
-          setShareNote('הפלייר שותף בהצלחה ✓');
-          return;
-        }
-        await navigator.share({
-          title: bizName,
-          text: shareText,
-          url: menuUrl,
-        });
-        setShareNote('הקישור שותף בהצלחה ✓');
-        return;
-      }
-      window.open(buildWhatsAppShareUrl(shareText), '_blank', 'noopener,noreferrer');
-    } catch (err) {
-      if ((err as Error)?.name !== 'AbortError') {
-        window.open(buildWhatsAppShareUrl(shareText), '_blank', 'noopener,noreferrer');
-      }
-    } finally {
-      setSharing(false);
-    }
-  };
 
   const handleCopyLink = async () => {
-    await navigator.clipboard.writeText(menuUrl);
+    await navigator.clipboard.writeText(menuUrl).catch(() => {});
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 1800);
   };
 
   return (
-    <div className="max-w-md mx-auto space-y-4">
+    <div className="max-w-lg mx-auto space-y-4">
+      {/* סרגל פעולות בראש המסך (נוח למובייל) */}
+      <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3 space-y-2 print:hidden">
+        <button
+          type="button"
+          onClick={() => setShareModalOpen(true)}
+          className="w-full min-h-[46px] py-2.5 px-4 rounded-xl bg-[#25D366] hover:bg-[#1EB958] text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-sm active:scale-[0.99]"
+        >
+          <Share2 className="w-4 h-4" />
+          <span>שתף לוואטסאפ</span>
+        </button>
+
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={handleCopyLink}
+            className="py-2.5 px-3 rounded-xl bg-[#FAF6F0] hover:bg-[#FFF7ED] border border-[#E8D5BE] text-[#8A330B] font-extrabold text-xs flex items-center justify-center gap-1.5"
+          >
+            {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Link2 className="w-3.5 h-3.5" />}
+            <span>{copiedLink ? 'הועתק ✓' : 'העתק קישור'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="py-2.5 px-3 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white font-extrabold text-xs flex items-center justify-center gap-1.5"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>הדפסת מחירון</span>
+          </button>
+        </div>
+      </div>
+
+      {/* כרטיס המחירון המעוצב ב-4 עמודות קבועות: מוצר | יח' | מארז | הזמנה מוקדמת */}
       <div className="rounded-3xl overflow-hidden border border-[#D9B68C] bg-[#FAF3E8]">
         <div className="px-5 py-5 text-center text-white bg-[#2B1B12] space-y-2">
           <div className="w-10 h-10 mx-auto rounded-xl bg-[#C85A17] flex items-center justify-center">
@@ -193,21 +96,34 @@ export function FlyerPage() {
           )}
         </div>
 
-        <div className="p-4 space-y-3 text-sm">
-          {/* תצוגת מחירון קלאסי עם נקודות והפרדת "/" */}
-          <div className="bg-white rounded-2xl border border-[#DFC3A0] p-4 space-y-2 text-xs">
-            {classicRows.map((row) => (
-              <div key={row.key} className="flex items-baseline gap-1.5">
-                <span className="font-extrabold text-slate-900 shrink-0">{row.label}</span>
-                <span className="flex-1 border-b border-dotted border-[#B89872] mx-1" />
-                <span className="font-extrabold text-sm text-[#C85A17] tabular-nums shrink-0">
-                  {row.priceText}
-                  {row.preorderNote && (
-                    <span className="text-[10px] text-emerald-700 mr-1">({row.preorderNote})</span>
-                  )}
-                </span>
-              </div>
-            ))}
+        <div className="p-3.5 space-y-3">
+          <div className="bg-white rounded-2xl border border-[#DFC3A0] overflow-hidden">
+            <table className="w-full text-right text-xs border-collapse tabular-nums">
+              <thead>
+                <tr className="bg-[#F3E9DC] text-[#4A2816] border-b border-[#DFC3A0] font-extrabold">
+                  <th className="py-2.5 px-3">מוצר</th>
+                  <th className="py-2.5 px-2 text-center whitespace-nowrap">יח׳</th>
+                  <th className="py-2.5 px-2 text-center whitespace-nowrap">מארז</th>
+                  <th className="py-2.5 px-2 text-center whitespace-nowrap text-emerald-800">הזמנה מוקדמת</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F3E9DC]">
+                {classicRows.map((row) => (
+                  <tr key={row.key}>
+                    <td className="py-2.5 px-3 font-extrabold text-slate-900">{row.label}</td>
+                    <td className="py-2.5 px-2 text-center font-bold text-slate-700 whitespace-nowrap">
+                      <span dir="ltr">{row.unitPrice}</span>
+                    </td>
+                    <td className="py-2.5 px-2 text-center font-bold text-[#8A330B] whitespace-nowrap">
+                      <span dir="ltr">{row.packPrice}</span>
+                    </td>
+                    <td className="py-2.5 px-2 text-center font-extrabold text-emerald-700 whitespace-nowrap">
+                      <span dir="ltr">{row.preorderPrice}</span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
 
           <div className="text-center text-[11px] font-extrabold text-[#6D280B] pt-1">
@@ -216,53 +132,7 @@ export function FlyerPage() {
         </div>
       </div>
 
-      <div className="space-y-2 print:hidden">
-        <button
-          type="button"
-          disabled={sharing}
-          onClick={handleShareFlyerDirect}
-          className="w-full min-h-[48px] py-3 px-4 rounded-2xl bg-[#25D366] hover:bg-[#1EB958] text-white font-extrabold text-sm flex items-center justify-center gap-2 active:scale-[0.99]"
-        >
-          <Share2 className="w-4 h-4" />
-          <span>{sharing ? 'מכין פלייר לשיתוף...' : 'שתף מחירון מעוצב לוואטסאפ'}</span>
-        </button>
-
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="py-2.5 px-3 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white font-extrabold text-xs flex items-center justify-center gap-1.5"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            <span>הדפסת מחירון</span>
-          </button>
-          <button
-            type="button"
-            onClick={async () => {
-              await navigator.clipboard.writeText(shareText).catch(() => {});
-              setCopiedMenuText(true);
-              setTimeout(() => setCopiedMenuText(false), 1800);
-            }}
-            className="py-2.5 px-3 rounded-xl bg-white border border-[#E8D5BE] text-slate-800 font-extrabold text-xs flex items-center justify-center gap-1.5"
-          >
-            {copiedMenuText ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-            <span>{copiedMenuText ? 'הטקסט הועתק!' : 'העתק טקסט לוואטסאפ'}</span>
-          </button>
-        </div>
-
-        <button
-          type="button"
-          onClick={handleCopyLink}
-          className="w-full py-2.5 px-4 rounded-xl bg-white border border-[#E8D5BE] text-[#8A330B] font-extrabold text-xs flex items-center justify-center gap-1.5"
-        >
-          {copiedLink ? <Check className="w-4 h-4 text-emerald-600" /> : <Link2 className="w-4 h-4" />}
-          <span>{copiedLink ? 'קישור התפריט הועתק!' : 'העתק קישור לתפריט הלקוחות'}</span>
-        </button>
-
-        {shareNote && (
-          <div className="text-center text-xs font-bold text-emerald-700">{shareNote}</div>
-        )}
-      </div>
+      <WhatsAppShareModal open={shareModalOpen} onClose={() => setShareModalOpen(false)} />
     </div>
   );
 }

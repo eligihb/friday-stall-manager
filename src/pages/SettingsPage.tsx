@@ -879,6 +879,60 @@ export function SettingsPage() {
               />
             </div>
 
+            {/* עריכת תבנית הודעת וואטסאפ ללקוחות + תצוגה מקדימה חיה */}
+            <div className="pt-2 border-t border-[#F1E6D8] space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-extrabold text-slate-700">
+                  תבנית הודעת וואטסאפ לשליחה ללקוחות (קישור להזמנה)
+                </label>
+                {isSuperAdmin && (
+                  <div className="flex items-center gap-1 text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setStorefrontCfg({
+                          ...storefrontCfg,
+                          menuShareTemplate: `${storefrontCfg.menuShareTemplate || ''}\n{שם_עסק}`,
+                        })
+                      }
+                      className="px-2 py-0.5 rounded bg-[#FAF6F0] border border-[#E8D5BE] font-bold text-slate-700 hover:bg-[#FFF7ED]"
+                    >
+                      + {'{שם_עסק}'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setStorefrontCfg({
+                          ...storefrontCfg,
+                          menuShareTemplate: `${storefrontCfg.menuShareTemplate || ''}\n{קישור}`,
+                        })
+                      }
+                      className="px-2 py-0.5 rounded bg-[#FAF6F0] border border-[#E8D5BE] font-bold text-slate-700 hover:bg-[#FFF7ED]"
+                    >
+                      + {'{קישור}'}
+                    </button>
+                  </div>
+                )}
+              </div>
+              <textarea
+                rows={4}
+                disabled={!isSuperAdmin}
+                value={storefrontCfg.menuShareTemplate}
+                onChange={(e) =>
+                  setStorefrontCfg({ ...storefrontCfg, menuShareTemplate: e.target.value })
+                }
+                className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:bg-slate-100 disabled:text-slate-500 text-xs font-semibold leading-relaxed"
+              />
+              <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-1">
+                <div className="text-[10px] font-extrabold text-emerald-900">תצוגה מקדימה חיה בוואטסאפ:</div>
+                <pre className="whitespace-pre-wrap font-sans text-xs text-slate-800 leading-relaxed">
+                  {(storefrontCfg.menuShareTemplate || '')
+                    .replace(/\{שם_עסק\}/g, settings.business_name || 'דוכן שישי תימני')
+                    .replace(/\{קישור\}/g, `${window.location.origin}${window.location.pathname}#/menu`)}
+                </pre>
+              </div>
+            </div>
+
             {isSuperAdmin && (
               <div className="flex justify-end pt-1">
                 <button

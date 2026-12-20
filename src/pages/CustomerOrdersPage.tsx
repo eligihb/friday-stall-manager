@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
-import { Plus, Minus, Search, ChevronDown, ChevronUp, LayoutGrid, List, ArrowDownWideNarrow, RefreshCw, Zap, Trash2, X, Edit3, Share2, Sparkles, RotateCcw, History } from 'lucide-react';
+import { Plus, Minus, Search, ChevronDown, ChevronUp, LayoutGrid, List, ArrowDownWideNarrow, RefreshCw, Trash2, X, Edit3, Share2, Sparkles, RotateCcw, History, Eye, CheckCircle2 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { ensureInitialCloudHydration } from '../lib/supabaseSync';
 import { isProductActiveForPricingMode } from '../lib/storefrontConfig';
@@ -70,7 +70,19 @@ export function CustomerOrdersPage() {
     }
     return 'all';
   });
-  const [statusFilter, setStatusFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState(() => {
+    try {
+      const preset = sessionStorage.getItem('fsm_orders_initial_status');
+      if (preset) {
+        sessionStorage.removeItem('fsm_orders_initial_status');
+        return preset;
+      }
+    } catch {
+      // ignore
+    }
+    return '';
+  });
+  const [viewOrder, setViewOrder] = useState<Order | null>(null);
   const [viewMode, setViewMode] = useState<'list' | 'cards'>('list');
   const [quickAdminOpen, setQuickAdminOpen] = useState(false);
   const [sortBy, setSortBy] = useState<'newest' | 'amount_desc' | 'amount_asc'>('newest');
@@ -995,15 +1007,35 @@ export function CustomerOrdersPage() {
                   ? buildWhatsAppShareUrl(formatOrderWhatsApp(o, bizSettings), resolvedPhone)
                   : '';
 
+                const rowStatusTint = isInactive
+                  ? 'opacity-60 grayscale bg-slate-50 border-r-4 border-r-slate-300'
+                  : o.status === 'pending' || o.status === 'awaiting_approval'
+                  ? 'bg-amber-50/70 hover:bg-amber-50 border-r-4 border-r-amber-400'
+                  : o.status === 'received'
+                  ? 'bg-sky-50/70 hover:bg-sky-50 border-r-4 border-r-sky-500'
+                  : o.status === 'ready'
+                  ? 'bg-emerald-50/75 hover:bg-emerald-50 border-r-4 border-r-emerald-500'
+                  : o.status === 'delivered'
+                  ? 'bg-slate-100/75 hover:bg-slate-100 border-r-4 border-r-slate-400'
+                  : 'hover:bg-[#FFFBF5]';
+
+                const nextStepAction: { status: OrderStatus; label: string; cls: string } | null = isInactive
+                  ? null
+                  : o.status === 'pending' || o.status === 'awaiting_approval'
+                  ? { status: 'received', label: 'אשר ✓', cls: 'bg-sky-600 hover:bg-sky-700 text-white' }
+                  : o.status === 'received'
+                  ? { status: 'ready', label: 'סמן מוכן', cls: 'bg-emerald-600 hover:bg-emerald-700 text-white' }
+                  : o.status === 'ready'
+                  ? { status: 'delivered', label: 'נמסר ✓', cls: 'bg-slate-800 hover:bg-slate-900 text-white' }
+                  : null;
+
                 return (
                   <div
                     key={o.id}
-                    onClick={() => openEditModal(o)}
-                    className={`px-3.5 py-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 hover:bg-[#FFFBF5] cursor-pointer transition-colors ${
-                      isInactive ? 'opacity-60 grayscale bg-slate-50' : ''
-                    }`}
+                    onClick={() => setViewOrder(o)}
+                    className={`px-3.5 py-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 cursor-pointer transition-colors ${rowStatusTint}`}
                   >
-                    {/* צד ימין: מספר, שם, סוג, מקור (ידני/אוטומטי) ופריטים */}
+                    {/* צד ימין: מספר, שם, סוג, סטטוס ופריטים */}
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="text-[11px] font-bold text-slate-400 tabular-nums">
@@ -1026,6 +1058,9 @@ export function CustomerOrdersPage() {
                         <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${typeInfo.cls}`}>
                           {typeInfo.label}
                         </span>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-white/90 border border-slate-200 text-slate-700">
+                          {ORDER_STATUS_LABELS[o.status]}
+                        </span>
                         <span
                           className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
                             isAuto
@@ -1041,14 +1076,36 @@ export function CustomerOrdersPage() {
                       </div>
                     </div>
 
-                    {/* צד שמאל: סכום + כפתורי פעולה מהירים (סטטוס תשלום, עריכה, וואטסאפ, מחיקה) */}
+                    {/* צד שמאל: פעולות ראשיות (1. אישור/עדכון סטטוס מהיר, 2. הצגה) + תשלום + פעולות משניות (עריכה, וואטסאפ, מחיקה) */}
                     <div
-                      className="flex items-center gap-1.5 shrink-0 tabular-nums"
+                      className="flex items-center gap-1.5 shrink-0 tabular-nums flex-wrap"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <span className="font-extrabold text-sm text-slate-900 ml-1">
                         {o.order_type === 'charity' || isInactive ? '₪0' : formatILS(effTotal)}
                       </span>
+
+                      {nextStepAction && (
+                        <button
+                          type="button"
+                          onClick={() => void handleCycleStatus(o, nextStepAction.status)}
+                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 transition-colors ${nextStepAction.cls}`}
+                          title="אישור / קידום סטטוס מהיר"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>{nextStepAction.label}</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => setViewOrder(o)}
+                        className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-[#FAF6F0] border border-[#E8D5BE] text-slate-800 text-[11px] font-extrabold inline-flex items-center gap-1"
+                        title="הצגת פרטי ההזמנה לקריאה בלבד"
+                      >
+                        <Eye className="w-3.5 h-3.5 text-[#C85A17]" />
+                        <span>הצגה</span>
+                      </button>
 
                       {isInactive ? (
                         <span className="px-2 py-1 rounded-lg bg-slate-200 text-slate-700 text-[11px] font-bold">
@@ -1072,7 +1129,7 @@ export function CustomerOrdersPage() {
                       <button
                         type="button"
                         onClick={() => openEditModal(o)}
-                        className="p-1.5 rounded-lg bg-[#FAF6F0] hover:bg-slate-100 border border-[#E8D5BE] text-slate-700"
+                        className="p-1.5 rounded-lg bg-[#FAF6F0] hover:bg-slate-100 border border-[#E8D5BE] text-slate-500"
                         title="עריכה"
                       >
                         <Edit3 className="w-3.5 h-3.5" />
@@ -1093,7 +1150,7 @@ export function CustomerOrdersPage() {
                       <button
                         type="button"
                         onClick={() => setConfirmTableDeleteOrder(o)}
-                        className="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700"
+                        className="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-600"
                         title="מחק הזמנה"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -1718,6 +1775,123 @@ export function CustomerOrdersPage() {
             )}
           </div>
         </form>
+      </BottomSheet>
+
+      {/* חלונית צפייה מפורטת לקריאה בלבד (ללא עריכה בטעות — עריכה רק בלחיצה יזומה על "עריכה") */}
+      <BottomSheet
+        open={Boolean(viewOrder)}
+        onClose={() => setViewOrder(null)}
+        title={viewOrder ? `הזמנה #${viewOrder.id} — ${viewOrder.recipient_name}` : ''}
+        subtitle={
+          viewOrder
+            ? `${formatFridayLabel(viewOrder.friday_date)} · ${ORDER_STATUS_LABELS[viewOrder.status]}`
+            : undefined
+        }
+        maxWidthClass="md:max-w-lg"
+      >
+        {viewOrder && (() => {
+          const eff = computeEffectiveOrderTotal(viewOrder);
+          const isInact = viewOrder.status === 'cancelled' || viewOrder.status === 'deleted_by_vendor';
+          const nextSt: { status: OrderStatus; label: string } | null = isInact
+            ? null
+            : viewOrder.status === 'pending' || viewOrder.status === 'awaiting_approval'
+            ? { status: 'received', label: 'אשר הזמנה ✓' }
+            : viewOrder.status === 'received'
+            ? { status: 'ready', label: 'סמן כמוכן למסירה' }
+            : viewOrder.status === 'ready'
+            ? { status: 'delivered', label: 'סמן כנמסר ✓' }
+            : null;
+          return (
+            <div className="space-y-4 text-xs">
+              <div className="grid grid-cols-2 gap-2 tabular-nums">
+                <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE]">
+                  <div className="text-slate-500">סטטוס</div>
+                  <div className="font-extrabold text-slate-900 mt-0.5">
+                    {ORDER_STATUS_LABELS[viewOrder.status]}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE]">
+                  <div className="text-slate-500">סה״כ / שולם</div>
+                  <div className="font-extrabold text-[#C85A17] mt-0.5">
+                    {viewOrder.order_type === 'charity' ? 'מסובסד (₪0)' : `${formatILS(eff)} · שולם ${formatILS(viewOrder.paid_amount)}`}
+                  </div>
+                </div>
+              </div>
+
+              <div className="border border-[#E8D5BE] rounded-2xl divide-y divide-[#F1E6D8] overflow-hidden">
+                {viewOrder.items.map((it) => (
+                  <div key={it.id} className="px-3.5 py-2.5 bg-white flex items-center justify-between gap-2 tabular-nums">
+                    <div>
+                      <span className="font-extrabold text-slate-900">{it.quantity}×</span>{' '}
+                      <span className="font-bold text-slate-800">{it.product_name}</span>
+                    </div>
+                    <div className="font-bold text-slate-700">
+                      {formatILS(it.unit_price_snapshot)} × {it.quantity} = {formatILS(it.unit_price_snapshot * it.quantity)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {viewOrder.credit_discount > 0 && (
+                <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 font-bold tabular-nums">
+                  הנחת מנהל: -{formatILS(viewOrder.credit_discount)}
+                  {(viewOrder.discount_percent ?? 0) > 0 ? ` (${viewOrder.discount_percent}%)` : ''}
+                  {viewOrder.manager_discount_note ? ` · ${viewOrder.manager_discount_note}` : ''}
+                </div>
+              )}
+
+              {viewOrder.notes && (
+                <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 font-semibold">
+                  הערות: {viewOrder.notes}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F1E6D8]">
+                <div className="flex items-center gap-2">
+                  {nextSt && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void handleCycleStatus(viewOrder, nextSt.status);
+                        setViewOrder({ ...viewOrder, status: nextSt.status });
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold inline-flex items-center gap-1.5"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>{nextSt.label}</span>
+                    </button>
+                  )}
+                  {!isInact && viewOrder.order_type !== 'charity' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = viewOrder;
+                        setViewOrder(null);
+                        setPayOrder(target);
+                      }}
+                      className="px-3 py-2 rounded-xl bg-white border border-[#E8D5BE] hover:bg-[#FAF6F0] text-slate-800 font-bold"
+                    >
+                      עדכון תשלום
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = viewOrder;
+                    setViewOrder(null);
+                    openEditModal(target);
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white font-extrabold inline-flex items-center gap-1.5"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>עריכה</span>
+                </button>
+              </div>
+            </div>
+          );
+        })()}
       </BottomSheet>
 
       {/* חלונית תשלום מהיר */}

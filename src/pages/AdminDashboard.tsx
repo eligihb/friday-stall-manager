@@ -11,6 +11,11 @@ import {
   Flame,
   Wallet,
   CheckCircle2,
+  Share2,
+  TrendingUp,
+  Clock,
+  PackageCheck,
+  Truck,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { computeEffectiveOrderTotal, formatFridayLabel, formatILS } from '../lib/format';
@@ -21,6 +26,7 @@ import { useFriday } from '../context/FridayContext';
 import { useAuth } from '../context/AuthContext';
 import { FridaySelector } from '../components/FridaySelector';
 import { QuickAdminOrderModal } from '../components/QuickAdminOrderModal';
+import { WhatsAppShareModal } from '../components/WhatsAppShareModal';
 import type { AdminTab } from '../components/Layout';
 import type { AdminProduct, Order } from '../types';
 
@@ -39,6 +45,7 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [newOrderOpen, setNewOrderOpen] = useState(false);
+  const [waShareOpen, setWaShareOpen] = useState(false);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -83,6 +90,10 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
 
     const totalOrders = orders.length;
     const specialOrdersCount = orders.filter((o) => o.order_type === 'special').length;
+    const pendingCount = orders.filter((o) => o.status === 'pending' || o.status === 'awaiting_approval').length;
+    const receivedCount = orders.filter((o) => o.status === 'received').length;
+    const readyCount = orders.filter((o) => o.status === 'ready').length;
+    const deliveredCount = orders.filter((o) => o.status === 'delivered').length;
 
     let unitsToBake = 0;
     for (const o of orders) {
@@ -108,6 +119,10 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
       openingCash: reg.openingTotal || 0,
       totalOrders,
       specialOrdersCount,
+      pendingCount,
+      receivedCount,
+      readyCount,
+      deliveredCount,
       unitsToBake,
       expectedRevenue,
       collectedAmount,
@@ -115,6 +130,15 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
       collectionPct,
     };
   }, [orders, products, fridayDate]);
+
+  const openOrdersWithStatus = (status: 'pending' | 'received' | 'ready' | 'delivered') => {
+    try {
+      sessionStorage.setItem('fsm_orders_initial_status', status);
+    } catch {
+      // ignore
+    }
+    onNavigate('customer-orders');
+  };
 
   const openSpecialSales = () => {
     try {
@@ -133,7 +157,15 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
           <h1 className="text-xl font-extrabold text-slate-900">מסך ניהול ראשי</h1>
           <p className="text-xs text-slate-500">{formatFridayLabel(fridayDate)}</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setWaShareOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#25D366] hover:bg-[#1EB958] text-white text-xs font-extrabold"
+          >
+            <Share2 className="w-3.5 h-3.5" />
+            <span>שתף לוואטסאפ</span>
+          </button>
           <button
             type="button"
             disabled={refreshing}
@@ -145,6 +177,65 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
           </button>
           <FridaySelector value={fridayDate} onChange={setFridayDate} />
         </div>
+      </div>
+
+      {/* 4 כרטיסיות סטטוס קבועות בראש המסך — מובילות ישירות לרשימה המסוננת */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 tabular-nums">
+        <button
+          type="button"
+          onClick={() => openOrdersWithStatus('pending')}
+          className="rounded-2xl border border-amber-300 bg-amber-50/80 hover:bg-amber-100/80 p-3 text-right transition-colors"
+        >
+          <div className="flex items-center justify-between text-[11px] font-extrabold text-amber-950">
+            <span>הזמנות ממתינות</span>
+            <Clock className="w-3.5 h-3.5 text-amber-700" />
+          </div>
+          <div className="text-2xl font-extrabold text-amber-900 mt-1">
+            {loading ? '—' : metrics.pendingCount}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => openOrdersWithStatus('received')}
+          className="rounded-2xl border border-sky-300 bg-sky-50/80 hover:bg-sky-100/80 p-3 text-right transition-colors"
+        >
+          <div className="flex items-center justify-between text-[11px] font-extrabold text-sky-950">
+            <span>הזמנות שהתקבלו</span>
+            <CheckCircle2 className="w-3.5 h-3.5 text-sky-700" />
+          </div>
+          <div className="text-2xl font-extrabold text-sky-900 mt-1">
+            {loading ? '—' : metrics.receivedCount}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => openOrdersWithStatus('ready')}
+          className="rounded-2xl border border-emerald-300 bg-emerald-50/80 hover:bg-emerald-100/80 p-3 text-right transition-colors"
+        >
+          <div className="flex items-center justify-between text-[11px] font-extrabold text-emerald-950">
+            <span>הזמנות מוכנות</span>
+            <PackageCheck className="w-3.5 h-3.5 text-emerald-700" />
+          </div>
+          <div className="text-2xl font-extrabold text-emerald-900 mt-1">
+            {loading ? '—' : metrics.readyCount}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => openOrdersWithStatus('delivered')}
+          className="rounded-2xl border border-slate-300 bg-slate-100/80 hover:bg-slate-200/70 p-3 text-right transition-colors"
+        >
+          <div className="flex items-center justify-between text-[11px] font-extrabold text-slate-800">
+            <span>הזמנות שנמסרו</span>
+            <Truck className="w-3.5 h-3.5 text-slate-600" />
+          </div>
+          <div className="text-2xl font-extrabold text-slate-900 mt-1">
+            {loading ? '—' : metrics.deliveredCount}
+          </div>
+        </button>
       </div>
 
       {/* כפתור ראשי אחד בלבד: + הזמנה חדשה */}
@@ -305,16 +396,32 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
         <button
           type="button"
           onClick={() => onNavigate('users')}
-          className="col-span-2 sm:col-span-2 bg-white hover:bg-[#FFFBF5] rounded-2xl border border-[#E8D5BE] p-3.5 flex items-center gap-3 text-right transition-colors active:scale-[0.99]"
+          className="bg-white hover:bg-[#FFFBF5] rounded-2xl border border-[#E8D5BE] p-3.5 flex items-center gap-3 text-right transition-colors active:scale-[0.99]"
         >
           <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 text-[#8A330B] flex items-center justify-center shrink-0">
             <Users className="w-5 h-5" />
           </div>
           <div className="min-w-0">
             <div className="font-extrabold text-sm text-slate-900">ספר לקוחות וגופים</div>
-            <div className="text-[11px] text-slate-500 truncate">פרטיים, עסקים, מאפייה, מסובסדים וכוללים</div>
+            <div className="text-[11px] text-slate-500 truncate">פרטיים, עסקים, מאפייה ומסובסדים</div>
           </div>
         </button>
+
+        {isOwner && (
+          <button
+            type="button"
+            onClick={() => onNavigate('profitability')}
+            className="bg-white hover:bg-[#FFFBF5] rounded-2xl border border-[#E8D5BE] p-3.5 flex items-center gap-3 text-right transition-colors active:scale-[0.99]"
+          >
+            <div className="w-10 h-10 rounded-xl bg-teal-50 border border-teal-200 text-teal-800 flex items-center justify-center shrink-0">
+              <TrendingUp className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="font-extrabold text-sm text-slate-900">חישובים ותובנות רווחיות</div>
+              <div className="text-[11px] text-slate-500 truncate">עלות, רווח %, סימולטור הנחה</div>
+            </div>
+          </button>
+        )}
       </div>
 
       {/* היסטוריית שינויים אחרונה (Audit Log) — למנהל ראשי בלבד */}
@@ -372,6 +479,11 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
         open={newOrderOpen}
         onClose={() => setNewOrderOpen(false)}
         onOrderSaved={() => void loadData()}
+      />
+
+      <WhatsAppShareModal
+        open={waShareOpen}
+        onClose={() => setWaShareOpen(false)}
       />
     </div>
   );

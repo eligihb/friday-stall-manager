@@ -327,50 +327,54 @@ export function DigitalMenuPage() {
     }
 
     const handledIds = new Set<number>();
-
-    // איחוד מיוחד לחילבה (250 ג' + 500 ג') לשורה אחת בלבד עם 500 ג' כברירת מחדל בולטת
     const hilbeProducts = visibleProducts.filter((p) => p.name.includes('חילבה'));
-    if (hilbeProducts.length > 1) {
-      for (const hp of hilbeProducts) handledIds.add(hp.id);
-      const sortedHilbe = [...hilbeProducts].sort((a, b) => {
-        const a500 = a.name.includes('500') ? 1 : 0;
-        const b500 = b.name.includes('500') ? 1 : 0;
-        return b500 - a500 || b.customer_price - a.customer_price;
-      });
-      const hilbeOptions: CatalogOption[] = sortedHilbe.map((hp, idx) => {
-        const price = effPriceOf(hp);
-        const reg = Math.max(hp.customer_price, price);
-        const sizeLabel = hp.name.includes('500')
-          ? "קופסה גדולה (500 ג')"
-          : hp.name.includes('250')
-          ? "קופסה רגילה (250 ג')"
-          : hp.name;
-        return {
-          id: `hilbe_${hp.id}`,
-          label: sizeLabel,
-          sublabel: idx === 0 ? 'הבחירה המשתלמת ביותר לשבת' : undefined,
-          price,
-          regularPrice: reg,
-          unitsPerQty: 1,
-          productId: hp.id,
-          isFeaturedDefault: idx === 0,
-        };
-      });
-      cards.push({
-        id: 'prod_hilbe_grouped',
-        category: 'sweets',
-        emoji: '🥣',
-        imageUrl: sortedHilbe.find((h) => h.image_url)?.image_url || null,
-        title: 'חילבה ביתית',
-        description: "בחר גודל קופסה (500 ג' / 250 ג')",
-        priceSummary: hilbeOptions.map((o) => `${o.label.includes('500') ? "500 ג'" : "250 ג'"}: ${formatILS(o.price)}`).join(' · '),
-        inStock: sortedHilbe.some((h) => isProductInStock(h.id, stockMap)),
-        options: hilbeOptions,
-      });
-    }
 
     for (const base of baseProducts) {
       if (handledIds.has(base.id)) continue;
+
+      // איחוד חילבה (250 ג' + 500 ג') לשורה אחת בדיוק במיקום ה-sort_order שלה
+      if (base.name.includes('חילבה') && hilbeProducts.length > 1) {
+        for (const hp of hilbeProducts) handledIds.add(hp.id);
+        const sortedHilbe = [...hilbeProducts].sort((a, b) => {
+          const a500 = a.name.includes('500') ? 1 : 0;
+          const b500 = b.name.includes('500') ? 1 : 0;
+          return b500 - a500 || b.customer_price - a.customer_price;
+        });
+        const hilbeOptions: CatalogOption[] = sortedHilbe.map((hp, idx) => {
+          const price = effPriceOf(hp);
+          const reg = Math.max(hp.customer_price, price);
+          const sizeLabel = hp.name.includes('500')
+            ? "קופסה גדולה (500 ג')"
+            : hp.name.includes('250')
+            ? "קופסה רגילה (250 ג')"
+            : hp.name;
+          return {
+            id: `hilbe_${hp.id}`,
+            label: sizeLabel,
+            sublabel: idx === 0 ? 'הבחירה המשתלמת ביותר לשבת' : undefined,
+            price,
+            regularPrice: reg,
+            unitsPerQty: 1,
+            productId: hp.id,
+            isFeaturedDefault: idx === 0,
+          };
+        });
+        cards.push({
+          id: 'prod_hilbe_grouped',
+          category: 'sweets',
+          emoji: '🥣',
+          imageUrl: sortedHilbe.find((h) => h.image_url)?.image_url || null,
+          title: 'חילבה',
+          description: "בחר גודל קופסה (500 ג' / 250 ג')",
+          priceSummary: hilbeOptions
+            .map((o) => `${o.label.includes('500') ? "500 ג'" : "250 ג'"}: ${formatILS(o.price)}`)
+            .join(' · '),
+          inStock: sortedHilbe.some((h) => isProductInStock(h.id, stockMap)),
+          options: hilbeOptions,
+        });
+        continue;
+      }
+
       handledIds.add(base.id);
       const children = (packChildrenByBaseId.get(base.id) || []).sort(
         (a, b) => (a.units_per_pack || 1) - (b.units_per_pack || 1)
@@ -419,14 +423,18 @@ export function DigitalMenuPage() {
         });
       });
 
+      const baseOptionLabel =
+        children.length > 0
+          ? baseUnits > 1
+            ? `${baseFormatLabel} (${baseUnits} יח׳)`
+            : 'יחידה בודדת'
+          : baseUnits > 1
+          ? `${baseFormatLabel} (${baseUnits} יח׳)`
+          : 'יחידה בודדת';
+
       options.push({
         id: `base_${base.id}`,
-        label:
-          children.length > 0
-            ? baseUnits > 1
-              ? `${baseFormatLabel} (${baseUnits} יח׳)`
-              : 'יחידה בודדת'
-            : base.name,
+        label: baseOptionLabel,
         sublabel:
           baseRegPrice > basePrice ? `מחיר הזמנה מוקדמת (במקום ${formatILS(baseRegPrice)})` : undefined,
         price: basePrice,
@@ -1864,19 +1872,33 @@ export function DigitalMenuPage() {
                 {data?.business_address ? ` · ${data.business_address}` : ''}
               </div>
             </div>
-            <div className="space-y-1.5 text-xs">
-              {classicMenuRows.map((row) => (
-                <div key={row.key} className="flex items-baseline gap-1.5">
-                  <span className="font-extrabold text-slate-900 shrink-0">{row.label}</span>
-                  <span className="flex-1 border-b border-dotted border-[#B89872] mx-1" />
-                  <span className="font-extrabold text-[#C85A17] tabular-nums shrink-0">
-                    {row.priceText}
-                    {row.preorderNote && (
-                      <span className="text-[10px] text-emerald-700 mr-1">({row.preorderNote})</span>
-                    )}
-                  </span>
-                </div>
-              ))}
+            <div className="overflow-x-auto rounded-xl border border-[#DFC3A0] bg-white">
+              <table className="w-full text-right text-xs border-collapse tabular-nums">
+                <thead>
+                  <tr className="bg-[#F3E9DC] text-[#4A2816] border-b border-[#DFC3A0] font-extrabold">
+                    <th className="py-2 px-2.5">מוצר</th>
+                    <th className="py-2 px-2 text-center whitespace-nowrap">יח׳</th>
+                    <th className="py-2 px-2 text-center whitespace-nowrap">מארז</th>
+                    <th className="py-2 px-2 text-center whitespace-nowrap text-emerald-800">הזמנה מוקדמת</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F3E9DC]">
+                  {classicMenuRows.map((row) => (
+                    <tr key={row.key}>
+                      <td className="py-2 px-2.5 font-extrabold text-slate-900">{row.label}</td>
+                      <td className="py-2 px-2 text-center font-bold text-slate-700 whitespace-nowrap">
+                        <span dir="ltr">{row.unitPrice}</span>
+                      </td>
+                      <td className="py-2 px-2 text-center font-bold text-[#8A330B] whitespace-nowrap">
+                        <span dir="ltr">{row.packPrice}</span>
+                      </td>
+                      <td className="py-2 px-2 text-center font-extrabold text-emerald-700 whitespace-nowrap">
+                        <span dir="ltr">{row.preorderPrice}</span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </div>
 

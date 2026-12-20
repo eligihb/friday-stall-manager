@@ -17,6 +17,7 @@ import { UsersPage } from './pages/UsersPage';
 import { ProductsCatalog } from './pages/ProductsCatalog';
 import { FinancePage } from './pages/FinancePage';
 import { CashAndWastePage } from './pages/CashAndWastePage';
+import { ProfitabilityInsightsPage } from './pages/ProfitabilityInsightsPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { SupplierPortal } from './pages/SupplierPortal';
@@ -43,6 +44,7 @@ const VALID_TABS: AdminTab[] = [
   'flyer',
   'finance',
   'cash-waste',
+  'profitability',
   'reports',
   'settings',
 ];
@@ -317,6 +319,7 @@ function AppRouter() {
           {adminTab === 'flyer' && <FlyerPage />}
           {adminTab === 'finance' && <FinancePage />}
           {adminTab === 'cash-waste' && <CashAndWastePage />}
+          {adminTab === 'profitability' && <ProfitabilityInsightsPage />}
           {adminTab === 'reports' && <ReportsPage />}
           {adminTab === 'settings' && <SettingsPage />}
         </>

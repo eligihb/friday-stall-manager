@@ -42,8 +42,13 @@ export const DEFAULT_SUBSIDY_PRICING: SubsidyPricingConfig = {
   fixedWeeklyCharge: 0,
   perProductCharge: {},
   defaultPayerName: 'יאיר שרפי',
-  ownerOffsetName: 'אליה',
+  ownerOffsetName: 'יאיר שרפי',
 };
+
+const DEFAULT_KOLLEL_ITEMS: RecurringSubsidizedItem[] = [
+  { productName: 'סאלוף', quantity: 5 },
+  { productName: 'לחוח', quantity: 5 },
+];
 
 export const DEFAULT_RECURRING_TEMPLATES: RecurringSubsidizedTemplate[] = [
   {
@@ -71,111 +76,37 @@ export const DEFAULT_RECURRING_TEMPLATES: RecurringSubsidizedTemplate[] = [
     defaultItems: [
       { productName: 'סאלוף', quantity: 5 },
       { productName: 'לחוח', quantity: 4 },
-      { productName: 'פרנה', quantity: 1 },
-      { productName: 'פיתה זעתר', quantity: 2 },
+      { productName: 'פרנה קטנה', quantity: 1 },
+      { productName: 'פיתה זעתר / שום', quantity: 2 },
     ],
   },
-  {
-    id: 'kollel-1',
-    recipientName: 'יוסף חיים שרעבי',
-    group: 'kollel',
-    payerName: 'יאיר שרפי',
-    isRecurring: true,
-    isActive: true,
-    billingCycle: 'monthly',
-    defaultItems: [],
-  },
-  {
-    id: 'kollel-2',
-    recipientName: 'אלמעלם אברהם',
-    group: 'kollel',
-    payerName: 'יאיר שרפי',
-    isRecurring: true,
-    isActive: true,
-    billingCycle: 'monthly',
-    defaultItems: [],
-  },
-  {
-    id: 'kollel-3',
-    recipientName: 'שאול יוסף',
-    group: 'kollel',
-    payerName: 'יאיר שרפי',
-    isRecurring: true,
-    isActive: true,
-    billingCycle: 'monthly',
-    defaultItems: [],
-  },
-  {
-    id: 'kollel-4',
-    recipientName: 'שמעון אהרון',
-    group: 'kollel',
-    payerName: 'יאיר שרפי',
-    isRecurring: true,
-    isActive: true,
-    billingCycle: 'monthly',
-    defaultItems: [],
-  },
-  {
-    id: 'kollel-5',
-    recipientName: 'משה נריה יחיא',
-    group: 'kollel',
-    payerName: 'יאיר שרפי',
-    isRecurring: true,
-    isActive: true,
-    billingCycle: 'monthly',
-    defaultItems: [],
-  },
-  {
-    id: 'kollel-6',
-    recipientName: 'יואב מגידס',
-    group: 'kollel',
-    payerName: 'יאיר שרפי',
-    isRecurring: true,
-    isActive: true,
-    billingCycle: 'monthly',
-    defaultItems: [],
-  },
-  {
-    id: 'kollel-7',
-    recipientName: 'אליה עזאני',
-    group: 'kollel',
-    payerName: 'יאיר שרפי',
-    isRecurring: true,
-    isActive: true,
-    billingCycle: 'monthly',
-    defaultItems: [],
-  },
-  {
-    id: 'kollel-8',
-    recipientName: 'רועי בוטה',
-    group: 'kollel',
-    payerName: 'יאיר שרפי',
-    isRecurring: true,
-    isActive: true,
-    billingCycle: 'monthly',
-    defaultItems: [],
-  },
-  {
-    id: 'kollel-9',
-    recipientName: 'יונתן זכריה שמחי',
-    group: 'kollel',
-    payerName: 'יאיר שרפי',
-    isRecurring: true,
-    isActive: true,
-    billingCycle: 'monthly',
-    defaultItems: [],
-  },
-  {
-    id: 'kollel-10',
-    recipientName: 'מתניה מגידס',
-    group: 'kollel',
-    payerName: 'יאיר שרפי',
-    isRecurring: true,
-    isActive: true,
-    billingCycle: 'monthly',
-    defaultItems: [],
-  },
+  ...Array.from({ length: 10 }, (_, i) => {
+    const code = String(i + 1).padStart(3, '0');
+    return {
+      id: `kollel-${code}`,
+      recipientName: code,
+      group: 'kollel' as RecurringGroupType,
+      payerName: 'יאיר שרפי',
+      isRecurring: true,
+      isActive: true,
+      billingCycle: 'monthly' as const,
+      defaultItems: DEFAULT_KOLLEL_ITEMS,
+    };
+  }),
 ];
+
+/** מפענח רשימת שמות שורה-מתחת-לשורה (להחלפת שמות זמניים 001..010 בכולל) */
+export function parseKollelNamesLines(raw: string): string[] {
+  return String(raw || '')
+    .split(/\r?\n/)
+    .map((line) =>
+      line
+        .trim()
+        .replace(/^(?:\d{1,3}[\s.\-):]+|[•\-*]\s*)/, '')
+        .trim()
+    )
+    .filter((line) => line.length >= 2);
+}
 
 export function loadRecurringTemplates(): RecurringSubsidizedTemplate[] {
   try {
