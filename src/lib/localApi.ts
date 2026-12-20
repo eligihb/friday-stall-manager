@@ -113,6 +113,7 @@ interface LocalDb {
   supplierGiatV234?: boolean;
   catalogUnifiedV236?: boolean;
   catalogRulesV237?: boolean;
+  wasteRulesV238?: boolean;
   settings: BusinessSettings;
 }
 
@@ -1094,6 +1095,15 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     dbMutated = true;
   }
 
+  // מיגרציה v2.38.0: עדכון אחוזי פחת לרווח והפסד בלבד (0% קובנה/ג'חנון/סחוג | 50% סאלוף/חילבה | 100% כל השאר)
+  if (!db.wasteRulesV238) {
+    for (const p of db.products) {
+      p.waste_percentage = getDefaultWastePercentage(p.name);
+    }
+    db.wasteRulesV238 = true;
+    dbMutated = true;
+  }
+
   if (dbMutated) {
     saveDb(db, false, false);
   }
@@ -1105,6 +1115,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
   if (path === '/api/public/storefront' && method === 'GET') {
     return {
       business_name: db.settings.business_name || 'דוכן שישי תימני',
+      business_address: db.settings.business_address || '',
+      pickup_hours: '08:00–13:00',
       admin_whatsapp_phone: db.settings.admin_whatsapp_phone || '0542452100',
       whatsapp_footer: db.settings.whatsapp_footer || 'שבת שלום ומבורכת! 🕯️',
       products: sortProducts(db.products)
@@ -1407,9 +1419,9 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     };
     const targetTail = normTail(phoneParam);
 
-    let found = cid ? db.users.find((u) => u.id === cid) || null : null;
+    let found = cid ? db.users.find((u) => u.id === cid && u.role === 'customer') || null : null;
     if (!found && targetTail.length >= 7) {
-      found = db.users.find((u) => u.role !== 'admin' && normTail(u.phone || '') === targetTail) || null;
+      found = db.users.find((u) => u.role === 'customer' && normTail(u.phone || '') === targetTail) || null;
     }
     if (!found) {
       return { customer: null, orders: [] } as T;
@@ -1417,29 +1429,45 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
 
     const pMap = new Map(db.products.map((p) => [p.id, p]));
     const allCustOrders = db.orders
-      .filter((o) => o.user_id === found!.id)
+      .filter((o) => o.user_id === found!.id && (!o.order_type || o.order_type === 'customer'))
       .sort((a, b) => b.friday_date.localeCompare(a.friday_date) || b.id - a.id);
 
+    // סינון קפדני: לעולם לא לחשוף נתוני עלות, רווח, הנחות מנהל או פרטי מערכת ללקוח
     const custOrders = allCustOrders.map((o) => {
       const items = db.order_items
         .filter((it) => it.order_id === o.id)
         .map((it) => ({
-          ...it,
+          id: it.id,
+          order_id: it.order_id,
+          product_id: it.product_id,
           product_name: pMap.get(it.product_id)?.name || `#${it.product_id}`,
+          quantity: it.quantity,
+          unit_price_snapshot: it.unit_price_snapshot,
         }));
       const itemsSum = round2(
         items.reduce((s, it) => s + (Number(it.unit_price_snapshot) || 0) * (Number(it.quantity) || 0), 0)
       );
       const isCancelledOrDeleted = o.status === 'cancelled' || o.status === 'deleted_by_vendor';
-      const effectiveTotal =
-        isCancelledOrDeleted || o.order_type === 'charity'
-          ? 0
-          : Number(o.total_amount) > 0
-          ? Number(o.total_amount)
-          : itemsSum;
+      const effectiveTotal = isCancelledOrDeleted
+        ? 0
+        : Number(o.total_amount) > 0
+        ? Number(o.total_amount)
+        : itemsSum;
       return {
-        ...o,
+        id: o.id,
+        user_id: o.user_id,
+        recipient_name: o.recipient_name,
+        friday_date: o.friday_date,
+        order_type: 'customer' as const,
+        delivery_fee: o.delivery_fee || 0,
+        credit_discount: 0,
         total_amount: effectiveTotal,
+        paid_amount: o.paid_amount || 0,
+        status: o.status,
+        cancelled_by: o.cancelled_by ?? null,
+        cancelled_at: o.cancelled_at ?? null,
+        notes: o.notes || '',
+        created_at: o.created_at,
         items,
       };
     });

@@ -1,12 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Flame, Share2, Link2, Check } from 'lucide-react';
+import { Flame, Share2, Link2, Check, Printer, Copy } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatFridayLabel, formatILS } from '../lib/format';
+import { buildClassicMenuRows, formatClassicMenuWhatsAppText } from '../lib/classicMenuFormat';
 import { useFriday } from '../context/FridayContext';
 import {
   buildDigitalMenuUrl,
   buildWhatsAppShareUrl,
-  formatDigitalMenuWhatsApp,
 } from '../lib/whatsappFormat';
 import {
   SALE_FORMAT_LABELS,
@@ -23,6 +23,7 @@ export function FlyerPage() {
   const [storefrontCfg, setStorefrontCfg] = useState(() => loadStorefrontConfig());
   const [sharing, setSharing] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedMenuText, setCopiedMenuText] = useState(false);
   const [shareNote, setShareNote] = useState('');
 
   useEffect(() => {
@@ -48,9 +49,16 @@ export function FlyerPage() {
 
   const bizName = settings?.business_name || 'דוכן שישי תימני';
   const menuUrl = buildDigitalMenuUrl();
+  const classicRows = useMemo(() => buildClassicMenuRows(visibleProducts), [visibleProducts]);
   const shareText = useMemo(
-    () => formatDigitalMenuWhatsApp(visibleProducts, settings),
-    [visibleProducts, settings]
+    () =>
+      formatClassicMenuWhatsAppText(classicRows, {
+        businessName: bizName,
+        address: settings?.business_address,
+        pickupHours: '08:00–13:00',
+        menuUrl,
+      }),
+    [classicRows, bizName, settings, menuUrl]
   );
 
   const formatFlyerPrice = (p: AdminProduct) => {
@@ -176,51 +184,30 @@ export function FlyerPage() {
           </div>
           <h2 className="font-serif text-2xl font-extrabold text-amber-50 leading-tight">{bizName}</h2>
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-[11px] font-bold text-amber-100">
-            <span>
-              {storefrontCfg.catalogPricingMode === 'packs' ? 'מחירון מארזים ויחידות' : 'מחירון יום שישי'} ·{' '}
-              {formatFridayLabel(fridayDate)}
-            </span>
+            <span>מחירון חדש מעודכן · איסוף 08:00–13:00 · {formatFridayLabel(fridayDate)}</span>
           </div>
+          {settings?.business_address && (
+            <div className="text-[11px] font-semibold text-amber-200/90">
+              📍 {settings.business_address}
+            </div>
+          )}
         </div>
 
-        <div className="p-4 space-y-2.5 text-sm">
-          <div className="bg-white rounded-2xl border border-[#DFC3A0] divide-y divide-[#F3E9DC] overflow-hidden">
-            {visibleProducts.map((p) => {
-              const hasPreorderDiscount = p.preorder_price < p.customer_price && p.preorder_price > 0;
-              const fmt = p.sale_format || 'unit';
-              const units = p.units_per_pack || 1;
-              return (
-                <div key={p.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
-                  <div className="min-w-0 flex items-center gap-2">
-                    {p.image_url && (
-                      <img
-                        src={p.image_url}
-                        alt={p.name}
-                        className="w-7 h-7 rounded-lg object-cover border border-[#E8D5BE] shrink-0"
-                      />
-                    )}
-                    <div className="min-w-0">
-                      <span className="font-extrabold text-slate-900">{p.name}</span>
-                      {(fmt !== 'unit' || units > 1) && (
-                        <span className="mr-1.5 px-1.5 py-0.5 rounded bg-[#FAF6F0] border border-[#E8D5BE] text-[10px] font-bold text-slate-600">
-                          {SALE_FORMAT_LABELS[fmt]} ×{units}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 tabular-nums shrink-0">
-                    {hasPreorderDiscount && (
-                      <span className="text-slate-400 line-through font-bold">
-                        {formatILS(p.customer_price)}
-                      </span>
-                    )}
-                    <span className="font-extrabold text-sm text-[#C85A17]">
-                      {formatILS(hasPreorderDiscount ? p.preorder_price : p.customer_price)}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
+        <div className="p-4 space-y-3 text-sm">
+          {/* תצוגת מחירון קלאסי עם נקודות והפרדת "/" */}
+          <div className="bg-white rounded-2xl border border-[#DFC3A0] p-4 space-y-2 text-xs">
+            {classicRows.map((row) => (
+              <div key={row.key} className="flex items-baseline gap-1.5">
+                <span className="font-extrabold text-slate-900 shrink-0">{row.label}</span>
+                <span className="flex-1 border-b border-dotted border-[#B89872] mx-1" />
+                <span className="font-extrabold text-sm text-[#C85A17] tabular-nums shrink-0">
+                  {row.priceText}
+                  {row.preorderNote && (
+                    <span className="text-[10px] text-emerald-700 mr-1">({row.preorderNote})</span>
+                  )}
+                </span>
+              </div>
+            ))}
           </div>
 
           <div className="text-center text-[11px] font-extrabold text-[#6D280B] pt-1">
@@ -229,7 +216,7 @@ export function FlyerPage() {
         </div>
       </div>
 
-      <div className="space-y-2">
+      <div className="space-y-2 print:hidden">
         <button
           type="button"
           disabled={sharing}
@@ -237,8 +224,31 @@ export function FlyerPage() {
           className="w-full min-h-[48px] py-3 px-4 rounded-2xl bg-[#25D366] hover:bg-[#1EB958] text-white font-extrabold text-sm flex items-center justify-center gap-2 active:scale-[0.99]"
         >
           <Share2 className="w-4 h-4" />
-          <span>{sharing ? 'מכין פלייר לשיתוף...' : 'שתף פלייר ישירות לוואטסאפ'}</span>
+          <span>{sharing ? 'מכין פלייר לשיתוף...' : 'שתף מחירון מעוצב לוואטסאפ'}</span>
         </button>
+
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="py-2.5 px-3 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white font-extrabold text-xs flex items-center justify-center gap-1.5"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>הדפסת מחירון</span>
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              await navigator.clipboard.writeText(shareText).catch(() => {});
+              setCopiedMenuText(true);
+              setTimeout(() => setCopiedMenuText(false), 1800);
+            }}
+            className="py-2.5 px-3 rounded-xl bg-white border border-[#E8D5BE] text-slate-800 font-extrabold text-xs flex items-center justify-center gap-1.5"
+          >
+            {copiedMenuText ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+            <span>{copiedMenuText ? 'הטקסט הועתק!' : 'העתק טקסט לוואטסאפ'}</span>
+          </button>
+        </div>
 
         <button
           type="button"

@@ -11,11 +11,12 @@ import {
   Tag,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { formatFridayLabel, formatILS, PAYMENT_METHOD_LABELS, ROLE_LABELS } from '../lib/format';
+import { formatFridayLabel, formatHebrewDate, formatILS, PAYMENT_METHOD_LABELS, ROLE_LABELS } from '../lib/format';
 import { filterUsersByNameOrPhone } from '../lib/whatsappParser';
+import { loadStallOpsState } from '../lib/stallOpsStore';
 import { BottomSheet } from './BottomSheet';
 import { QuickAdminOrderModal } from './QuickAdminOrderModal';
-import type { AdminProduct, Order, PaymentMethod, User, UserRole } from '../types';
+import type { AdminProduct, Order, PaymentMethod, SubsidizedEntity, SubsidizedOverviewResponse, User, UserRole } from '../types';
 
 interface UsersDirectoryViewProps {
   /** אופציונלי: הצגת כותרת עמוד מלאה (כשמוצג כטאב עצמאי) */
@@ -24,6 +25,7 @@ interface UsersDirectoryViewProps {
 
 export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewProps) {
   const [users, setUsers] = useState<User[]>([]);
+  const [subsidizedEntities, setSubsidizedEntities] = useState<SubsidizedEntity[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [products, setProducts] = useState<AdminProduct[]>([]);
   const [loading, setLoading] = useState(true);
@@ -31,10 +33,12 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
   const [toast, setToast] = useState('');
 
   const [search, setSearch] = useState('');
-  const [roleFilter, setRoleFilter] = useState<'all' | 'customer' | 'supplier'>('all');
+  const [roleFilter, setRoleFilter] = useState<'all' | 'customer' | 'supplier' | 'subsidized' | 'bakery'>('all');
 
-  // חלונית פרטי משתמש
+  // חלונית פרטי משתמש / גוף
   const [detailUser, setDetailUser] = useState<User | null>(null);
+  const [detailEntity, setDetailEntity] = useState<SubsidizedEntity | null>(null);
+  const [detailBakeryOpen, setDetailBakeryOpen] = useState(false);
 
   // חלונית יצירה / עריכה
   const [formOpen, setFormOpen] = useState(false);
@@ -74,12 +78,14 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [uRes, oRes, pRes] = await Promise.all([
+      const [uRes, oRes, pRes, subRes] = await Promise.all([
         apiFetch<{ users: User[] }>('/api/users'),
         apiFetch<{ orders: Order[] }>('/api/orders').catch(() => ({ orders: [] as Order[] })),
         apiFetch<{ products: AdminProduct[] }>('/api/products').catch(() => ({ products: [] as AdminProduct[] })),
+        apiFetch<SubsidizedOverviewResponse>('/api/subsidized').catch(() => ({ entities: [] as SubsidizedEntity[], payments: [], totals: { total_cost: 0, total_paid: 0, net_subsidy_expense: 0, total_units: 0 } })),
       ]);
       setUsers(uRes.users.filter((u) => u.role !== 'admin' && u.role !== 'staff'));
+      setSubsidizedEntities(subRes.entities || []);
       setOrders(oRes.orders || []);
       setProducts((pRes.products || []).filter((p) => p.is_active));
       setError('');
@@ -94,9 +100,12 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
     void loadData();
   }, [loadData]);
 
+  const bakeryContact = useMemo(() => loadStallOpsState().suppliers.bakery, [loading]);
+
   const filteredUsers = useMemo(() => {
+    if (roleFilter === 'subsidized' || roleFilter === 'bakery') return [];
     let base = users;
-    if (roleFilter !== 'all') {
+    if (roleFilter === 'customer' || roleFilter === 'supplier') {
       base = base.filter((u) => u.role === roleFilter);
     }
     if (search.trim()) {
@@ -105,11 +114,27 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
     return [...base].sort((a, b) => a.name.localeCompare(b.name, 'he'));
   }, [users, roleFilter, search]);
 
+  const filteredSubsidized = useMemo(() => {
+    if (roleFilter !== 'all' && roleFilter !== 'subsidized') return [];
+    const q = search.trim().toLowerCase();
+    return subsidizedEntities
+      .filter((e) => !q || e.name.toLowerCase().includes(q) || (e.phone || '').includes(q))
+      .sort((a, b) => a.name.localeCompare(b.name, 'he'));
+  }, [subsidizedEntities, roleFilter, search]);
+
+  const showBakeryRow = useMemo(() => {
+    if (roleFilter !== 'all' && roleFilter !== 'bakery') return false;
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return bakeryContact.name.toLowerCase().includes(q) || 'מאפייה'.includes(q) || (bakeryContact.phone || '').includes(q);
+  }, [roleFilter, search, bakeryContact]);
+
   const counts = useMemo(() => {
     const customers = users.filter((u) => u.role === 'customer').length;
     const suppliers = users.filter((u) => u.role === 'supplier').length;
-    return { all: users.length, customers, suppliers };
-  }, [users]);
+    const subsidized = subsidizedEntities.length;
+    return { all: users.length + subsidized + 1, customers, suppliers, subsidized, bakery: 1 };
+  }, [users, subsidizedEntities]);
 
   const getUserOrders = useCallback(
     (uid: number) =>
@@ -295,6 +320,19 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
     [detailUser, getUserOrders]
   );
 
+  const detailStats = useMemo(() => {
+    const active = detailOrders.filter(
+      (o) => o.status !== 'cancelled' && o.status !== 'deleted_by_vendor'
+    );
+    const totalUnits = active.reduce(
+      (s, o) => s + (o.items || []).reduce((is, it) => is + (Number(it.quantity) || 0), 0),
+      0
+    );
+    const totalMoney =
+      Math.round(active.reduce((s, o) => s + (Number(o.total_amount) || 0), 0) * 100) / 100;
+    return { orderCount: active.length, totalUnits, totalMoney };
+  }, [detailOrders]);
+
   return (
     <div className="space-y-3">
       {showHeader && (
@@ -340,12 +378,14 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
         </div>
 
         <div className="flex items-center justify-between sm:justify-end gap-2">
-          <div className="inline-flex items-center bg-[#FAF6F0] p-1 rounded-xl border border-[#E8D5BE]">
+          <div className="inline-flex flex-wrap items-center bg-[#FAF6F0] p-1 rounded-xl border border-[#E8D5BE] gap-0.5">
             {(
               [
                 ['all', `הכל (${counts.all})`],
-                ['customer', `לקוחות (${counts.customers})`],
-                ['supplier', `ספקים (${counts.suppliers})`],
+                ['customer', `פרטיים (${counts.customers})`],
+                ['supplier', `עסקים / גדולים (${counts.suppliers})`],
+                ['subsidized', `מסובסדים (${counts.subsidized})`],
+                ['bakery', 'המאפייה'],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -376,64 +416,60 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
         </div>
       </div>
 
-      {/* רשימת שורות קומפקטית — שורה אחת לכל משתמש */}
+      {/* ספר לקוחות וגופים — בתצוגת הרשימה שמות בלבד; לחיצה פותחת כרטיס מלא */}
       {loading ? (
-        <div className="py-10 text-center text-xs text-slate-500">טוען משתמשים...</div>
-      ) : filteredUsers.length === 0 ? (
+        <div className="py-10 text-center text-xs text-slate-500">טוען ספר לקוחות...</div>
+      ) : filteredUsers.length === 0 && filteredSubsidized.length === 0 && !showBakeryRow ? (
         <div className="bg-white rounded-2xl border border-[#E8D5BE] py-8 px-4 text-center text-xs text-slate-500">
-          לא נמצאו משתמשים תואמים.
+          לא נמצאו רשומות תואמות.
         </div>
       ) : (
         <div className="bg-white rounded-2xl border border-[#E8D5BE] divide-y divide-[#F1E6D8] overflow-hidden">
-          {filteredUsers.map((u) => (
-            <div
-              key={u.id}
-              onClick={() => setDetailUser(u)}
-              className="px-3.5 py-2.5 flex items-center justify-between gap-2 hover:bg-[#FFFBF5] cursor-pointer transition-colors"
+          {showBakeryRow && (
+            <button
+              type="button"
+              onClick={() => setDetailBakeryOpen(true)}
+              className="w-full px-4 py-3 text-right hover:bg-[#FFFBF5] transition-colors flex items-center justify-between gap-2"
             >
-              <div className="min-w-0 flex items-center gap-2 flex-wrap">
-                <span className="font-bold text-sm text-slate-900 truncate">{u.name}</span>
-                <span
-                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
-                    u.role === 'supplier'
-                      ? 'bg-orange-100 text-[#8A330B]'
-                      : 'bg-sky-50 text-sky-800 border border-sky-200/70'
-                  }`}
-                >
-                  {ROLE_LABELS[u.role]}
-                </span>
-                {u.phone && (
-                  <span className="text-xs text-slate-500 tabular-nums" dir="ltr">
-                    {u.phone}
-                  </span>
-                )}
-              </div>
+              <span className="font-bold text-sm text-slate-900 truncate">{bakeryContact.name}</span>
+              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-950 shrink-0">
+                מאפייה
+              </span>
+            </button>
+          )}
 
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    openEdit(u);
-                  }}
-                  className="p-2 rounded-lg text-slate-500 hover:bg-[#FAF6F0] hover:text-slate-900 transition-colors"
-                  title="עריכה"
-                >
-                  <Edit3 className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setDeleteTarget(u);
-                  }}
-                  className="p-2 rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600 transition-colors"
-                  title="מחיקה"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
+          {filteredSubsidized.map((ent) => (
+            <button
+              key={`sub-${ent.id}`}
+              type="button"
+              onClick={() => setDetailEntity(ent)}
+              className="w-full px-4 py-3 text-right hover:bg-[#FFFBF5] transition-colors flex items-center justify-between gap-2"
+            >
+              <span className="font-bold text-sm text-slate-900 truncate">{ent.name}</span>
+              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-purple-100 text-purple-800 shrink-0">
+                מסובסד / כולל
+              </span>
+            </button>
+          ))}
+
+          {filteredUsers.map((u) => (
+            <button
+              key={u.id}
+              type="button"
+              onClick={() => setDetailUser(u)}
+              className="w-full px-4 py-3 text-right hover:bg-[#FFFBF5] transition-colors flex items-center justify-between gap-2"
+            >
+              <span className="font-bold text-sm text-slate-900 truncate">{u.name}</span>
+              <span
+                className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
+                  u.role === 'supplier'
+                    ? 'bg-orange-100 text-[#8A330B]'
+                    : 'bg-sky-50 text-sky-800 border border-sky-200/70'
+                }`}
+              >
+                {u.role === 'supplier' ? 'עסקי / גדול' : 'פרטי'}
+              </span>
+            </button>
           ))}
         </div>
       )}
@@ -448,7 +484,7 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
       >
         {detailUser && (
           <div className="space-y-4">
-            <div className="grid grid-cols-2 gap-2 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
               <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE]">
                 <div className="text-slate-500">טלפון</div>
                 <div className="font-bold text-slate-900 mt-0.5 tabular-nums" dir="ltr">
@@ -460,6 +496,12 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
                   ) : (
                     <span className="text-slate-400">לא הוזן</span>
                   )}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] tabular-nums">
+                <div className="text-slate-500">תאריך הצטרפות</div>
+                <div className="font-bold text-slate-900 mt-0.5">
+                  {detailUser.created_at ? formatHebrewDate(detailUser.created_at) : '—'}
                 </div>
               </div>
               <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] tabular-nums">
@@ -475,6 +517,18 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
                 >
                   {formatILS(detailUser.balance)}
                 </div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-white border border-[#E8D5BE] tabular-nums">
+                <div className="text-slate-500">כמות הזמנות</div>
+                <div className="font-extrabold text-slate-900 mt-0.5">{detailStats.orderCount}</div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-white border border-[#E8D5BE] tabular-nums">
+                <div className="text-slate-500">סה״כ מוצרים</div>
+                <div className="font-extrabold text-slate-900 mt-0.5">{detailStats.totalUnits} יח׳</div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-white border border-[#E8D5BE] tabular-nums">
+                <div className="text-slate-500">סה״כ כסף</div>
+                <div className="font-extrabold text-[#C85A17] mt-0.5">{formatILS(detailStats.totalMoney)}</div>
               </div>
             </div>
 
@@ -897,6 +951,70 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
         onClose={() => setQuickOrderOpen(false)}
         onOrderSaved={() => void loadData()}
       />
+
+      {/* חלונית פרטי גוף מסובסד / כולל */}
+      <BottomSheet
+        open={Boolean(detailEntity)}
+        onClose={() => setDetailEntity(null)}
+        title={detailEntity ? detailEntity.name : ''}
+        subtitle="גוף מסובסד / כולל"
+        maxWidthClass="md:max-w-md"
+      >
+        {detailEntity && (
+          <div className="space-y-3 text-xs tabular-nums">
+            <div className="grid grid-cols-2 gap-2">
+              <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE]">
+                <div className="text-slate-500">טלפון</div>
+                <div className="font-bold text-slate-900 mt-0.5" dir="ltr">
+                  {detailEntity.phone || 'לא הוזן'}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE]">
+                <div className="text-slate-500">כמות הזמנות</div>
+                <div className="font-extrabold text-slate-900 mt-0.5">{detailEntity.total_orders}</div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-white border border-[#E8D5BE]">
+                <div className="text-slate-500">סה״כ מוצרים</div>
+                <div className="font-extrabold text-slate-900 mt-0.5">{detailEntity.total_units} יח׳</div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-white border border-[#E8D5BE]">
+                <div className="text-slate-500">סה״כ עלות / שולם</div>
+                <div className="font-extrabold text-purple-800 mt-0.5">
+                  {formatILS(detailEntity.total_cost)} / {formatILS(detailEntity.total_paid)}
+                </div>
+              </div>
+            </div>
+            {detailEntity.notes && (
+              <div className="p-2.5 rounded-xl bg-[#FDFBF7] border border-[#EFE4D6] text-slate-700">
+                {detailEntity.notes}
+              </div>
+            )}
+          </div>
+        )}
+      </BottomSheet>
+
+      {/* חלונית פרטי המאפייה */}
+      <BottomSheet
+        open={detailBakeryOpen}
+        onClose={() => setDetailBakeryOpen(false)}
+        title={bakeryContact.name}
+        subtitle="ספק רכש — המאפייה"
+        maxWidthClass="md:max-w-md"
+      >
+        <div className="space-y-2.5 text-xs">
+          <div className="p-3 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE]">
+            <div className="text-slate-500">טלפון מאפייה</div>
+            <div className="font-bold text-slate-900 mt-0.5 tabular-nums" dir="ltr">
+              {bakeryContact.phone || 'לא הוזן'}
+            </div>
+          </div>
+          {bakeryContact.notes && (
+            <div className="p-3 rounded-xl bg-[#FDFBF7] border border-[#EFE4D6] text-slate-700">
+              {bakeryContact.notes}
+            </div>
+          )}
+        </div>
+      </BottomSheet>
     </div>
   );
 }

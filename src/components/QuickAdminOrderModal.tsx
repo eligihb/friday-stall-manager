@@ -11,15 +11,21 @@ import {
   Sparkles,
   History,
   RotateCcw,
+  MessageSquareText,
+  TrendingUp,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { formatFridayLabel, formatHebrewDate, formatILS } from '../lib/format';
+import { formatFridayLabel, formatHebrewDate, formatILS, getActiveWeekRange } from '../lib/format';
 import { filterUsersByNameOrPhone, getPhoneLast4 } from '../lib/whatsappParser';
 import { getCurrentHHMM, saveOrderPaymentMeta, type PaymentMethodLabel } from '../lib/paymentMeta';
 import { pushLocalStateToCloud } from '../lib/supabaseSync';
 import { isProductActiveForPricingMode } from '../lib/storefrontConfig';
+import { appendActivityLog } from '../lib/activityLog';
 import { useFriday } from '../context/FridayContext';
-import type { AdminProduct, OrderType, PaymentMethod, SpecialSaleHistorySuggestion, User } from '../types';
+import { useAuth } from '../context/AuthContext';
+import { WhatsAppOrderParser } from './WhatsAppOrderParser';
+import { SensitiveEditConfirmModal } from './SensitiveEditConfirmModal';
+import type { AdminProduct, Order, OrderType, PaymentMethod, SpecialSaleHistorySuggestion, User } from '../types';
 
 const SPECIAL_PRESETS = ['בית כנסת', 'שבת חתן', 'קידוש / אזכרה', 'אירוע משפחתי'];
 
@@ -27,6 +33,8 @@ interface QuickAdminOrderModalProps {
   open: boolean;
   onClose: () => void;
   onOrderSaved?: () => void;
+  editOrder?: Order | null;
+  initialOrderType?: OrderType;
 }
 
 type QuickPayOption = 'unpaid' | 'cash' | 'bit' | 'paybox' | 'transfer';
@@ -50,14 +58,20 @@ export function QuickAdminOrderModal({
   open,
   onClose,
   onOrderSaved,
+  editOrder = null,
+  initialOrderType = 'customer',
 }: QuickAdminOrderModalProps) {
   const { fridayDate, triggerRefresh } = useFriday();
+  const { user: currentUser } = useAuth();
   const [products, setProducts] = useState<AdminProduct[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(false);
+  const [entryMode, setEntryMode] = useState<'form' | 'whatsapp'>('form');
+  const [customerPriceTier, setCustomerPriceTier] = useState<'preorder_price' | 'customer_price'>('preorder_price');
+  const [confirmPastEditOpen, setConfirmPastEditOpen] = useState(false);
 
   // שדות הטופס
-  const [orderType, setOrderType] = useState<OrderType>('customer');
+  const [orderType, setOrderType] = useState<OrderType>(initialOrderType);
   const [specialEventLabel, setSpecialEventLabel] = useState('בית כנסת');
   const [customerInput, setCustomerInput] = useState('');
   const [phoneInput, setPhoneInput] = useState('');
@@ -87,6 +101,46 @@ export function QuickAdminOrderModal({
     setSessionCount(0);
     setSavedToast('');
     setError('');
+    setEntryMode('form');
+    setCustomerPriceTier('preorder_price');
+    setConfirmPastEditOpen(false);
+    if (editOrder) {
+      setOrderType(editOrder.order_type || 'customer');
+      setSpecialEventLabel(editOrder.special_event_label || 'בית כנסת');
+      setCustomerInput(editOrder.recipient_name || '');
+      setPhoneInput(editOrder.user_phone || '');
+      setDiscountPercent(String(editOrder.discount_percent ?? 0));
+      setFixedDiscount(String(editOrder.fixed_discount ?? (editOrder.discount_percent ? 0 : editOrder.credit_discount || 0)));
+      setNotes(editOrder.notes || '');
+      setPayOption((editOrder.paid_amount || 0) > 0 ? 'cash' : 'unpaid');
+      setCustomPaidAmount((editOrder.paid_amount || 0) > 0 ? String(editOrder.paid_amount) : '');
+      const qMap: Record<number, number> = {};
+      const ovMap: Record<number, string> = {};
+      for (const it of editOrder.items || []) {
+        qMap[it.product_id] = it.quantity;
+        if (
+          it.list_price_snapshot !== undefined &&
+          Math.abs(it.unit_price_snapshot - it.list_price_snapshot) > 0.005
+        ) {
+          ovMap[it.product_id] = String(it.unit_price_snapshot);
+        }
+      }
+      setQuantities(qMap);
+      setItemPriceOverrides(ovMap);
+    } else {
+      setOrderType(initialOrderType);
+      setSpecialEventLabel('בית כנסת');
+      setCustomerInput('');
+      setPhoneInput('');
+      setSelectedUser(null);
+      setQuantities({});
+      setItemPriceOverrides({});
+      setDiscountPercent('0');
+      setFixedDiscount('0');
+      setPayOption('unpaid');
+      setCustomPaidAmount('');
+      setNotes('');
+    }
     setLoading(true);
     Promise.all([
       apiFetch<{ products: AdminProduct[] }>('/api/products'),
@@ -94,7 +148,12 @@ export function QuickAdminOrderModal({
     ])
       .then(([prodRes, usrRes]) => {
         setProducts(prodRes.products.filter((p) => isProductActiveForPricingMode(p)));
-        setUsers(usrRes.users.filter((u) => u.role !== 'admin'));
+        const nonAdmins = usrRes.users.filter((u) => u.role !== 'admin');
+        setUsers(nonAdmins);
+        if (editOrder?.user_id) {
+          const matched = nonAdmins.find((u) => u.id === editOrder.user_id) || null;
+          setSelectedUser(matched);
+        }
       })
       .catch((err) => {
         setError(err instanceof Error ? err.message : 'שגיאה בטעינת הנתונים');
@@ -103,7 +162,7 @@ export function QuickAdminOrderModal({
         setLoading(false);
         setTimeout(() => nameInputRef.current?.focus(), 60);
       });
-  }, [open]);
+  }, [open, editOrder, initialOrderType]);
 
   const roleFilteredUsers = useMemo(() => {
     if (orderType === 'supplier') return users.filter((u) => u.role === 'supplier');
@@ -122,7 +181,9 @@ export function QuickAdminOrderModal({
     if (custom !== undefined && !Number.isNaN(Number(custom)) && Number(custom) >= 0) {
       return Number(custom);
     }
-    return orderType === 'supplier' ? p.supplier_price : p.preorder_price;
+    if (orderType === 'supplier') return p.supplier_price;
+    if (orderType === 'customer' && customerPriceTier === 'customer_price') return p.customer_price;
+    return p.preorder_price;
   };
 
   const getUnitPrice = (p: AdminProduct) => {
@@ -193,13 +254,18 @@ export function QuickAdminOrderModal({
     const pctILS = pct > 0 ? Math.round(((sub * pct) / 100) * 100) / 100 : 0;
     const totalDiscount = Math.round((pctILS + fixed) * 100) / 100;
     const amount = orderType === 'charity' ? 0 : Math.max(0, Math.round((sub - totalDiscount) * 100) / 100);
+    const roundedCost = Math.round(cost * 100) / 100;
+    const profit = Math.round((amount - roundedCost) * 100) / 100;
+    const profitMarginPct = amount > 0 ? Math.round((profit / amount) * 100) : 0;
     return {
       amount,
       totalDiscount,
       units,
-      cost: Math.round(cost * 100) / 100,
+      cost: roundedCost,
+      profit,
+      profitMarginPct,
     };
-  }, [products, quantities, itemPriceOverrides, discountPercent, fixedDiscount, orderType, selectedUser]);
+  }, [products, quantities, itemPriceOverrides, discountPercent, fixedDiscount, orderType, selectedUser, customerPriceTier]);
 
   const resetFormForNext = () => {
     setCustomerInput('');
@@ -218,7 +284,7 @@ export function QuickAdminOrderModal({
     setTimeout(() => nameInputRef.current?.focus(), 40);
   };
 
-  const submitOrder = async (keepOpenForNext: boolean) => {
+  const executeSubmitOrder = async (keepOpenForNext: boolean, editReason?: string) => {
     const cleanName = (selectedUser?.name || customerInput).trim();
     if (!cleanName) {
       setError('יש להזין שם לקוח או לבחור מהרשימה');
@@ -251,7 +317,7 @@ export function QuickAdminOrderModal({
       let resolvedUserId: number | null = selectedUser?.id ?? null;
 
       // אם הוזן לקוח חדש עם טלפון שאינו במאגר — יוצרים כרטיס לקוח אוטומטית
-      if (!resolvedUserId && phoneInput.trim() && orderType !== 'charity') {
+      if (!editOrder && !resolvedUserId && phoneInput.trim() && orderType !== 'charity') {
         try {
           const created = await apiFetch<{ user: User }>('/api/users', {
             method: 'POST',
@@ -284,33 +350,74 @@ export function QuickAdminOrderModal({
           : 'cash';
 
       const combinedNotes = [
-        phoneInput.trim() && !resolvedUserId ? `טלפון: ${phoneInput.trim()}` : '',
+        phoneInput.trim() && !resolvedUserId && !editOrder ? `טלפון: ${phoneInput.trim()}` : '',
         notes.trim(),
       ]
         .filter(Boolean)
         .join(' | ');
 
-      const res = await apiFetch<{ id: number; total_amount: number }>('/api/orders', {
-        method: 'POST',
-        body: JSON.stringify({
-          friday_date: fridayDate,
-          order_type: orderType,
-          special_event_label: orderType === 'special' ? specialEventLabel.trim() : null,
-          price_tier: orderType === 'supplier' ? 'supplier_price' : 'preorder_price',
-          user_id: resolvedUserId,
-          recipient_name: cleanName,
-          discount_percent: orderType === 'charity' ? 0 : Math.max(0, Math.min(100, Number(discountPercent) || 0)),
-          fixed_discount: orderType === 'charity' ? 0 : Math.max(0, Number(fixedDiscount) || 0),
-          credit_discount: orderType === 'charity' ? 0 : Math.max(0, Number(fixedDiscount) || 0),
-          paid_amount: resolvedPaidAmt,
-          payment_method: apiMethod,
-          notes: combinedNotes,
-          items,
-        }),
-      });
+      const effectivePriceTier =
+        orderType === 'supplier'
+          ? 'supplier_price'
+          : orderType === 'customer'
+          ? customerPriceTier
+          : 'preorder_price';
 
-      if (orderType !== 'charity' && payOption !== 'unpaid' && res.id) {
-        saveOrderPaymentMeta(res.id, {
+      let savedOrderId = editOrder?.id || 0;
+      if (editOrder) {
+        await apiFetch(`/api/orders/${editOrder.id}`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            friday_date: editOrder.friday_date || fridayDate,
+            order_type: orderType,
+            special_event_label: orderType === 'special' ? specialEventLabel.trim() : null,
+            price_tier: effectivePriceTier,
+            recipient_name: cleanName,
+            discount_percent: orderType === 'charity' ? 0 : Math.max(0, Math.min(100, Number(discountPercent) || 0)),
+            fixed_discount: orderType === 'charity' ? 0 : Math.max(0, Number(fixedDiscount) || 0),
+            credit_discount: orderType === 'charity' ? 0 : Math.max(0, Number(fixedDiscount) || 0),
+            paid_amount: resolvedPaidAmt,
+            payment_method: apiMethod,
+            notes: combinedNotes,
+            items,
+          }),
+        });
+        if (editReason) {
+          appendActivityLog({
+            actorId: currentUser?.id || 1,
+            actorName: currentUser?.name || 'מנהל',
+            actorRole: currentUser?.role || 'admin',
+            action: 'עריכת הזמנה קודמת',
+            targetLabel: `הזמנה #${editOrder.id} — ${cleanName}`,
+            previousValue: formatILS(editOrder.total_amount),
+            newValue: formatILS(totals.amount),
+            reason: editReason,
+          });
+        }
+      } else {
+        const res = await apiFetch<{ id: number; total_amount: number }>('/api/orders', {
+          method: 'POST',
+          body: JSON.stringify({
+            friday_date: fridayDate,
+            order_type: orderType,
+            special_event_label: orderType === 'special' ? specialEventLabel.trim() : null,
+            price_tier: effectivePriceTier,
+            user_id: resolvedUserId,
+            recipient_name: cleanName,
+            discount_percent: orderType === 'charity' ? 0 : Math.max(0, Math.min(100, Number(discountPercent) || 0)),
+            fixed_discount: orderType === 'charity' ? 0 : Math.max(0, Number(fixedDiscount) || 0),
+            credit_discount: orderType === 'charity' ? 0 : Math.max(0, Number(fixedDiscount) || 0),
+            paid_amount: resolvedPaidAmt,
+            payment_method: apiMethod,
+            notes: combinedNotes,
+            items,
+          }),
+        });
+        savedOrderId = res.id;
+      }
+
+      if (orderType !== 'charity' && payOption !== 'unpaid' && savedOrderId) {
+        saveOrderPaymentMeta(savedOrderId, {
           methodLabel: PAY_META_LABELS[payOption],
           paidTime: getCurrentHHMM(),
         });
@@ -323,9 +430,13 @@ export function QuickAdminOrderModal({
 
       const nextCount = sessionCount + 1;
       setSessionCount(nextCount);
-      setSavedToast(`✓ נשמרה הזמנה #${res.id} עבור ${cleanName}`);
+      setSavedToast(
+        editOrder
+          ? `✓ עודכנה הזמנה #${savedOrderId} עבור ${cleanName}`
+          : `✓ נשמרה הזמנה #${savedOrderId} עבור ${cleanName}`
+      );
 
-      if (keepOpenForNext) {
+      if (!editOrder && keepOpenForNext) {
         resetFormForNext();
       } else {
         onClose();
@@ -335,6 +446,15 @@ export function QuickAdminOrderModal({
     } finally {
       setSaving(false);
     }
+  };
+
+  const submitOrder = async (keepOpenForNext: boolean) => {
+    const activeFriday = getActiveWeekRange().fridayDate;
+    if (editOrder && editOrder.friday_date && editOrder.friday_date < activeFriday) {
+      setConfirmPastEditOpen(true);
+      return;
+    }
+    await executeSubmitOrder(keepOpenForNext);
   };
 
   if (!open) return null;
@@ -351,11 +471,13 @@ export function QuickAdminOrderModal({
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="font-serif text-lg font-bold leading-tight">
-                  הזמנה מהירה (מנהל)
+                  {editOrder ? `עריכת הזמנה #${editOrder.id}` : 'הזמנה חדשה'}
                 </h2>
-                <span className="px-2.5 py-0.5 rounded-full bg-white/15 text-amber-200 text-xs font-extrabold tabular-nums">
-                  הוזנו כעת: {sessionCount} הזמנות
-                </span>
+                {!editOrder && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-white/15 text-amber-200 text-xs font-extrabold tabular-nums">
+                    הוזנו כעת: {sessionCount} הזמנות
+                  </span>
+                )}
               </div>
               <p className="text-[11px] text-stone-300 mt-0.5">
                 {formatFridayLabel(fridayDate)}
@@ -388,6 +510,49 @@ export function QuickAdminOrderModal({
             </div>
           )}
 
+          {/* בורר מצב: טופס הזמנה מאוחד / פענוח וואטסאפ */}
+          {!editOrder && (
+            <div className="grid grid-cols-2 gap-1.5 bg-white p-1 rounded-2xl border border-[#E8D5BE]">
+              <button
+                type="button"
+                onClick={() => setEntryMode('form')}
+                className={`py-2 px-3 rounded-xl text-xs font-extrabold transition-colors ${
+                  entryMode === 'form' ? 'bg-[#C85A17] text-white' : 'text-slate-600 hover:bg-[#FAF6F0]'
+                }`}
+              >
+                טופס הזמנה מלא
+              </button>
+              <button
+                type="button"
+                onClick={() => setEntryMode('whatsapp')}
+                className={`py-2 px-3 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors ${
+                  entryMode === 'whatsapp' ? 'bg-[#25D366] text-white' : 'text-slate-700 hover:bg-[#FAF6F0]'
+                }`}
+              >
+                <MessageSquareText className="w-3.5 h-3.5" />
+                <span>פענוח הודעת וואטסאפ</span>
+              </button>
+            </div>
+          )}
+
+          {entryMode === 'whatsapp' && !editOrder ? (
+            <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3">
+              <WhatsAppOrderParser
+                fridayDate={fridayDate}
+                products={products}
+                users={users}
+                compact
+                onUserCreated={(newUser) => setUsers((prev) => [...prev, newUser])}
+                onOrderCreated={async () => {
+                  triggerRefresh();
+                  onOrderSaved?.();
+                  setSessionCount((c) => c + 1);
+                  setSavedToast('✓ ההזמנה מוואטסאפ נשמרה בהצלחה');
+                }}
+              />
+            </div>
+          ) : (
+          <>
           {/* 1. סוג הזמנה */}
           <div className="space-y-2">
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-white p-1.5 rounded-2xl border border-[#E8D5BE]">
@@ -419,6 +584,32 @@ export function QuickAdminOrderModal({
                 </button>
               ))}
             </div>
+
+            {orderType === 'customer' && (
+              <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-white border border-[#E8D5BE] text-xs">
+                <span className="font-bold text-slate-600">מחירון להזמנה:</span>
+                <div className="inline-flex p-0.5 rounded-lg bg-[#FAF6F0] border border-[#E8D5BE]">
+                  <button
+                    type="button"
+                    onClick={() => setCustomerPriceTier('preorder_price')}
+                    className={`px-2.5 py-1 rounded-md font-extrabold ${
+                      customerPriceTier === 'preorder_price' ? 'bg-teal-700 text-white' : 'text-slate-600'
+                    }`}
+                  >
+                    הזמנה מוקדמת
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCustomerPriceTier('customer_price')}
+                    className={`px-2.5 py-1 rounded-md font-extrabold ${
+                      customerPriceTier === 'customer_price' ? 'bg-emerald-700 text-white' : 'text-slate-600'
+                    }`}
+                  >
+                    מחיר דוכן
+                  </button>
+                </div>
+              </div>
+            )}
 
             {orderType === 'special' && (
               <div className="p-2.5 rounded-2xl bg-indigo-50 border border-indigo-200 space-y-1.5">
@@ -652,10 +843,11 @@ export function QuickAdminOrderModal({
                                     return next;
                                   })
                                 }
-                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-bold"
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold"
+                                title="החזר למחיר מחירון"
                               >
                                 <RotateCcw className="w-2.5 h-2.5" />
-                                <span>אפס</span>
+                                <span>למחירון</span>
                               </button>
                             )}
                           </div>
@@ -665,30 +857,37 @@ export function QuickAdminOrderModal({
                         </div>
                       )}
 
-                      {spHist && spHist.matches.length > 0 && (
+                      {spHist && spHist.matches.length > 0 && (() => {
+                        const recPrice = spHist.recommended_unit_price;
+                        const isApplied =
+                          recPrice !== null && Math.abs(unitPrice - recPrice) <= 0.005;
+                        return (
                         <div className="p-2 rounded-xl bg-indigo-50 border border-indigo-200 text-[11px] space-y-1">
                           <div className="flex items-center justify-between gap-1.5">
                             <span className="inline-flex items-center gap-1 font-extrabold text-indigo-950">
                               <History className="w-3 h-3 text-indigo-700" />
                               <span>
-                                מומלץ היסטורי:{' '}
-                                {spHist.recommended_unit_price !== null
-                                  ? `${formatILS(spHist.recommended_unit_price)}/יח׳`
-                                  : ''}
+                                הצעה מהיסטוריית מכירות מיוחדות:{' '}
+                                {recPrice !== null ? `${formatILS(recPrice)}/יח׳` : ''}
                               </span>
                             </span>
-                            {spHist.recommended_unit_price !== null && (
+                            {recPrice !== null && (
                               <button
                                 type="button"
+                                disabled={isApplied}
                                 onClick={() =>
                                   setItemPriceOverrides((prev) => ({
                                     ...prev,
-                                    [p.id]: String(spHist.recommended_unit_price),
+                                    [p.id]: String(recPrice),
                                   }))
                                 }
-                                className="px-2 py-0.5 rounded-lg bg-indigo-700 text-white font-extrabold"
+                                className={`px-2.5 py-0.5 rounded-lg font-extrabold transition-colors ${
+                                  isApplied
+                                    ? 'bg-emerald-600 text-white cursor-default'
+                                    : 'bg-indigo-700 hover:bg-indigo-800 text-white'
+                                }`}
                               >
-                                החל
+                                {isApplied ? 'מוחל ✓' : 'החל'}
                               </button>
                             )}
                           </div>
@@ -700,7 +899,8 @@ export function QuickAdminOrderModal({
                             </div>
                           )}
                         </div>
-                      )}
+                        );
+                      })()}
                     </div>
                   );
                 })}
@@ -823,6 +1023,36 @@ export function QuickAdminOrderModal({
             </div>
           )}
 
+          {/* תובנות שולי רווח במכירות מיוחדות */}
+          {orderType === 'special' && totals.units > 0 && (
+            <div className="p-3 rounded-2xl bg-indigo-50/80 border border-indigo-200 space-y-1.5 text-xs tabular-nums">
+              <div className="flex items-center gap-1.5 font-extrabold text-indigo-950">
+                <TrendingUp className="w-3.5 h-3.5 text-indigo-700" />
+                <span>תובנות שולי רווח למכירה המיוחדת</span>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div className="p-2 rounded-xl bg-white border border-indigo-100">
+                  <div className="text-[10px] font-bold text-slate-500">מכירה</div>
+                  <div className="font-extrabold text-slate-900">{formatILS(totals.amount)}</div>
+                </div>
+                <div className="p-2 rounded-xl bg-white border border-indigo-100">
+                  <div className="text-[10px] font-bold text-slate-500">עלות ייצור</div>
+                  <div className="font-extrabold text-slate-700">{formatILS(totals.cost)}</div>
+                </div>
+                <div className="p-2 rounded-xl bg-white border border-indigo-100">
+                  <div className="text-[10px] font-bold text-slate-500">רווח (%)</div>
+                  <div
+                    className={`font-extrabold ${
+                      totals.profit >= 0 ? 'text-emerald-700' : 'text-red-700'
+                    }`}
+                  >
+                    {formatILS(totals.profit)} ({totals.profitMarginPct}%)
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div>
             <input
               type="text"
@@ -832,9 +1062,12 @@ export function QuickAdminOrderModal({
               className="w-full px-3.5 py-2 rounded-xl border border-[#E8D5BE] bg-white text-xs font-semibold focus:border-[#C85A17] focus:outline-none"
             />
           </div>
+          </>
+          )}
         </div>
 
         {/* פוטר פעולות קבוע */}
+        {entryMode === 'form' && (
         <div className="bg-white border-t border-[#E8D5BE] px-4 sm:px-5 py-3.5 space-y-2.5 shrink-0">
           <div className="flex items-center justify-between text-sm font-extrabold tabular-nums">
             <span className="text-slate-600">
@@ -845,27 +1078,53 @@ export function QuickAdminOrderModal({
             </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-            <button
-              type="button"
-              disabled={saving || totals.units === 0}
-              onClick={() => void submitOrder(true)}
-              className="sm:col-span-8 min-h-[46px] px-4 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-50 text-white font-extrabold text-sm flex items-center justify-center gap-2 transition-colors"
-            >
-              <span>{saving ? 'שומר...' : 'שמור ועבור להזמנה הבאה'}</span>
-              <ArrowLeft className="w-4 h-4 shrink-0" />
-            </button>
+          {editOrder ? (
             <button
               type="button"
               disabled={saving || totals.units === 0}
               onClick={() => void submitOrder(false)}
-              className="sm:col-span-4 min-h-[46px] px-4 rounded-xl bg-[#2B1B12] hover:bg-[#3e291d] disabled:opacity-50 text-amber-50 font-extrabold text-xs transition-colors"
+              className="w-full min-h-[46px] px-4 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-50 text-white font-extrabold text-sm transition-colors"
             >
-              שמור וסיים
+              {saving ? 'שומר שינויים...' : 'שמור שינויים בהזמנה'}
             </button>
-          </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+              <button
+                type="button"
+                disabled={saving || totals.units === 0}
+                onClick={() => void submitOrder(true)}
+                className="sm:col-span-8 min-h-[46px] px-4 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-50 text-white font-extrabold text-sm flex items-center justify-center gap-2 transition-colors"
+              >
+                <span>{saving ? 'שומר...' : 'שמור ועבור להזמנה הבאה'}</span>
+                <ArrowLeft className="w-4 h-4 shrink-0" />
+              </button>
+              <button
+                type="button"
+                disabled={saving || totals.units === 0}
+                onClick={() => void submitOrder(false)}
+                className="sm:col-span-4 min-h-[46px] px-4 rounded-xl bg-[#2B1B12] hover:bg-[#3e291d] disabled:opacity-50 text-amber-50 font-extrabold text-xs transition-colors"
+              >
+                שמור וסיים
+              </button>
+            </div>
+          )}
         </div>
+        )}
       </div>
+
+      <SensitiveEditConfirmModal
+        open={confirmPastEditOpen}
+        title="אזהרה: עריכת הזמנה משישי קודם"
+        description={`הזמנה #${editOrder?.id ?? ''} שייכת לתאריך קודם (${editOrder?.friday_date || ''}). שינוי בהזמנה היסטורית משפיע על הדוחות והיתרות ויישמר בהיסטוריית השינויים.`}
+        previousValueLabel={editOrder ? formatILS(editOrder.total_amount) : undefined}
+        newValueLabel={formatILS(totals.amount)}
+        confirmLabel="אשר ועדכן הזמנה"
+        onCancel={() => setConfirmPastEditOpen(false)}
+        onConfirm={async (reason) => {
+          setConfirmPastEditOpen(false);
+          await executeSubmitOrder(false, reason);
+        }}
+      />
     </div>
   );
 }

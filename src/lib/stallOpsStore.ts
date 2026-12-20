@@ -19,6 +19,12 @@ export interface FridayStallOpsRecord {
   fridayDate: string;
   /** שלב 1: כמות סופית שהוזמנה לספק לכל מוצר (משמש את המנוע הלומד בשבוע הבא) */
   supplierOrderedQty: Record<number, number>;
+  /** מלאי ידני נוסף שהוזן לדוכן */
+  manualAddedQty?: Record<number, number>;
+  /** משיכת מלאי קפוא משישי קודם (ידנית בלבד — מסומן ב-*) */
+  frozenPulledQty?: Record<number, number>;
+  /** תאריך השישי שממנו נמשך המלאי הקפוא */
+  frozenPulledFromDate?: string | null;
   /** שלב 1: כמות הזמנות סגורות בזמן התכנון (מסובסדות + שישי) */
   plannedPreorderQty: Record<number, number>;
   /** שלב 3: תקבולים דיגיטליים */
@@ -68,14 +74,27 @@ const DEFAULT_SUPPLIERS: Record<StallSupplierKey, StallSupplierContact> = {
   },
 };
 
+/**
+ * אחוזי פחת לחישוב "הפסד פחת" בדו"ח רווח והפסד בלבד (נפרד לגמרי מהספירה הפיזית):
+ * - 0% פחת: קובנה, ג'חנון, סחוג
+ * - 50% פחת: סאלוף, חילבה
+ * - 100% פחת: לחוח, פרנה קטנה וגדולה, זלביה, לאפה, פרנה שום וכל השאר
+ */
 export function getDefaultWastePercentage(productName: string): number {
   const n = String(productName || '').trim().toLowerCase();
-  if (n.includes('לחוח')) return 100;
-  if (n.includes('חילבה') || n.includes('חלבה')) return 70;
-  if (n.includes('סאלוף') || n.includes('סלוף')) return 50;
-  if (n.includes('קובנה') && !n.includes('קובנית')) return 25;
-  if (n.includes('סחוג') || n.includes('זחוג')) return 0;
-  return 50;
+  if (
+    (n.includes('קובנה') && !n.includes('קובנית')) ||
+    n.includes("ג'חנון") ||
+    n.includes('גחנון') ||
+    n.includes('סחוג') ||
+    n.includes('זחוג')
+  ) {
+    return 0;
+  }
+  if (n.includes('סאלוף') || n.includes('סלוף') || n.includes('חילבה') || n.includes('חלבה')) {
+    return 50;
+  }
+  return 100;
 }
 
 export function getProductSupplierKey(productName: string): StallSupplierKey {
@@ -118,6 +137,9 @@ export function createEmptyFridayOps(fridayDate: string): FridayStallOpsRecord {
   return {
     fridayDate,
     supplierOrderedQty: {},
+    manualAddedQty: {},
+    frozenPulledQty: {},
+    frozenPulledFromDate: null,
     plannedPreorderQty: {},
     digitalBit: 0,
     digitalPaybox: 0,
@@ -138,6 +160,9 @@ export function loadFridayOps(fridayDate: string): FridayStallOpsRecord {
     ...createEmptyFridayOps(fridayDate),
     ...existing,
     supplierOrderedQty: existing.supplierOrderedQty || {},
+    manualAddedQty: existing.manualAddedQty || {},
+    frozenPulledQty: existing.frozenPulledQty || {},
+    frozenPulledFromDate: existing.frozenPulledFromDate ?? null,
     plannedPreorderQty: existing.plannedPreorderQty || {},
     leftoverQty: existing.leftoverQty || {},
     oneTimeExpenses: Array.isArray(existing.oneTimeExpenses) ? existing.oneTimeExpenses : [],

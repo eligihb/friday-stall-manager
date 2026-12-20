@@ -13,6 +13,9 @@ export interface ActivityLogEntry {
   action: string;
   targetLabel: string;
   details?: string;
+  previousValue?: string;
+  newValue?: string;
+  reason?: string;
 }
 
 export type PermissionPresetKey = 'staff' | 'manager' | 'supplier' | 'bakery' | 'admin';

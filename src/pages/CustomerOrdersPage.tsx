@@ -50,7 +50,26 @@ export function CustomerOrdersPage() {
   const { fridayDate: globalFriday, refreshTick } = useFriday();
   const { openContactById } = useContactDrawer();
   const [fridayDate, setFridayDate] = useState(globalFriday);
-  const [quickFilter, setQuickFilter] = useState<OrdersQuickFilter>('all');
+  const [quickFilter, setQuickFilter] = useState<OrdersQuickFilter>(() => {
+    try {
+      const preset = sessionStorage.getItem('fsm_orders_initial_filter');
+      if (preset) {
+        sessionStorage.removeItem('fsm_orders_initial_filter');
+        if (
+          preset === 'special' ||
+          preset === 'private' ||
+          preset === 'suppliers' ||
+          preset === 'subsidized' ||
+          preset === 'unpaid'
+        ) {
+          return preset;
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return 'all';
+  });
   const [statusFilter, setStatusFilter] = useState('');
   const [viewMode, setViewMode] = useState<'list' | 'cards'>('list');
   const [quickAdminOpen, setQuickAdminOpen] = useState(false);
@@ -385,9 +404,13 @@ export function CustomerOrdersPage() {
 
   const draftTotals = useMemo(() => {
     let sub = 0;
+    let totalCost = 0;
     for (const p of products) {
       const q = quantities[p.id] || 0;
-      if (q > 0) sub += q * getCustomerUnitPrice(p);
+      if (q > 0) {
+        sub += q * getCustomerUnitPrice(p);
+        totalCost += q * p.cost_price;
+      }
     }
     const pctVal = Math.max(0, Math.min(100, Number(discountPercentInput) || 0));
     const fixedVal = Math.max(0, Number(fixedDiscountInput) || 0);
@@ -395,7 +418,11 @@ export function CustomerOrdersPage() {
     const discILS = Math.round((pctILS + fixedVal) * 100) / 100;
     const preVat = Math.max(0, Math.round((sub + (Number(deliveryFee) || 0) - discILS) * 100) / 100);
     const vat = includeVat ? Math.round(preVat * 0.18 * 100) / 100 : 0;
-    return { sub: Math.round(sub * 100) / 100, total: Math.round((preVat + vat) * 100) / 100, vat, discILS, pctILS, fixedVal };
+    const total = Math.round((preVat + vat) * 100) / 100;
+    const roundedCost = Math.round(totalCost * 100) / 100;
+    const profit = Math.round((total - roundedCost) * 100) / 100;
+    const profitMarginPct = total > 0 ? Math.round((profit / total) * 100) : 0;
+    return { sub: Math.round(sub * 100) / 100, total, vat, discILS, pctILS, fixedVal, cost: roundedCost, profit, profitMarginPct };
   }, [
     products,
     quantities,
@@ -672,47 +699,23 @@ export function CustomerOrdersPage() {
           <button
             type="button"
             onClick={() => setQuickAdminOpen(true)}
-            className="inline-flex items-center gap-1.5 px-4 min-h-[42px] rounded-xl bg-[#2B1B12] hover:bg-[#3f281b] text-amber-50 font-bold text-sm"
-          >
-            <Zap className="w-4 h-4 text-amber-300" />
-            <span>הזמנה מהירה (מנהל)</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => openCreateModal(undefined, 'special')}
-            className="inline-flex items-center gap-1.5 px-3.5 min-h-[42px] rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white font-bold text-sm"
-          >
-            <Sparkles className="w-4 h-4 text-amber-200" />
-            <span>מכירה מיוחדת</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => openCreateModal()}
             className="inline-flex items-center gap-1.5 px-4 min-h-[42px] rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white font-bold text-sm"
           >
             <Plus className="w-4 h-4" />
-            <span>הזמנה חדשה</span>
+            <span>+ הזמנה חדשה</span>
           </button>
         </div>
       </div>
 
-      {/* כפתורי הזמנה מהירה ומכירה מיוחדת במובייל */}
-      <div className="md:hidden grid grid-cols-12 gap-2">
+      {/* כפתור + הזמנה חדשה מאוחד במובייל */}
+      <div className="md:hidden">
         <button
           type="button"
           onClick={() => setQuickAdminOpen(true)}
-          className="col-span-7 py-2.5 px-3 rounded-xl bg-[#2B1B12] hover:bg-[#3f281b] text-amber-50 font-extrabold text-xs flex items-center justify-center gap-1.5"
+          className="w-full py-2.5 px-4 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white font-extrabold text-xs flex items-center justify-center gap-1.5"
         >
-          <Zap className="w-4 h-4 text-amber-300 shrink-0" />
-          <span className="truncate">הזמנה מהירה (מנהל)</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => openCreateModal(undefined, 'special')}
-          className="col-span-5 py-2.5 px-3 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white font-extrabold text-xs flex items-center justify-center gap-1"
-        >
-          <Sparkles className="w-3.5 h-3.5 text-amber-200 shrink-0" />
-          <span className="truncate">מכירה מיוחדת</span>
+          <Plus className="w-4 h-4 shrink-0" />
+          <span>+ הזמנה חדשה (כל סוגי התמחור ווואטסאפ)</span>
         </button>
       </div>
 
@@ -1417,7 +1420,7 @@ export function CustomerOrdersPage() {
                               title="החזר למחיר מחירון"
                             >
                               <RotateCcw className="w-3 h-3" />
-                              <span>אפס</span>
+                              <span>למחירון</span>
                             </button>
                           )}
                         </div>
@@ -1427,33 +1430,40 @@ export function CustomerOrdersPage() {
                       </div>
                     )}
 
-                    {/* מחיר מומלץ / היסטורי למכירה מיוחדת */}
-                    {specialHist && specialHist.matches.length > 0 && (
+                    {/* מחיר מומלץ / היסטורי למכירה מיוחדת — כהצעה בלבד ללא החלה אוטומטית */}
+                    {specialHist && specialHist.matches.length > 0 && (() => {
+                      const recPrice = specialHist.recommended_unit_price;
+                      const isApplied =
+                        recPrice !== null && Math.abs(effectivePrice - recPrice) <= 0.005;
+                      return (
                       <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 space-y-1.5 text-xs">
                         <div className="flex flex-wrap items-center justify-between gap-1.5">
                           <span className="inline-flex items-center gap-1 font-extrabold text-indigo-950">
                             <History className="w-3.5 h-3.5 text-indigo-700" />
                             <span>
-                              מחיר מומלץ / היסטורי:{' '}
-                              {specialHist.recommended_unit_price !== null
-                                ? `${formatILS(specialHist.recommended_unit_price)} ליח׳ (${formatILS(
-                                    specialHist.recommended_unit_price * q
-                                  )})`
+                              הצעה מהיסטוריית מכירות מיוחדות:{' '}
+                              {recPrice !== null
+                                ? `${formatILS(recPrice)} ליח׳ (${formatILS(recPrice * q)})`
                                 : ''}
                             </span>
                           </span>
-                          {specialHist.recommended_unit_price !== null && (
+                          {recPrice !== null && (
                             <button
                               type="button"
+                              disabled={isApplied}
                               onClick={() =>
                                 setItemPriceOverrides((prev) => ({
                                   ...prev,
-                                  [p.id]: String(specialHist.recommended_unit_price),
+                                  [p.id]: String(recPrice),
                                 }))
                               }
-                              className="px-2.5 py-1 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-[11px] font-extrabold"
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition-colors ${
+                                isApplied
+                                  ? 'bg-emerald-600 text-white cursor-default'
+                                  : 'bg-indigo-700 hover:bg-indigo-800 text-white'
+                              }`}
                             >
-                              החל מחיר מומלץ
+                              {isApplied ? 'מוחל ✓' : 'החל'}
                             </button>
                           )}
                         </div>
@@ -1479,7 +1489,8 @@ export function CustomerOrdersPage() {
                           ))}
                         </div>
                       </div>
-                    )}
+                      );
+                    })()}
                   </div>
                 );
               })}
@@ -1647,6 +1658,33 @@ export function CustomerOrdersPage() {
               className="w-full px-3 py-2.5 rounded-xl border border-[#E8D5BE]"
             />
           </div>
+
+          {/* תובנות שולי רווח במכירות מיוחדות */}
+          {formOrderType === 'special' && draftTotals.sub > 0 && (
+            <div className="p-3 rounded-2xl bg-indigo-50/80 border border-indigo-200 space-y-1.5 text-xs tabular-nums">
+              <div className="font-extrabold text-indigo-950">תובנות שולי רווח למכירה המיוחדת</div>
+              <div className="grid grid-cols-3 gap-2">
+                <div className="p-2 rounded-xl bg-white border border-indigo-100">
+                  <div className="text-[10px] font-bold text-slate-500">מכירה</div>
+                  <div className="font-extrabold text-slate-900">{formatILS(draftTotals.total)}</div>
+                </div>
+                <div className="p-2 rounded-xl bg-white border border-indigo-100">
+                  <div className="text-[10px] font-bold text-slate-500">עלות ייצור</div>
+                  <div className="font-extrabold text-slate-700">{formatILS(draftTotals.cost)}</div>
+                </div>
+                <div className="p-2 rounded-xl bg-white border border-indigo-100">
+                  <div className="text-[10px] font-bold text-slate-500">רווח (%)</div>
+                  <div
+                    className={`font-extrabold ${
+                      draftTotals.profit >= 0 ? 'text-emerald-700' : 'text-red-700'
+                    }`}
+                  >
+                    {formatILS(draftTotals.profit)} ({draftTotals.profitMarginPct}%)
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           <div className="bg-[#FAF6F0] rounded-2xl p-4 border border-[#E8D5BE] flex items-center justify-between">
             <span className="font-bold text-slate-700">סה״כ להזמנה:</span>

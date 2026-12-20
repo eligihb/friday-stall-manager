@@ -16,9 +16,17 @@ import {
   ChevronLeft,
   Trash2,
   ShoppingCart,
+  Clock,
+  MapPin,
+  FileText,
+  Printer,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatFridayLabel, formatILS, getActiveWeekRange, ORDER_STATUS_LABELS } from '../lib/format';
+import { buildClassicMenuRows, formatClassicMenuWhatsAppText } from '../lib/classicMenuFormat';
+import { buildDigitalMenuUrl, buildWhatsAppShareUrl, formatPublicApprovalWhatsApp } from '../lib/whatsappFormat';
 import { isProductInStock, loadStockMap } from '../lib/stockState';
 import {
   DEFAULT_ADMIN_WHATSAPP,
@@ -27,7 +35,6 @@ import {
   isProductVisibleToCustomers,
   loadStorefrontConfig,
 } from '../lib/storefrontConfig';
-import { buildWhatsAppShareUrl, formatPublicApprovalWhatsApp } from '../lib/whatsappFormat';
 import { useFriday } from '../context/FridayContext';
 import { BottomSheet } from '../components/BottomSheet';
 import {
@@ -52,6 +59,8 @@ interface StorefrontProduct {
 
 interface StorefrontData {
   business_name: string;
+  business_address?: string;
+  pickup_hours?: string;
   admin_whatsapp_phone: string;
   whatsapp_footer: string;
   products: StorefrontProduct[];
@@ -71,6 +80,7 @@ interface CatalogOption {
   regularPrice: number;
   unitsPerQty: number;
   productId: number;
+  isFeaturedDefault?: boolean;
   mixGroup?: 'ciabatta_trio' | 'zalabia_trio';
 }
 
@@ -111,7 +121,7 @@ interface CartRow {
 }
 
 const CUSTOMER_PROFILE_KEY = 'ht_public_customer_profile_v1';
-const FLAVORS = ['שום', 'זעתר', 'שומשום', 'רגיל'] as const;
+const FLAVORS = ['רגיל', 'שום', 'זעתר'] as const;
 const LIVE_STEPS = ['1. ממתין לאישור מוכר', '2. אושרה והתקבלה', '3. מוכן למסירה', '4. נמסר'];
 
 function loadSavedProfile(): SavedCustomerProfile | null {
@@ -159,6 +169,8 @@ export function DigitalMenuPage() {
   const [editingOrderId, setEditingOrderId] = useState<number | null>(null);
   const [editingOrderPaidAmount, setEditingOrderPaidAmount] = useState<number>(0);
   const [showEditCatalogAdd, setShowEditCatalogAdd] = useState(false);
+  const [classicMenuOpen, setClassicMenuOpen] = useState(false);
+  const [copiedClassicMenu, setCopiedClassicMenu] = useState(false);
 
   // חלונית התאמה אישית למוצר (ProductOptionsModal)
   const [activeCard, setActiveCard] = useState<CatalogCardItem | null>(null);
@@ -277,10 +289,10 @@ export function DigitalMenuPage() {
     [data, storefrontCfg]
   );
 
-  // בניית כרטיסיות תפריט מתוך קטלוג המוצרים בלבד (מקור אמת יחיד — תומך גם במחירון רגיל וגם במחירון מארזים)
+  // בניית כרטיסיות תפריט נקיות ללקוח: שורה אחת לכל מוצר בסיס (כולל איחוד חילבה 250/500 וכל המארזים/מגשים)
+  // המארז הגדול / מגש / 500 ג' מודגש תמיד כברירת המחדל הבולטת ביותר
   const catalogCards = useMemo<CatalogCardItem[]>(() => {
     const cards: CatalogCardItem[] = [];
-    const pricingMode = storefrontCfg.catalogPricingMode || 'standard_unit';
     const effPriceOf = (p: StorefrontProduct) =>
       preorderOpen ? p.preorder_price : p.customer_price;
 
@@ -306,19 +318,59 @@ export function DigitalMenuPage() {
 
     const baseProducts = visibleProducts.filter((p) => !p.base_product_id);
     const packChildrenByBaseId = new Map<number, StorefrontProduct[]>();
-    if (pricingMode === 'packs') {
-      for (const p of visibleProducts) {
-        if (p.base_product_id) {
-          const arr = packChildrenByBaseId.get(p.base_product_id) || [];
-          arr.push(p);
-          packChildrenByBaseId.set(p.base_product_id, arr);
-        }
+    for (const p of visibleProducts) {
+      if (p.base_product_id) {
+        const arr = packChildrenByBaseId.get(p.base_product_id) || [];
+        arr.push(p);
+        packChildrenByBaseId.set(p.base_product_id, arr);
       }
     }
 
     const handledIds = new Set<number>();
 
+    // איחוד מיוחד לחילבה (250 ג' + 500 ג') לשורה אחת בלבד עם 500 ג' כברירת מחדל בולטת
+    const hilbeProducts = visibleProducts.filter((p) => p.name.includes('חילבה'));
+    if (hilbeProducts.length > 1) {
+      for (const hp of hilbeProducts) handledIds.add(hp.id);
+      const sortedHilbe = [...hilbeProducts].sort((a, b) => {
+        const a500 = a.name.includes('500') ? 1 : 0;
+        const b500 = b.name.includes('500') ? 1 : 0;
+        return b500 - a500 || b.customer_price - a.customer_price;
+      });
+      const hilbeOptions: CatalogOption[] = sortedHilbe.map((hp, idx) => {
+        const price = effPriceOf(hp);
+        const reg = Math.max(hp.customer_price, price);
+        const sizeLabel = hp.name.includes('500')
+          ? "קופסה גדולה (500 ג')"
+          : hp.name.includes('250')
+          ? "קופסה רגילה (250 ג')"
+          : hp.name;
+        return {
+          id: `hilbe_${hp.id}`,
+          label: sizeLabel,
+          sublabel: idx === 0 ? 'הבחירה המשתלמת ביותר לשבת' : undefined,
+          price,
+          regularPrice: reg,
+          unitsPerQty: 1,
+          productId: hp.id,
+          isFeaturedDefault: idx === 0,
+        };
+      });
+      cards.push({
+        id: 'prod_hilbe_grouped',
+        category: 'sweets',
+        emoji: '🥣',
+        imageUrl: sortedHilbe.find((h) => h.image_url)?.image_url || null,
+        title: 'חילבה ביתית',
+        description: "בחר גודל קופסה (500 ג' / 250 ג')",
+        priceSummary: hilbeOptions.map((o) => `${o.label.includes('500') ? "500 ג'" : "250 ג'"}: ${formatILS(o.price)}`).join(' · '),
+        inStock: sortedHilbe.some((h) => isProductInStock(h.id, stockMap)),
+        options: hilbeOptions,
+      });
+    }
+
     for (const base of baseProducts) {
+      if (handledIds.has(base.id)) continue;
       handledIds.add(base.id);
       const children = (packChildrenByBaseId.get(base.id) || []).sort(
         (a, b) => (a.units_per_pack || 1) - (b.units_per_pack || 1)
@@ -333,8 +385,9 @@ export function DigitalMenuPage() {
 
       const options: CatalogOption[] = [];
 
-      // אם במצב מארזים ויש מארזים משויכים למוצר הבסיס — מציגים גם את המארזים וגם את היחידה
-      for (const ch of [...children].reverse()) {
+      // המארזים/מגשים הגדולים קודם (מהגדול לקטן) כשהגדול ביותר מודגש כברירת מחדל
+      const reversedChildren = [...children].reverse();
+      reversedChildren.forEach((ch, idx) => {
         const chPrice = effPriceOf(ch);
         const chUnits = Math.max(1, ch.units_per_pack || 1);
         const fullFromUnits = baseRegPrice * chUnits;
@@ -354,14 +407,17 @@ export function DigitalMenuPage() {
           sublabel:
             chRegPrice > chPrice
               ? `במקום ${formatILS(chRegPrice)}`
+              : idx === 0
+              ? 'הבחירה המשתלמת ביותר'
               : undefined,
           price: chPrice,
           regularPrice: chRegPrice,
           unitsPerQty: 1,
           productId: ch.id,
+          isFeaturedDefault: idx === 0,
           mixGroup: isTrioMix,
         });
-      }
+      });
 
       options.push({
         id: `base_${base.id}`,
@@ -377,6 +433,7 @@ export function DigitalMenuPage() {
         regularPrice: baseRegPrice,
         unitsPerQty: 1,
         productId: base.id,
+        isFeaturedDefault: children.length === 0,
       });
 
       let maxPromoPct = 0;
@@ -396,6 +453,11 @@ export function DigitalMenuPage() {
             ]
           : options.map((o) => `${o.label}: ${formatILS(o.price)}`);
 
+      const supportsFlavors =
+        base.name.includes('פרנה') ||
+        base.name.includes('פיתה') ||
+        base.name.includes("ג'בטה");
+
       cards.push({
         id: `prod_${base.id}`,
         category,
@@ -404,7 +466,7 @@ export function DigitalMenuPage() {
         title: base.name,
         description:
           children.length > 0
-            ? 'בחר יחידה או מארז'
+            ? 'לחץ לבחירת גודל / מארז'
             : baseUnits > 1
             ? `${baseFormatLabel} (${baseUnits} יח׳)`
             : 'טרי מהמאפייה לשבת',
@@ -413,47 +475,29 @@ export function DigitalMenuPage() {
         inStock:
           isProductInStock(base.id, stockMap) ||
           children.some((c) => isProductInStock(c.id, stockMap)),
-        hasFlavors: base.name.includes('פרנה גדולה'),
+        hasFlavors: supportsFlavors,
         options,
       });
     }
 
-    // מארזים עצמאיים במצב מארזים שלמוצר הבסיס שלהם אין שורה גלויה
-    if (pricingMode === 'packs') {
-      for (const p of visibleProducts) {
-        if (handledIds.has(p.id)) continue;
-        const { category, emoji } = inferCategoryAndEmoji(p.name);
-        const price = effPriceOf(p);
-        const reg = Math.max(p.customer_price, price);
-        const units = Math.max(1, p.units_per_pack || 1);
-        const fmtLbl = SALE_FORMAT_LABELS[p.sale_format || 'pack'];
-        const promoPct = reg > price && reg > 0 ? Math.round(((reg - price) / reg) * 100) : 0;
-        cards.push({
-          id: `prod_${p.id}`,
-          category,
-          emoji,
-          imageUrl: p.image_url || null,
-          title: p.name,
-          description: units > 1 ? `${fmtLbl} (${units} יח׳)` : 'טרי מהמאפייה לשבת',
-          priceSummary: reg > price ? `${formatILS(price)} (במקום ${formatILS(reg)})` : formatILS(price),
-          promoBadgePct: promoPct > 0 ? promoPct : undefined,
-          inStock: isProductInStock(p.id, stockMap),
-          options: [
-            {
-              id: `pack_${p.id}`,
-              label: p.name,
-              price,
-              regularPrice: reg,
-              unitsPerQty: 1,
-              productId: p.id,
-            },
-          ],
-        });
-      }
-    }
-
     return cards;
-  }, [visibleProducts, preorderOpen, stockMap, storefrontCfg.catalogPricingMode]);
+  }, [visibleProducts, preorderOpen, stockMap]);
+
+  const classicMenuRows = useMemo(
+    () => buildClassicMenuRows(visibleProducts),
+    [visibleProducts]
+  );
+
+  const classicMenuText = useMemo(
+    () =>
+      formatClassicMenuWhatsAppText(classicMenuRows, {
+        businessName: data?.business_name || 'דוכן שישי תימני',
+        address: data?.business_address,
+        pickupHours: data?.pickup_hours || '08:00–13:00',
+        menuUrl: buildDigitalMenuUrl(),
+      }),
+    [classicMenuRows, data]
+  );
 
   const openProductModal = (card: CatalogCardItem) => {
     if (!card.inStock) return;
@@ -972,22 +1016,46 @@ export function DigitalMenuPage() {
         </div>
       </div>
 
-      {/* כותרת נקייה */}
+      {/* כותרת נקייה + מחירון חדש + שעות איסוף וכתובת */}
       <header className="px-4 pt-3.5 pb-3.5 bg-[#2B1B12] text-white">
-        <div className="max-w-lg mx-auto space-y-1.5 text-center">
-          <div className="flex items-center justify-center gap-2">
+        <div className="max-w-lg mx-auto space-y-2 text-center">
+          <div className="flex items-center justify-center gap-2 flex-wrap">
             <div className="w-8 h-8 rounded-xl bg-[#C85A17] flex items-center justify-center">
               <Flame className="w-4 h-4 text-white" />
             </div>
             <h1 className="font-serif text-xl font-extrabold text-amber-50">
-              תפריט יום שישי
+              {data?.business_name || 'תפריט יום שישי'}
             </h1>
+            <span className="px-2 py-0.5 rounded-full bg-emerald-500/25 border border-emerald-300/40 text-emerald-100 text-[10px] font-extrabold">
+              מחירון חדש מעודכן
+            </span>
           </div>
 
-          <div className="inline-flex items-center justify-center gap-1.5 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-xs font-semibold text-amber-100">
+          <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] font-bold text-amber-100/95">
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/10 border border-white/15">
+              <Clock className="w-3 h-3 text-amber-300" />
+              <span>איסוף בשישי: {data?.pickup_hours || '08:00–13:00'}</span>
+            </span>
+            {data?.business_address && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/10 border border-white/15">
+                <MapPin className="w-3 h-3 text-amber-300" />
+                <span>{data.business_address}</span>
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => setClassicMenuOpen(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#C85A17]/90 hover:bg-[#C85A17] text-white font-extrabold transition-colors"
+            >
+              <FileText className="w-3 h-3" />
+              <span>מחירון מעוצב</span>
+            </button>
+          </div>
+
+          <div className="inline-flex items-center justify-center gap-1.5 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-[11px] font-semibold text-amber-100">
             <span>
               {preorderOpen
-                ? `מחירי מכירה מוקדמת תקפים להזמנות עד יום חמישי בשעה 24:00 · ${formatFridayLabel(fridayDate)}`
+                ? `מחירי מכירה מוקדמת תקפים עד חמישי 24:00 · ${formatFridayLabel(fridayDate)}`
                 : `מחירון יום שישי · ${formatFridayLabel(fridayDate)}`}
             </span>
           </div>
@@ -1312,6 +1380,11 @@ export function DigitalMenuPage() {
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-extrabold text-sm text-slate-900">{opt.label}</span>
+                          {opt.isFeaturedDefault && activeCard.options.length > 1 && (
+                            <span className="px-2 py-0.5 rounded-full bg-[#C85A17] text-white text-[10px] font-extrabold">
+                              מומלץ ★
+                            </span>
+                          )}
                           {opt.regularPrice > opt.price && (
                             <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold tabular-nums">
                               חיסכון של {Math.round(((opt.regularPrice - opt.price) / opt.regularPrice) * 100)}%
@@ -1343,11 +1416,11 @@ export function DigitalMenuPage() {
               </div>
             </div>
 
-            {/* בחירת טעם (בג'בטה מאורכת ובפרנה גדולה) */}
+            {/* בחירת טעם (רגיל / שום / זעתר) */}
             {activeCard.hasFlavors && (
               <div className="space-y-2">
                 <div className="text-xs font-extrabold text-slate-700">בחר טעם:</div>
-                <div className="grid grid-cols-4 gap-2">
+                <div className="grid grid-cols-3 gap-2">
                   {FLAVORS.map((fl) => {
                     const active = selectedFlavor === fl;
                     return (
@@ -1771,6 +1844,74 @@ export function DigitalMenuPage() {
             );
           })()}
         </form>
+      </BottomSheet>
+      {/* חלונית מחירון מעוצב להדפסה ושליחה בוואטסאפ */}
+      <BottomSheet
+        open={classicMenuOpen}
+        onClose={() => setClassicMenuOpen(false)}
+        title="מחירון מעוצב להדפסה ושליחה"
+        subtitle={`${data?.business_name || 'דוכן שישי תימני'} · איסוף ${data?.pickup_hours || '08:00–13:00'}`}
+        maxWidthClass="md:max-w-lg"
+      >
+        <div className="space-y-3">
+          <div className="p-4 rounded-2xl bg-[#FAF3E8] border border-[#D9B68C] space-y-2">
+            <div className="text-center border-b border-[#DFC3A0] pb-2">
+              <div className="font-serif text-lg font-extrabold text-[#2B1B12]">
+                {data?.business_name || 'דוכן שישי תימני'}
+              </div>
+              <div className="text-[11px] font-bold text-[#8A330B]">
+                מחירון חדש מעודכן · שעות איסוף: {data?.pickup_hours || '08:00–13:00'}
+                {data?.business_address ? ` · ${data.business_address}` : ''}
+              </div>
+            </div>
+            <div className="space-y-1.5 text-xs">
+              {classicMenuRows.map((row) => (
+                <div key={row.key} className="flex items-baseline gap-1.5">
+                  <span className="font-extrabold text-slate-900 shrink-0">{row.label}</span>
+                  <span className="flex-1 border-b border-dotted border-[#B89872] mx-1" />
+                  <span className="font-extrabold text-[#C85A17] tabular-nums shrink-0">
+                    {row.priceText}
+                    {row.preorderNote && (
+                      <span className="text-[10px] text-emerald-700 mr-1">({row.preorderNote})</span>
+                    )}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="py-2.5 px-3 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>הדפסה</span>
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                await navigator.clipboard.writeText(classicMenuText).catch(() => {});
+                setCopiedClassicMenu(true);
+                setTimeout(() => setCopiedClassicMenu(false), 1800);
+              }}
+              className="py-2.5 px-3 rounded-xl bg-white border border-[#E8D5BE] hover:bg-[#FAF6F0] text-slate-800 text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
+            >
+              {copiedClassicMenu ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedClassicMenu ? 'הועתק!' : 'העתק'}</span>
+            </button>
+            <a
+              href={buildWhatsAppShareUrl(classicMenuText)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="py-2.5 px-3 rounded-xl bg-[#25D366] hover:bg-[#1EB958] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>וואטסאפ</span>
+            </a>
+          </div>
+        </div>
       </BottomSheet>
     </div>
   );

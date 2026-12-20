@@ -21,6 +21,8 @@ export interface FridayCashRegisterEntry {
   openingTotal: number;
   closingTotal: number;
   netCashRevenue: number;
+  isClosed?: boolean;
+  closedAt?: string | null;
   updatedAt: string;
 }
 
@@ -74,8 +76,32 @@ export function loadFridayCashRegister(fridayDate: string): FridayCashRegisterEn
     openingTotal: 0,
     closingTotal: 0,
     netCashRevenue: 0,
+    isClosed: false,
+    closedAt: null,
     updatedAt: new Date().toISOString(),
   };
+}
+
+export function getPreviousFridayCashRegister(currentFridayDate: string): FridayCashRegisterEntry | null {
+  const all = loadAllCashRegisters();
+  const prevDates = Object.keys(all)
+    .filter((d) => d < currentFridayDate && (all[d]?.openingTotal > 0 || all[d]?.closingTotal > 0))
+    .sort((a, b) => b.localeCompare(a));
+  if (prevDates.length === 0) return null;
+  return all[prevDates[0]] || null;
+}
+
+export function extractCoinCounts(counts: Record<string, number>): Record<string, number> {
+  const coinValues = new Set(
+    ISRAELI_DENOMINATIONS.filter((d) => d.kind === 'coin').map((d) => String(d.value))
+  );
+  const res: Record<string, number> = {};
+  for (const [k, v] of Object.entries(counts || {})) {
+    if (coinValues.has(k) && Number(v) > 0) {
+      res[k] = Number(v);
+    }
+  }
+  return res;
 }
 
 export function saveFridayCashRegister(entry: FridayCashRegisterEntry): FridayCashRegisterEntry {
