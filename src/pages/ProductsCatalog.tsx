@@ -315,6 +315,36 @@ export function ProductsCatalog() {
     setEditorOpen(true);
   };
 
+  const openDuplicateModal = (p: AdminProduct) => {
+    setEditingProduct(null);
+    setConfirmDeleteStep(false);
+    setDeleteBlockedMsg('');
+    setError('');
+    const nextNum = products.reduce((m, x) => Math.max(m, x.id), 0) + 1;
+    const baseSku = (p.sku || `PRD-${p.id}`).replace(/-COPY\d*$/i, '');
+    setForm({
+      sku: `${baseSku}-${nextNum}`,
+      name: `${p.name} (עותק)`,
+      sale_format: p.sale_format || (p.base_product_id ? 'pack' : 'unit'),
+      base_product_id: p.base_product_id ? String(p.base_product_id) : '',
+      units_per_pack: String(p.units_per_pack || 1),
+      waste_percentage: String(p.waste_percentage ?? getDefaultWastePercentage(p.name)),
+      image_url: p.image_url || '',
+      cost_price: String(p.cost_price ?? ''),
+      supplier_price: String(p.supplier_price ?? ''),
+      customer_price: String(p.customer_price ?? ''),
+      has_separate_preorder: p.preorder_price !== p.customer_price,
+      preorder_price: String(p.preorder_price ?? ''),
+      subsidized_price: String(p.subsidized_price ?? p.cost_price ?? ''),
+      is_active: true,
+      visible_to_customers: isProductVisibleToCustomers(p.id, storefrontCfg),
+      in_stock: isProductInStock(p.id, stockMap),
+      effective_date: new Date().toISOString().slice(0, 10),
+    });
+    setEditorOpen(true);
+    notify(`שוכפל מ-"${p.name}" — עדכן שם/מחיר ושמור`);
+  };
+
   const openEditModal = (p: AdminProduct) => {
     setEditingProduct(p);
     setConfirmDeleteStep(false);
@@ -1584,14 +1614,22 @@ export function ProductsCatalog() {
 
               {editingProduct && (
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#F1E6D8]">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => openDuplicateModal(editingProduct)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-300 text-xs font-extrabold text-sky-900"
+                    >
+                      <Copy className="w-3.5 h-3.5 text-sky-700" />
+                      <span>שכפל מוצר</span>
+                    </button>
                     {!editingProduct.base_product_id && (
                       <button
                         type="button"
                         onClick={() => openCreateModal(editingProduct)}
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#FAF6F0] hover:bg-[#FFF7ED] border border-[#E8D5BE] text-xs font-bold text-slate-700"
                       >
-                        <Copy className="w-3.5 h-3.5 text-[#C85A17]" />
+                        <Package className="w-3.5 h-3.5 text-[#C85A17]" />
                         <span>+ צור מארז למוצר זה</span>
                       </button>
                     )}

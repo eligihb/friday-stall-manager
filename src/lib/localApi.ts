@@ -117,6 +117,7 @@ interface LocalDb {
   catalogExactV239?: boolean;
   accountsOrderV243?: boolean;
   catalogCleanOrderV248?: boolean;
+  catalogFrenaPacksV249?: boolean;
   settings: BusinessSettings;
 }
 
@@ -1715,6 +1716,131 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     }
 
     db.catalogCleanOrderV248 = true;
+    dbMutated = true;
+  }
+
+  if (!db.catalogFrenaPacksV249) {
+    const allocProdId = () => {
+      const next = Math.max(
+        Number(db.nextIds.products) || 1,
+        db.products.reduce((m, p) => Math.max(m, Number(p.id) || 0), 0) + 1
+      );
+      db.nextIds.products = next + 1;
+      return next;
+    };
+
+    const frenaSmall = db.products.find(
+      (p) => (p.sku || '').toUpperCase() === 'FRN-S-1' || (!p.base_product_id && p.name.trim() === 'פרנה קטנה')
+    );
+    const frenaLarge = db.products.find(
+      (p) => (p.sku || '').toUpperCase() === 'FRN-L-1' || (!p.base_product_id && p.name.trim() === 'פרנה גדולה')
+    );
+
+    // 1) עדכון מחיר פרנה גדולה ל-15 ₪
+    if (frenaLarge) {
+      frenaLarge.customer_price = 15;
+      frenaLarge.is_active = true;
+    }
+
+    // 2) מארז פרנה קטנה 3 יח' ב-15 ₪ (צמוד מתחת לפרנה קטנה)
+    let frenaSmallPack = db.products.find(
+      (p) => (p.sku || '').toUpperCase() === 'FRN-S-P3' || (p.name.includes('פרנה קטנה') && p.name.includes('3'))
+    );
+    if (frenaSmallPack) {
+      frenaSmallPack.sku = 'FRN-S-P3';
+      frenaSmallPack.name = 'פרנה קטנה — מארז 3';
+      frenaSmallPack.sale_format = 'pack';
+      frenaSmallPack.base_product_id = frenaSmall?.id ?? null;
+      frenaSmallPack.units_per_pack = 3;
+      frenaSmallPack.cost_price = 6.9;
+      frenaSmallPack.supplier_price = 12;
+      frenaSmallPack.customer_price = 15;
+      frenaSmallPack.preorder_price = 12;
+      frenaSmallPack.waste_percentage = 100;
+      frenaSmallPack.is_active = true;
+    } else {
+      frenaSmallPack = {
+        id: allocProdId(),
+        sku: 'FRN-S-P3',
+        name: 'פרנה קטנה — מארז 3',
+        sale_format: 'pack',
+        base_product_id: frenaSmall?.id ?? null,
+        units_per_pack: 3,
+        cost_price: 6.9,
+        supplier_price: 12,
+        customer_price: 15,
+        preorder_price: 12,
+        waste_percentage: 100,
+        is_active: true,
+        sort_order: 15,
+      };
+      db.products.push(frenaSmallPack);
+    }
+
+    // 3) מארז פרנה גדולה 2 יח' ב-25 ₪ (צמוד מתחת לפרנה גדולה)
+    let frenaLargePack = db.products.find(
+      (p) => (p.sku || '').toUpperCase() === 'FRN-L-P2' || (p.name.includes('פרנה גדולה') && p.name.includes('2'))
+    );
+    if (frenaLargePack) {
+      frenaLargePack.sku = 'FRN-L-P2';
+      frenaLargePack.name = 'פרנה גדולה — מארז 2';
+      frenaLargePack.sale_format = 'pack';
+      frenaLargePack.base_product_id = frenaLarge?.id ?? null;
+      frenaLargePack.units_per_pack = 2;
+      frenaLargePack.cost_price = 12;
+      frenaLargePack.supplier_price = 18;
+      frenaLargePack.customer_price = 25;
+      frenaLargePack.preorder_price = 24;
+      frenaLargePack.waste_percentage = 100;
+      frenaLargePack.is_active = true;
+    } else {
+      frenaLargePack = {
+        id: allocProdId(),
+        sku: 'FRN-L-P2',
+        name: 'פרנה גדולה — מארז 2',
+        sale_format: 'pack',
+        base_product_id: frenaLarge?.id ?? null,
+        units_per_pack: 2,
+        cost_price: 12,
+        supplier_price: 18,
+        customer_price: 25,
+        preorder_price: 24,
+        waste_percentage: 100,
+        is_active: true,
+        sort_order: 17,
+      };
+      db.products.push(frenaLargePack);
+    }
+
+    // סידור מחדש נקי של sort_order ל-20 המוצרים הפעילים (כל מארז מיד מתחת לבודד)
+    const skuOrder = [
+      'LAH-1',
+      'LAH-P5',
+      'SAL-1',
+      'SAL-P5',
+      'LAF-1',
+      'KUB-1',
+      'KBN-1',
+      'ZAL-P3',
+      'PITA-Z-1',
+      'PITA-Z-P3',
+      'FAL-P10',
+      'JAC-1',
+      'JAC-T5',
+      'FRN-S-1',
+      'FRN-S-P3',
+      'FRN-L-1',
+      'FRN-L-P2',
+      'SKH-1',
+      'HLB-250',
+      'HLB-500',
+    ];
+    skuOrder.forEach((code, idx) => {
+      const prod = db.products.find((p) => p.is_active && (p.sku || '').toUpperCase() === code);
+      if (prod) prod.sort_order = idx + 1;
+    });
+
+    db.catalogFrenaPacksV249 = true;
     dbMutated = true;
   }
 
