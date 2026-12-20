@@ -15,13 +15,18 @@ import {
   Snowflake,
   CalendarClock,
   Coins,
+  RefreshCw,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { formatFridayLabel, formatILS } from '../lib/format';
+import { formatFridayLabel, formatILS, getNextFridayISO } from '../lib/format';
+import { isRecurringOrder } from '../lib/orderProgress';
 import { buildWhatsAppShareUrl } from '../lib/whatsappFormat';
 import { useFriday } from '../context/FridayContext';
 import { useAuth } from '../context/AuthContext';
 import { BottomSheet } from '../components/BottomSheet';
+import { FridaySelector } from '../components/FridaySelector';
 import { SensitiveEditConfirmModal } from '../components/SensitiveEditConfirmModal';
 import { RecurringSubsidizedSettingsView } from '../components/RecurringSubsidizedSettingsView';
 import { appendActivityLog } from '../lib/activityLog';
@@ -61,13 +66,18 @@ const STEPS = [
 ] as const;
 
 type StepId = 1 | 2 | 3 | 4 | 5;
+type LoadOrderSourceKey = 'preorder' | 'recurring' | 'subsidized';
+type PrevBreakdownFilter = 'all' | 'preorder' | 'freesale' | 'leftover';
 
 function round2(n: number): number {
   return Math.round((Number(n) || 0) * 100) / 100;
 }
 
 export function CashAndWastePage() {
-  const { fridayDate, refreshTick } = useFriday();
+  const { fridayDate, setFridayDate, refreshTick } = useFriday();
+  const nextFridayIso = getNextFridayISO();
+  const isPastFriday = Boolean(fridayDate && fridayDate < nextFridayIso);
+  const isFutureFriday = Boolean(fridayDate && fridayDate > nextFridayIso);
   const { user: currentUser } = useAuth();
   const [step, setStep] = useState<StepId>(1);
   const [profitModalOpen, setProfitModalOpen] = useState(false);
@@ -83,6 +93,14 @@ export function CashAndWastePage() {
 
   const [products, setProducts] = useState<AdminProduct[]>([]);
   const [weekOrders, setWeekOrders] = useState<Order[]>([]);
+  const [allHistoryOrders, setAllHistoryOrders] = useState<Order[]>([]);
+  const [loadedSources, setLoadedSources] = useState<Record<LoadOrderSourceKey, boolean>>({
+    preorder: true,
+    recurring: true,
+    subsidized: true,
+  });
+  const [prevBreakdownFilter, setPrevBreakdownFilter] = useState<PrevBreakdownFilter>('all');
+  const [expandedBreakdownProdId, setExpandedBreakdownProdId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [savingCloud, setSavingCloud] = useState(false);
   const [toast, setToast] = useState('');
@@ -133,13 +151,19 @@ export function CashAndWastePage() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [prodRes, ordRes] = await Promise.all([
+      const [prodRes, ordRes, allOrdRes] = await Promise.all([
         apiFetch<{ products: AdminProduct[] }>('/api/products'),
         apiFetch<{ orders: Order[] }>(`/api/orders?friday_date=${encodeURIComponent(fridayDate)}`),
+        apiFetch<{ orders: Order[] }>('/api/orders').catch(() => ({ orders: [] as Order[] })),
       ]);
       setProducts(prodRes.products.filter((p) => p.is_active));
       setWeekOrders(
         (ordRes.orders || []).filter(
+          (o) => o.status !== 'cancelled' && o.status !== 'deleted_by_vendor'
+        )
+      );
+      setAllHistoryOrders(
+        (allOrdRes.orders || []).filter(
           (o) => o.status !== 'cancelled' && o.status !== 'deleted_by_vendor'
         )
       );
@@ -155,74 +179,239 @@ export function CashAndWastePage() {
     void loadData();
   }, [loadData, refreshTick]);
 
-  // --- חישובי שלב 1: טבלת הזמנה קומפקטית (ממיר אוטומטית מארזים/מגשים ליחידות מוצר הבסיס) ---
-  const step1Rows = useMemo(() => {
+  // --- פירוק הזמנות קיימות של השישי הנוכחי לפי 3 מקורות (מוקדמות / משפחות וקבועות / מסובסדות) ---
+  const orderSourcesData = useMemo(() => {
     const prodById = new Map(products.map((p) => [p.id, p]));
-    const charityQtyByProd = new Map<number, number>();
-    const fridayQtyByProd = new Map<number, number>();
+    const maps: Record<LoadOrderSourceKey, Map<number, number>> = {
+      preorder: new Map(),
+      recurring: new Map(),
+      subsidized: new Map(),
+    };
+    const counts: Record<LoadOrderSourceKey, { orders: number; units: number }> = {
+      preorder: { orders: 0, units: 0 },
+      recurring: { orders: 0, units: 0 },
+      subsidized: { orders: 0, units: 0 },
+    };
 
     for (const o of weekOrders) {
-      const targetMap = o.order_type === 'charity' ? charityQtyByProd : fridayQtyByProd;
+      let src: LoadOrderSourceKey;
+      if (o.order_type === 'charity') {
+        src = 'subsidized';
+      } else if (isRecurringOrder(o)) {
+        src = 'recurring';
+      } else {
+        src = 'preorder';
+      }
+      counts[src].orders += 1;
       for (const it of o.items) {
         const itemProd = prodById.get(it.product_id);
         const resolvedBaseId = itemProd?.base_product_id || it.product_id;
         const mult = itemProd?.base_product_id ? Math.max(1, Number(itemProd.units_per_pack) || 1) : 1;
         const units = Number(it.quantity || 0) * mult;
-        targetMap.set(resolvedBaseId, (targetMap.get(resolvedBaseId) || 0) + units);
+        maps[src].set(resolvedBaseId, (maps[src].get(resolvedBaseId) || 0) + units);
+        counts[src].units += units;
+      }
+    }
+    return { maps, counts };
+  }, [products, weekOrders]);
+
+  // --- פירוק נתוני "שבוע שעבר" (משלב את prevOps + הזמנות אמיתיות מהשישי האחרון לפני fridayDate) ---
+  const prevWeekData = useMemo(() => {
+    const prodById = new Map(products.map((p) => [p.id, p]));
+    const prevDatesFromOrders = Array.from(
+      new Set(
+        allHistoryOrders
+          .map((o) => o.friday_date)
+          .filter((d): d is string => Boolean(d) && d < fridayDate)
+      )
+    ).sort((a, b) => b.localeCompare(a));
+
+    const opsDate = prevOps?.fridayDate || '';
+    const ordersDate = prevDatesFromOrders[0] || '';
+    const resolvedPrevDate =
+      opsDate && ordersDate ? (opsDate >= ordersDate ? opsDate : ordersDate) : opsDate || ordersDate;
+
+    const prevOrders = resolvedPrevDate
+      ? allHistoryOrders.filter((o) => o.friday_date === resolvedPrevDate)
+      : [];
+
+    const prevPreorderMap = new Map<number, number>();
+    const prevRetailMap = new Map<number, number>();
+
+    for (const o of prevOrders) {
+      const isRetail = o.order_type === 'customer' && o.price_tier === 'customer_price';
+      const target = isRetail ? prevRetailMap : prevPreorderMap;
+      for (const it of o.items) {
+        const itemProd = prodById.get(it.product_id);
+        const resolvedBaseId = itemProd?.base_product_id || it.product_id;
+        const mult = itemProd?.base_product_id ? Math.max(1, Number(itemProd.units_per_pack) || 1) : 1;
+        const units = Number(it.quantity || 0) * mult;
+        target.set(resolvedBaseId, (target.get(resolvedBaseId) || 0) + units);
       }
     }
 
+    return { resolvedPrevDate, prevPreorderMap, prevRetailMap };
+  }, [products, allHistoryOrders, fridayDate, prevOps]);
+
+  const applyOrderSources = (
+    nextSources: Record<LoadOrderSourceKey, boolean>,
+    actionMessage: string
+  ) => {
+    setLoadedSources(nextSources);
+    const nextSupplierOrdered: Record<number, number> = { ...ops.supplierOrderedQty };
+    const nextPlannedPreorder: Record<number, number> = { ...ops.plannedPreorderQty };
+    for (const p of products.filter((x) => !x.base_product_id)) {
+      const sum =
+        (nextSources.preorder ? orderSourcesData.maps.preorder.get(p.id) || 0 : 0) +
+        (nextSources.recurring ? orderSourcesData.maps.recurring.get(p.id) || 0 : 0) +
+        (nextSources.subsidized ? orderSourcesData.maps.subsidized.get(p.id) || 0 : 0);
+      nextPlannedPreorder[p.id] = sum;
+      nextSupplierOrdered[p.id] = sum;
+    }
+    const nextOps: FridayStallOpsRecord = {
+      ...ops,
+      supplierOrderedQty: nextSupplierOrdered,
+      plannedPreorderQty: nextPlannedPreorder,
+    };
+    setOps(saveFridayOps(nextOps));
+    showToast(actionMessage);
+  };
+
+  const handleLoadAllExistingOrders = () => {
+    const nextSources: Record<LoadOrderSourceKey, boolean> = {
+      preorder: true,
+      recurring: true,
+      subsidized: true,
+    };
+    const totalUnits =
+      orderSourcesData.counts.preorder.units +
+      orderSourcesData.counts.recurring.units +
+      orderSourcesData.counts.subsidized.units;
+    const totalOrders =
+      orderSourcesData.counts.preorder.orders +
+      orderSourcesData.counts.recurring.orders +
+      orderSourcesData.counts.subsidized.orders;
+    applyOrderSources(
+      nextSources,
+      totalUnits > 0
+        ? `נטענו ${totalUnits} יחידות מתוך ${totalOrders} הזמנות קיימות`
+        : 'לא נמצאו הזמנות קיימות לתאריך שישי זה'
+    );
+  };
+
+  const handleToggleSingleSource = (src: LoadOrderSourceKey, label: string) => {
+    const willBeActive = !loadedSources[src];
+    const nextSources = { ...loadedSources, [src]: willBeActive };
+    const srcUnits = orderSourcesData.counts[src].units;
+    applyOrderSources(
+      nextSources,
+      willBeActive
+        ? `נטענו ${srcUnits} יחידות מ-${label}`
+        : `בוטלה טעינת ${label}`
+    );
+  };
+
+  // --- חישובי שלב 1: טבלת הזמנה קומפקטית (ממיר אוטומטית מארזים/מגשים ליחידות מוצר הבסיס) ---
+  const step1Rows = useMemo(() => {
     return products
       .filter((p) => !p.base_product_id)
       .map((p) => {
-      const recurringQty = charityQtyByProd.get(p.id) || 0;
-      const fridayQty = fridayQtyByProd.get(p.id) || 0;
-      const closedTotal = recurringQty + fridayQty;
+        const preorderUnits = loadedSources.preorder ? orderSourcesData.maps.preorder.get(p.id) || 0 : 0;
+        const recurringUnits = loadedSources.recurring ? orderSourcesData.maps.recurring.get(p.id) || 0 : 0;
+        const subsidizedUnits = loadedSources.subsidized ? orderSourcesData.maps.subsidized.get(p.id) || 0 : 0;
+        const recurringQty = subsidizedUnits + recurringUnits;
+        const fridayQty = preorderUnits;
+        const closedTotal = preorderUnits + recurringUnits + subsidizedUnits;
 
-      const prevOrderedQty = prevOps ? Math.max(0, Number(prevOps.supplierOrderedQty[p.id] ?? 0)) : 0;
-      let recommendedExtra = 0;
-      if (prevOps) {
-        const pPlanned = Number(prevOps.plannedPreorderQty[p.id] ?? 0);
-        const pLeft = Number(prevOps.leftoverQty[p.id] ?? 0);
-        if (prevOrderedQty > 0 || pLeft > 0) {
-          const prevExtra = Math.max(0, prevOrderedQty - pPlanned);
-          const prevSold = Math.max(0, prevExtra - pLeft);
-          recommendedExtra = pLeft === 0 && prevExtra > 0 ? Math.ceil(prevExtra * 1.15) : Math.round(prevSold);
+        // פירוק שבוע שעבר ל-3 רכיבים: מוזמן מראש | מכירה חופשית | נשאר/לא נמכר
+        const opsPrevOrdered =
+          prevOps && prevOps.fridayDate === prevWeekData.resolvedPrevDate
+            ? Math.max(0, Number(prevOps.supplierOrderedQty[p.id] ?? 0))
+            : 0;
+        const opsPrevPlanned =
+          prevOps && prevOps.fridayDate === prevWeekData.resolvedPrevDate
+            ? Math.max(0, Number(prevOps.plannedPreorderQty[p.id] ?? 0))
+            : 0;
+        const prevLeftover =
+          prevOps && prevOps.fridayDate === prevWeekData.resolvedPrevDate
+            ? Math.max(0, Number(prevOps.leftoverQty[p.id] ?? 0))
+            : 0;
+        const ordersPrevPreorder = prevWeekData.prevPreorderMap.get(p.id) || 0;
+        const ordersPrevRetail = prevWeekData.prevRetailMap.get(p.id) || 0;
+
+        const prevPreorder = Math.max(opsPrevPlanned, ordersPrevPreorder);
+        const prevTotalFromOpsOrOrders = Math.max(opsPrevOrdered, prevPreorder + ordersPrevRetail);
+        const prevFreeSale = Math.max(ordersPrevRetail, prevTotalFromOpsOrOrders - prevPreorder);
+        const prevOrderedQty = prevTotalFromOpsOrOrders;
+
+        let prevInsight = '';
+        let prevInsightTone: 'up' | 'down' | 'neutral' = 'neutral';
+        if (prevLeftover > 0) {
+          prevInsight = `נשארו ${prevLeftover} שלא נמכרו – מומלץ להפחית`;
+          prevInsightTone = 'down';
+        } else if (prevFreeSale > 0 && prevLeftover === 0) {
+          prevInsight = `נמכרו ${prevFreeSale} מעל המוזמן – מומלץ להגדיל`;
+          prevInsightTone = 'up';
+        } else if (prevOrderedQty > 0) {
+          prevInsight = 'נמכר בדיוק לפי המוזמן (0 שאריות)';
+          prevInsightTone = 'neutral';
         }
-      }
 
-      const recommendedTotal = closedTotal + recommendedExtra;
-      const finalOrderedQty =
-        ops.supplierOrderedQty[p.id] !== undefined
-          ? ops.supplierOrderedQty[p.id]
-          : recommendedTotal;
+        let recommendedExtra = 0;
+        if (prevOrderedQty > 0 || prevLeftover > 0) {
+          const prevSoldExtra = Math.max(0, prevFreeSale - prevLeftover);
+          recommendedExtra =
+            prevLeftover === 0 && prevFreeSale > 0
+              ? Math.ceil(prevFreeSale * 1.15)
+              : Math.round(prevSoldExtra);
+        }
 
-      const diffUnits = finalOrderedQty - prevOrderedQty;
-      const diffPct =
-        prevOrderedQty > 0 ? Math.round((diffUnits / prevOrderedQty) * 100) : null;
-      const manualAdded = Math.max(0, Number(ops.manualAddedQty?.[p.id] ?? 0));
-      const frozenPulled = Math.max(0, Number(ops.frozenPulledQty?.[p.id] ?? 0));
-      const incomingStock = finalOrderedQty + manualAdded + frozenPulled;
-      const autoRemaining = Math.max(0, incomingStock - closedTotal);
+        const recommendedTotal = closedTotal + recommendedExtra;
+        const finalOrderedQty =
+          ops.supplierOrderedQty[p.id] !== undefined
+            ? ops.supplierOrderedQty[p.id]
+            : recommendedTotal;
 
-      return {
-        product: p,
-        supplierKey: getProductSupplierKey(p.name),
-        recurringQty,
-        fridayQty,
-        closedTotal,
-        prevOrderedQty,
-        recommendedTotal,
-        finalOrderedQty,
-        manualAdded,
-        frozenPulled,
-        incomingStock,
-        autoRemaining,
-        diffUnits,
-        diffPct,
-      };
-    });
-  }, [products, weekOrders, prevOps, ops.supplierOrderedQty, ops.manualAddedQty, ops.frozenPulledQty]);
+        const diffUnits = finalOrderedQty - prevOrderedQty;
+        const diffPct =
+          prevOrderedQty > 0 ? Math.round((diffUnits / prevOrderedQty) * 100) : null;
+        const manualAdded = Math.max(0, Number(ops.manualAddedQty?.[p.id] ?? 0));
+        const frozenPulled = Math.max(0, Number(ops.frozenPulledQty?.[p.id] ?? 0));
+        const incomingStock = finalOrderedQty + manualAdded + frozenPulled;
+        const autoRemaining = Math.max(0, incomingStock - closedTotal);
+
+        return {
+          product: p,
+          supplierKey: getProductSupplierKey(p.name),
+          recurringQty,
+          fridayQty,
+          closedTotal,
+          prevOrderedQty,
+          prevPreorder,
+          prevFreeSale,
+          prevLeftover,
+          prevInsight,
+          prevInsightTone,
+          recommendedTotal,
+          finalOrderedQty,
+          manualAdded,
+          frozenPulled,
+          incomingStock,
+          autoRemaining,
+          diffUnits,
+          diffPct,
+        };
+      });
+  }, [
+    products,
+    loadedSources,
+    orderSourcesData,
+    prevOps,
+    prevWeekData,
+    ops.supplierOrderedQty,
+    ops.manualAddedQty,
+    ops.frozenPulledQty,
+  ]);
 
   // מוצרי רכש מהמאפייה בלבד (ללא ספקים שקונים מאיתנו כמו פיצוחי גיאת)
   const activeSupplierRows = useMemo(
@@ -890,7 +1079,27 @@ export function CashAndWastePage() {
 
   return (
     <div className="max-w-3xl mx-auto space-y-3 pb-6">
-      {/* פס שלבים קומפקטי ונקי (מילה אחת לכל שלב — ללא חיתוך במובייל, ללא בחירת תאריך כפולה) */}
+      {/* בחירת תאריך שישי מלאה (+/- 7 ימים, בורר תאריך ידני, וחזרה לשישי הקרוב) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-white rounded-2xl border border-[#E8D5BE] px-3 py-2.5">
+        <FridaySelector value={fridayDate} onChange={setFridayDate} label="שישי:" />
+        {(isPastFriday || isFutureFriday) && (
+          <div
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-extrabold border ${
+              isPastFriday
+                ? 'bg-amber-50 border-amber-300 text-amber-950'
+                : 'bg-purple-50 border-purple-300 text-purple-950'
+            }`}
+          >
+            <span>
+              {isPastFriday
+                ? `📌 מצב עריכה: שישי קודם (${formatFridayLabel(fridayDate)})`
+                : `📅 מצב תכנון: שישי עתידי (${formatFridayLabel(fridayDate)})`}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* פס שלבים קומפקטי ונקי (מילה אחת לכל שלב — ללא חיתוך במובייל) */}
       <div className="bg-white rounded-2xl border border-[#E8D5BE] p-1 grid grid-cols-5 gap-1">
         {STEPS.map((s) => {
           const active = step === s.id;
@@ -944,20 +1153,21 @@ export function CashAndWastePage() {
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
+                onClick={handleLoadAllExistingOrders}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-xs font-extrabold shadow-sm"
+                title="טוען במכה אחת את כל ההזמנות הקיימות לתאריך השישי הפעיל"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>טען הכל (הזמנות קיימות)</span>
+              </button>
+              <button
+                type="button"
                 onClick={requestPullFrozenFromPrev}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-sky-300 bg-sky-50 hover:bg-sky-100 text-xs font-extrabold text-sky-900"
                 title="משיכה ידנית של שאריות משישי קודם עם סימון כוכבית (*)"
               >
                 <Snowflake className="w-3.5 h-3.5 text-sky-600" />
                 <span>משוך קפוא משישי קודם</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setRecurringSheetOpen(true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-purple-300 bg-purple-50 hover:bg-purple-100 text-xs font-extrabold text-purple-900"
-              >
-                <CalendarClock className="w-3.5 h-3.5" />
-                <span>מסובסדות וקבועות</span>
               </button>
               <button
                 type="button"
@@ -968,6 +1178,76 @@ export function CashAndWastePage() {
                 <Edit3 className="w-3.5 h-3.5" />
                 <span>טלפון מאפייה</span>
               </button>
+            </div>
+          </div>
+
+          {/* צ'יפים לטעינה/בידוד של כל מקור הזמנה בנפרד (לחיצה חוזרת מבטלת בלי כפילויות) */}
+          <div className="bg-white rounded-2xl border border-[#E8D5BE] px-3 py-2 space-y-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-extrabold text-slate-600 ml-1">מקורות טעונים:</span>
+              <button
+                type="button"
+                onClick={() => handleToggleSingleSource('preorder', 'הזמנות מוקדמות')}
+                className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold border transition-colors ${
+                  loadedSources.preorder
+                    ? 'bg-[#2B1B12] text-amber-50 border-[#2B1B12]'
+                    : 'bg-[#FAF6F0] text-slate-600 border-[#E8D5BE] hover:bg-[#FFF7ED]'
+                }`}
+              >
+                {loadedSources.preorder ? '✓ ' : ''}הזמנות מוקדמות ({orderSourcesData.counts.preorder.units} יח׳)
+              </button>
+              <button
+                type="button"
+                onClick={() => handleToggleSingleSource('recurring', 'משפחות / קבועות')}
+                className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold border transition-colors ${
+                  loadedSources.recurring
+                    ? 'bg-[#C85A17] text-white border-[#C85A17]'
+                    : 'bg-[#FAF6F0] text-slate-600 border-[#E8D5BE] hover:bg-[#FFF7ED]'
+                }`}
+              >
+                {loadedSources.recurring ? '✓ ' : ''}משפחות / קבועות ({orderSourcesData.counts.recurring.units} יח׳)
+              </button>
+              {orderSourcesData.counts.subsidized.orders > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleToggleSingleSource('subsidized', 'מסובסדות')}
+                  className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold border transition-colors ${
+                    loadedSources.subsidized
+                      ? 'bg-purple-700 text-white border-purple-700'
+                      : 'bg-purple-50 text-purple-900 border-purple-200 hover:bg-purple-100'
+                  }`}
+                >
+                  {loadedSources.subsidized ? '✓ ' : ''}מסובסדות ({orderSourcesData.counts.subsidized.units} יח׳)
+                </button>
+              )}
+            </div>
+
+            {/* מסנני בידוד רכיבים לנתוני שבוע שעבר */}
+            <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-[#F1E6D8]">
+              <span className="text-[11px] font-extrabold text-slate-600 ml-1">
+                תצוגת שבוע שעבר{prevWeekData.resolvedPrevDate ? ` (${prevWeekData.resolvedPrevDate.split('-').reverse().slice(0, 2).join('/')})` : ''}:
+              </span>
+              {(
+                [
+                  ['all', 'הכל'],
+                  ['preorder', 'הוזמן מראש'],
+                  ['freesale', 'מכירה חופשית'],
+                  ['leftover', 'נשאר / לא נמכר'],
+                ] as Array<[PrevBreakdownFilter, string]>
+              ).map(([fKey, label]) => (
+                <button
+                  key={fKey}
+                  type="button"
+                  onClick={() => setPrevBreakdownFilter(fKey)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                    prevBreakdownFilter === fKey
+                      ? 'bg-[#1E242B] text-white border-[#1E242B]'
+                      : 'bg-[#FDFBF7] text-slate-600 border-[#E8D5BE] hover:bg-[#FAF6F0]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
           </div>
 
@@ -1014,8 +1294,19 @@ export function CashAndWastePage() {
                             : 'text-slate-400'
                           : 'text-slate-400';
 
+                      const prevDisplayVal =
+                        prevBreakdownFilter === 'preorder'
+                          ? r.prevPreorder
+                          : prevBreakdownFilter === 'freesale'
+                          ? r.prevFreeSale
+                          : prevBreakdownFilter === 'leftover'
+                          ? r.prevLeftover
+                          : r.prevOrderedQty;
+                      const isExpanded = expandedBreakdownProdId === r.product.id;
+
                       return (
-                        <tr key={r.product.id} className="hover:bg-[#FFFBF5]">
+                        <React.Fragment key={r.product.id}>
+                        <tr className="hover:bg-[#FFFBF5]">
                           <td className="py-2 px-3">
                             <div className="font-bold text-sm text-slate-900 leading-tight flex items-center gap-1.5 flex-wrap">
                               <span>{r.product.name}</span>
@@ -1045,9 +1336,39 @@ export function CashAndWastePage() {
                                 />
                               </label>
                             </div>
+                            {r.prevInsight && (
+                              <div
+                                className={`mt-1 inline-block px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
+                                  r.prevInsightTone === 'up'
+                                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                    : r.prevInsightTone === 'down'
+                                    ? 'bg-amber-50 text-amber-900 border border-amber-200'
+                                    : 'bg-slate-100 text-slate-600'
+                                }`}
+                              >
+                                💡 {r.prevInsight}
+                              </div>
+                            )}
                           </td>
-                          <td className="py-2 px-2 text-center font-bold text-slate-500 tabular-nums">
-                            {r.prevOrderedQty > 0 ? r.prevOrderedQty : '—'}
+                          <td className="py-2 px-2 text-center font-bold text-slate-600 tabular-nums">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedBreakdownProdId(isExpanded ? null : r.product.id)
+                              }
+                              className="inline-flex items-center justify-center gap-0.5 px-2 py-1 rounded-lg hover:bg-[#FAF6F0] border border-transparent hover:border-[#E8D5BE] transition-colors"
+                              title="לחץ לפירוק שבוע שעבר (מוזמן מראש / מכירה חופשית / נשאר)"
+                            >
+                              <span className={prevDisplayVal > 0 ? 'text-slate-900 font-extrabold' : 'text-slate-400'}>
+                                {prevDisplayVal > 0 ? prevDisplayVal : '—'}
+                              </span>
+                              {(r.prevOrderedQty > 0 || r.prevLeftover > 0) &&
+                                (isExpanded ? (
+                                  <ChevronUp className="w-3 h-3 text-[#C85A17]" />
+                                ) : (
+                                  <ChevronDown className="w-3 h-3 text-slate-400" />
+                                ))}
+                            </button>
                           </td>
                           <td className="py-2 px-2">
                             <div className="flex items-center justify-center gap-1">
@@ -1098,6 +1419,27 @@ export function CashAndWastePage() {
                             {diffLabel}
                           </td>
                         </tr>
+                        {isExpanded && (
+                          <tr className="bg-[#FDFBF7]">
+                            <td colSpan={4} className="px-3 py-2 border-t border-dashed border-[#E8D5BE]">
+                              <div className="grid grid-cols-3 gap-2 text-center tabular-nums">
+                                <div className="p-2 rounded-xl bg-teal-50 border border-teal-200">
+                                  <div className="text-[10px] font-bold text-teal-800">מוזמן מראש</div>
+                                  <div className="text-sm font-black text-teal-950">{r.prevPreorder}</div>
+                                </div>
+                                <div className="p-2 rounded-xl bg-emerald-50 border border-emerald-200">
+                                  <div className="text-[10px] font-bold text-emerald-800">הוזמן מעבר (חופשית)</div>
+                                  <div className="text-sm font-black text-emerald-950">{r.prevFreeSale}</div>
+                                </div>
+                                <div className="p-2 rounded-xl bg-amber-50 border border-amber-200">
+                                  <div className="text-[10px] font-bold text-amber-800">נשאר / לא נמכר</div>
+                                  <div className="text-sm font-black text-amber-950">{r.prevLeftover}</div>
+                                </div>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                        </React.Fragment>
                       );
                     })}
                   </tbody>
