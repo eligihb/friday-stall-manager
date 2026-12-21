@@ -11,6 +11,7 @@ const LAST_CLOUD_SYNC_AT_KEY = 'fsm_last_cloud_sync_at_v1';
 const SYNCED_STORAGE_KEYS = [
   'ht_static_db_v1',
   'fsm_cash_register_v1',
+  'fsm_coin_pouch_slots_v1',
   'fsm_waste_config_v1',
   'fsm_storefront_config_v1',
   'fsm_product_stock_v1',

@@ -111,6 +111,7 @@ CREATE TABLE IF NOT EXISTS friday_inventory (
   friday_date DATE NOT NULL,
   product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
   extra_stall_qty INTEGER NOT NULL DEFAULT 0,
+  bakery_order_qty INTEGER NOT NULL DEFAULT 0,
   UNIQUE (friday_date, product_id)
 );
 

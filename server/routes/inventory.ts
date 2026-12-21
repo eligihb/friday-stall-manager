@@ -22,6 +22,7 @@ interface OrderAggRow {
 interface ExtraRow {
   product_id: number;
   extra_stall_qty: number;
+  bakery_order_qty: number;
 }
 
 router.get('/', async (req, res) => {
@@ -34,16 +35,16 @@ router.get('/', async (req, res) => {
       `SELECT oi.product_id, o.order_type, SUM(oi.quantity) as qty
        FROM order_items oi
        JOIN orders o ON o.id = oi.order_id
-       WHERE o.friday_date = ? AND o.status != 'awaiting_approval'
+       WHERE o.friday_date = ? AND o.status NOT IN ('awaiting_approval', 'cancelled', 'deleted_by_vendor')
        GROUP BY oi.product_id, o.order_type`,
       [fridayDate]
     );
     const extras = await db.query<ExtraRow>(
-      `SELECT product_id, extra_stall_qty FROM friday_inventory WHERE friday_date = ?`,
+      `SELECT product_id, extra_stall_qty, bakery_order_qty FROM friday_inventory WHERE friday_date = ?`,
       [fridayDate]
     );
 
-    const extraMap = new Map(extras.map((e) => [Number(e.product_id), Number(e.extra_stall_qty)]));
+    const extraMap = new Map(extras.map((e) => [Number(e.product_id), e]));
     const aggMap = new Map<number, { supplier: number; customer: number; charity: number }>();
 
     for (const row of orderAgg) {
@@ -54,12 +55,14 @@ router.get('/', async (req, res) => {
     }
 
     const items = products
-      .filter((p) => Boolean(p.is_active) || aggMap.has(Number(p.id)) || (extraMap.get(Number(p.id)) ?? 0) > 0)
+      .filter((p) => Boolean(p.is_active) || aggMap.has(Number(p.id)) || (extraMap.get(Number(p.id))?.extra_stall_qty ?? 0) > 0)
       .map((p) => {
         const pid = Number(p.id);
         const a = aggMap.get(pid) || { supplier: 0, customer: 0, charity: 0 };
-        const extra = extraMap.get(pid) ?? 0;
-        const ordered_total = a.supplier + a.customer + a.charity;
+        const inventoryRow = extraMap.get(pid);
+        const extra = Number(inventoryRow?.extra_stall_qty) || 0;
+        const bakery_order_qty = Number(inventoryRow?.bakery_order_qty) || 0;
+        const ordered_total = Math.max(a.supplier + a.customer + a.charity, bakery_order_qty);
         const total_to_bake = ordered_total + extra;
         return {
           product_id: pid,
@@ -69,6 +72,7 @@ router.get('/', async (req, res) => {
           supplier_qty: a.supplier,
           customer_qty: a.customer,
           charity_qty: a.charity,
+          bakery_order_qty,
           ordered_total,
           extra_stall_qty: extra,
           total_to_bake,
@@ -87,24 +91,32 @@ router.put('/', async (req, res) => {
     const friday_date = String(req.body?.friday_date || '').slice(0, 10);
     const product_id = Number(req.body?.product_id);
     const extra_stall_qty = Math.max(0, Math.floor(Number(req.body?.extra_stall_qty || 0)));
+    const bakery_order_qty = Math.max(0, Math.floor(Number(req.body?.bakery_order_qty || 0)));
 
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(friday_date) || !Number.isInteger(product_id)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(friday_date) || !Number.isInteger(product_id) || product_id <= 0) {
       res.status(400).json({ error: 'נתוני מלאי לא תקינים' });
       return;
     }
 
     const db = await getDb();
-    const existing = await db.get<{ id: number }>(
-      'SELECT id FROM friday_inventory WHERE friday_date = ? AND product_id = ?',
+    const existing = await db.get<{ id: number; extra_stall_qty: number; bakery_order_qty: number }>(
+      'SELECT id, extra_stall_qty, bakery_order_qty FROM friday_inventory WHERE friday_date = ? AND product_id = ?',
       [friday_date, product_id]
     );
 
     if (existing) {
-      await db.run('UPDATE friday_inventory SET extra_stall_qty = ? WHERE id = ?', [extra_stall_qty, existing.id]);
+      await db.run(
+        'UPDATE friday_inventory SET extra_stall_qty = ?, bakery_order_qty = ? WHERE id = ?',
+        [
+          req.body?.extra_stall_qty === undefined ? existing.extra_stall_qty : extra_stall_qty,
+          req.body?.bakery_order_qty === undefined ? existing.bakery_order_qty : bakery_order_qty,
+          existing.id,
+        ]
+      );
     } else {
       await db.run(
-        'INSERT INTO friday_inventory (friday_date, product_id, extra_stall_qty) VALUES (?, ?, ?)',
-        [friday_date, product_id, extra_stall_qty]
+        'INSERT INTO friday_inventory (friday_date, product_id, extra_stall_qty, bakery_order_qty) VALUES (?, ?, ?, ?)',
+        [friday_date, product_id, extra_stall_qty, bakery_order_qty]
       );
     }
 

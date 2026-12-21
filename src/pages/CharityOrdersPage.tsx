@@ -61,6 +61,7 @@ interface CharityBundleTemplate {
 
 const BUNDLE_TEMPLATES_KEY = 'fsm_charity_bundle_templates';
 const RECIPIENTS_POOL_KEY = 'fsm_charity_recipients_pool';
+const SETTLEMENTS_KEY = 'fsm_settlements_v1';
 
 function loadBundleTemplates(): CharityBundleTemplate[] {
   try {
@@ -105,6 +106,36 @@ export function CharityOrdersPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
+  const [walletAccounts, setWalletAccounts] = useState<Array<{ customerName: string; balance: number; costPriceCustomer: boolean }>>([]);
+
+  useEffect(() => {
+    const loadWalletAccounts = () => {
+      try {
+        const parsed = JSON.parse(localStorage.getItem(SETTLEMENTS_KEY) || '{}') as {
+          wallets?: Array<{ customerName?: string; balance?: number; costPriceCustomer?: boolean }>;
+        };
+        setWalletAccounts((parsed.wallets || []).map((wallet) => ({
+          customerName: String(wallet.customerName || ''),
+          balance: Number(wallet.balance) || 0,
+          costPriceCustomer: Boolean(wallet.costPriceCustomer),
+        })));
+      } catch {
+        setWalletAccounts([]);
+      }
+    };
+    loadWalletAccounts();
+    window.addEventListener('storage', loadWalletAccounts);
+    return () => window.removeEventListener('storage', loadWalletAccounts);
+  }, []);
+
+  const accountCreditStatus = (order: Order): 'paid' | 'debt' | undefined => {
+    const wallet = walletAccounts.find((account) =>
+      account.costPriceCustomer && account.customerName.toLocaleLowerCase().includes('יאיר שרפי')
+        ? order.order_type === 'charity'
+        : order.recipient_name.toLocaleLowerCase().includes(account.customerName.toLocaleLowerCase())
+    );
+    return wallet ? (wallet.balance > 0 ? 'paid' : 'debt') : undefined;
+  };
 
   useEffect(() => {
     setFridayDate(globalFriday);
@@ -128,7 +159,6 @@ export function CharityOrdersPage() {
     loadSubsidyPricingConfig()
   );
   const [allCharityOrders, setAllCharityOrders] = useState<Order[]>([]);
-  const [settlementScope, setSettlementScope] = useState<'week' | 'month'>('week');
   const [seedingRecurring, setSeedingRecurring] = useState(false);
   const [kollelNamesInput, setKollelNamesInput] = useState('');
   const [applyingKollelNames, setApplyingKollelNames] = useState(false);
@@ -364,25 +394,14 @@ export function CharityOrdersPage() {
 
   const settlementSummary = useMemo(() => {
     const refFriday = fridayDate || getActiveWeekRange().fridayDate;
-    const monthPrefix = refFriday.slice(0, 7);
-    if (settlementScope === 'week') {
-      const targetOrders = allCharityOrders.filter(
-        (o) =>
-          o.friday_date === refFriday &&
-          o.status !== 'cancelled' &&
-          o.status !== 'deleted_by_vendor'
-      );
-      return computeSubsidySettlement(targetOrders, products, subsidyPricing, 1);
-    }
-    const monthOrders = allCharityOrders.filter(
+    const targetOrders = allCharityOrders.filter(
       (o) =>
-        (o.friday_date || '').startsWith(monthPrefix) &&
+        o.friday_date === refFriday &&
         o.status !== 'cancelled' &&
         o.status !== 'deleted_by_vendor'
     );
-    const weeks = Math.max(1, new Set(monthOrders.map((o) => o.friday_date)).size);
-    return computeSubsidySettlement(monthOrders, products, subsidyPricing, weeks);
-  }, [settlementScope, fridayDate, allCharityOrders, products, subsidyPricing]);
+    return computeSubsidySettlement(targetOrders, products, subsidyPricing, 1);
+  }, [fridayDate, allCharityOrders, products, subsidyPricing]);
 
   const parsedFreeTextOrders = useMemo(
     () => parseFreeTextSubsidizedList(freeTextInput, products, recurringTemplates),
@@ -842,27 +861,6 @@ export function CharityOrdersPage() {
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            <div className="inline-flex p-0.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] text-xs font-bold">
-              <button
-                type="button"
-                onClick={() => setSettlementScope('week')}
-                className={`px-2.5 py-1 rounded-lg ${
-                  settlementScope === 'week' ? 'bg-[#1E242B] text-white' : 'text-slate-600'
-                }`}
-              >
-                שבוע נבחר
-              </button>
-              <button
-                type="button"
-                onClick={() => setSettlementScope('month')}
-                className={`px-2.5 py-1 rounded-lg ${
-                  settlementScope === 'month' ? 'bg-[#1E242B] text-white' : 'text-slate-600'
-                }`}
-              >
-                תקציר חודשי
-              </button>
-            </div>
-
             <button
               type="button"
               disabled={seedingRecurring}
@@ -1012,37 +1010,6 @@ export function CharityOrdersPage() {
         </div>
       )}
 
-      {/* סיכום סעיף "הוצאות הזמנות מסובסדות" (מצטבר) */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4 tabular-nums">
-        <div className="bg-white rounded-2xl p-4 sm:p-5 border border-[#E8D5BE]/80 shadow-soft">
-          <div className="text-xs font-bold text-slate-500">סה״כ עלות חבילות מסובסדות</div>
-          <div className="text-2xl font-extrabold text-slate-900 mt-1">
-            {formatILS(overview?.totals.total_cost ?? 0)}
-          </div>
-          <div className="text-[11px] text-slate-400 mt-0.5">
-            {overview?.totals.total_units ?? 0} יח׳ שנמסרו לפי מחיר עלות
-          </div>
-        </div>
-        <div className="bg-white rounded-2xl p-4 sm:p-5 border border-emerald-200 shadow-soft">
-          <div className="text-xs font-bold text-emerald-800">בניכוי: תקבולים חודשיים שהתקבלו</div>
-          <div className="text-2xl font-extrabold text-emerald-700 mt-1">
-            -{formatILS(overview?.totals.total_paid ?? 0)}
-          </div>
-          <div className="text-[11px] text-emerald-700/80 mt-0.5">
-            מקטין את מאזן הוצאת הסבסוד (לא נספר כהכנסה מסחרית)
-          </div>
-        </div>
-        <div className="bg-purple-50 rounded-2xl p-4 sm:p-5 border-2 border-purple-300 shadow-soft">
-          <div className="text-xs font-extrabold text-purple-900">נטו הוצאת סבסוד (פער סבסוד)</div>
-          <div className="text-2xl font-extrabold text-purple-900 mt-1">
-            {formatILS(overview?.totals.net_subsidy_expense ?? 0)}
-          </div>
-          <div className="text-[11px] text-purple-700 mt-0.5">
-            העלות הנקייה שהעסק סופג בפועל
-          </div>
-        </div>
-      </div>
-
       {/* כרטיסיות הגופים המסובסדים ("הכולל", "משפחה 1", "משפחה 2" וכל גוף נוסף) */}
       <div className="space-y-3">
         <h3 className="font-serif text-xl sm:text-2xl font-bold text-slate-900">
@@ -1153,6 +1120,7 @@ export function CharityOrdersPage() {
               <OrderCard
                 key={o.id}
                 order={o}
+                accountCreditStatus={accountCreditStatus(o)}
                 showFridayDate={!fridayDate}
                 onCycleStatus={handleCycleStatus}
                 onEdit={openEditOrder}

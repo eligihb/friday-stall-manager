@@ -4,6 +4,8 @@ import { BottomSheet } from '../components/BottomSheet';
 import { useFriday } from '../context/FridayContext';
 import { formatILS } from '../lib/format';
 import { scheduleCloudPush } from '../lib/supabaseSync';
+import { apiFetch } from '../lib/api';
+import type { AdminProduct, Order } from '../types';
 
 const STORAGE_KEY = 'fsm_settlements_v1';
 const SEED_FRIDAY = '2026-12-18';
@@ -34,6 +36,15 @@ interface WalletDeduction {
   description: string;
 }
 
+interface WalletLedgerEntry {
+  id: string;
+  date: string;
+  fridayDate?: string;
+  orderId?: number;
+  amount: number;
+  description: string;
+}
+
 interface CustomerWallet {
   id: string;
   customerName: string;
@@ -44,6 +55,7 @@ interface CustomerWallet {
   costPriceCustomer: boolean;
   notes: string;
   deductions: WalletDeduction[];
+  ledger: WalletLedgerEntry[];
 }
 
 interface StockNote {
@@ -130,6 +142,10 @@ function createSeed(): SettlementsData {
         costPriceCustomer: false,
         notes: '',
         deductions: [{ fridayDate: SEED_FRIDAY, amount: 200, description: 'ניכוי שבועי' }],
+        ledger: [
+          { id: 'seed-nahama-deposit', date: SEED_FRIDAY, amount: 800, description: 'הפקדה מראש' },
+          { id: 'seed-nahama-charge', date: SEED_FRIDAY, fridayDate: SEED_FRIDAY, amount: -200, description: 'חיוב לשישי' },
+        ],
       },
       {
         id: 'seed-wallet-yair',
@@ -141,6 +157,10 @@ function createSeed(): SettlementsData {
         costPriceCustomer: true,
         notes: 'עלות הזמנה ל-18/12: ₪1,273',
         deductions: [{ fridayDate: SEED_FRIDAY, amount: 1273, description: 'חיוב עלות הזמנה 18/12' }],
+        ledger: [
+          { id: 'seed-yair-deposit', date: SEED_FRIDAY, amount: 1400, description: 'הפקדה מראש' },
+          { id: 'seed-yair-charge', date: SEED_FRIDAY, fridayDate: SEED_FRIDAY, amount: -1273, description: 'חיוב עלות הזמנה 18/12' },
+        ],
       },
     ],
     stockNotes: [],
@@ -159,9 +179,29 @@ function loadData(): SettlementsData {
       ...emptyData(),
       ...parsed,
       movements: Array.isArray(parsed.movements) ? parsed.movements : [],
-      wallets: Array.isArray(parsed.wallets) ? parsed.wallets : [],
       stockNotes: Array.isArray(parsed.stockNotes) ? parsed.stockNotes : [],
       bakeryOutstandingDate: parsed.bakeryOutstandingDate || SEED_FRIDAY,
+      wallets: Array.isArray(parsed.wallets)
+        ? parsed.wallets.map((wallet) => ({
+            ...wallet,
+            ledger: Array.isArray(wallet.ledger)
+              ? wallet.ledger
+              : [
+                  ...(Number(wallet.amountPaid) > 0
+                    ? [{ id: `${wallet.id}-opening`, date: wallet.paidAt, amount: Number(wallet.amountPaid), description: 'יתרת פתיחה / הפקדה מראש' }]
+                    : []),
+                  ...(Array.isArray(wallet.deductions)
+                    ? wallet.deductions.map((deduction, index) => ({
+                        id: `${wallet.id}-legacy-${index}`,
+                        date: deduction.fridayDate,
+                        fridayDate: deduction.fridayDate,
+                        amount: -Number(deduction.amount),
+                        description: deduction.description,
+                      }))
+                    : []),
+                ],
+          }))
+        : [],
     };
   } catch {
     return createSeed();
@@ -188,6 +228,7 @@ export function SettlementsPage() {
   const [editingWalletId, setEditingWalletId] = useState<string | null>(null);
   const [editingStockId, setEditingStockId] = useState<string | null>(null);
   const [extraDeductions, setExtraDeductions] = useState<Record<string, string>>({});
+  const [extraDeposits, setExtraDeposits] = useState<Record<string, string>>({});
   const [toast, setToast] = useState('');
   const [movementForm, setMovementForm] = useState<SettlementMovement>({
     id: '',
@@ -210,6 +251,7 @@ export function SettlementsPage() {
     costPriceCustomer: false,
     notes: '',
     deductions: [],
+    ledger: [],
   });
   const [stockForm, setStockForm] = useState<StockNote>({
     id: '',
@@ -228,6 +270,75 @@ export function SettlementsPage() {
     setToast(message);
     window.setTimeout(() => setToast(''), 3000);
   };
+
+  useEffect(() => {
+    let cancelled = false;
+    const runWeeklyBilling = async () => {
+      try {
+        const [orderResponse, productResponse] = await Promise.all([
+          apiFetch<{ orders: Order[] }>(`/api/orders?friday_date=${encodeURIComponent(fridayDate)}`),
+          apiFetch<{ products: AdminProduct[] }>('/api/products'),
+        ]);
+        if (cancelled) return;
+        const costs = new Map(productResponse.products.map((product) => [product.id, product.cost_price]));
+        setData((current) => {
+          let changed = false;
+          const wallets = current.wallets.map((wallet) => {
+            if (wallet.ledger.some((entry) => entry.fridayDate === fridayDate && entry.amount < 0)) return wallet;
+            const matchingOrders = orderResponse.orders.filter((order) => {
+              if (order.status === 'cancelled' || order.status === 'deleted_by_vendor') return false;
+              const name = order.recipient_name.trim().toLocaleLowerCase();
+              const customer = wallet.customerName.trim().toLocaleLowerCase();
+              if (!customer) return false;
+              if (wallet.costPriceCustomer && customer.includes('יאיר שרפי') && order.order_type === 'charity') return true;
+              return name.includes(customer) || customer.includes(name);
+            });
+            const charge = matchingOrders.reduce(
+              (sum, order) =>
+                sum +
+                order.items.reduce(
+                  (itemSum, item) =>
+                    itemSum +
+                    item.quantity *
+                      (Number(item.cost_price_snapshot) > 0
+                        ? Number(item.cost_price_snapshot)
+                        : Number(costs.get(item.product_id)) || 0),
+                  0
+                ),
+              0
+            );
+            if (charge <= 0) return wallet;
+            changed = true;
+            const amount = Math.round(charge * 100) / 100;
+            return {
+              ...wallet,
+              balance: Math.round((wallet.balance - amount) * 100) / 100,
+              deductions: [...wallet.deductions, { fridayDate, amount, description: 'חיוב עלות הזמנה בפועל' }],
+              ledger: [
+                ...wallet.ledger,
+                {
+                  id: `friday-${fridayDate}-${wallet.id}`,
+                  date: fridayDate,
+                  fridayDate,
+                  amount: -amount,
+                  description: 'חיוב אוטומטי לפי עלות הזמנה בפועל',
+                },
+              ],
+            };
+          });
+          return changed ? { ...current, wallets } : current;
+        });
+      } catch (error) {
+        if (!cancelled) {
+          setToast(error instanceof Error ? `שגיאה בחיוב מקדמות: ${error.message}` : 'שגיאה בחיוב מקדמות');
+        }
+      }
+    };
+    void runWeeklyBilling();
+    return () => {
+      cancelled = true;
+    };
+  }, [fridayDate]);
 
   const summary = useMemo(() => {
     const personallyFunded = data.movements
@@ -303,12 +414,23 @@ export function SettlementsPage() {
   const saveWallet = (event: React.FormEvent) => {
     event.preventDefault();
     const amountPaid = Math.max(0, Number(walletForm.amountPaid) || 0);
+    const walletId = editingWalletId || newId();
+    const currentWallet = data.wallets.find((wallet) => wallet.id === editingWalletId);
+    const ledger = currentWallet?.ledger || (amountPaid > 0
+      ? [{ id: `${walletId}-opening`, date: walletForm.paidAt, amount: amountPaid, description: 'הפקדה מראש' }]
+      : []);
+    const ledgerBalance = ledger.reduce((sum, entry) => sum + entry.amount, 0);
+    const requestedBalance = Number(walletForm.balance) || 0;
+    const difference = Math.round((requestedBalance - ledgerBalance) * 100) / 100;
     const saved = {
       ...walletForm,
-      id: editingWalletId || newId(),
+      id: walletId,
       amountPaid,
       weeklyDeduction: Math.max(0, Number(walletForm.weeklyDeduction) || 0),
-      balance: Math.max(0, Number(walletForm.balance) || 0),
+      balance: requestedBalance,
+      ledger: difference === 0
+        ? ledger
+        : [...ledger, { id: newId(), date: todayISO(), amount: difference, description: 'עדכון יתרה ידני' }],
     };
     setData((current) => ({
       ...current,
@@ -331,6 +453,7 @@ export function SettlementsPage() {
       costPriceCustomer: false,
       notes: '',
       deductions: [],
+      ledger: [],
     });
     setWalletEditorOpen(true);
   };
@@ -340,7 +463,7 @@ export function SettlementsPage() {
       notify('כבר נרשם ניכוי מסוג זה ליום שישי הנבחר');
       return;
     }
-    const safeAmount = Math.min(Math.max(0, amount), wallet.balance);
+    const safeAmount = Math.max(0, amount);
     if (safeAmount <= 0) {
       notify('אין יתרה לניכוי בארנק זה');
       return;
@@ -350,13 +473,87 @@ export function SettlementsPage() {
       wallets: current.wallets.map((item) => item.id === wallet.id
         ? {
             ...item,
-            balance: Math.max(0, item.balance - safeAmount),
+            balance: Math.round((item.balance - safeAmount) * 100) / 100,
             deductions: [...item.deductions, { fridayDate, amount: safeAmount, description }],
+            ledger: [
+              ...item.ledger,
+              { id: newId(), date: fridayDate, fridayDate, amount: -safeAmount, description },
+            ],
           }
         : item),
     }));
     setExtraDeductions((current) => ({ ...current, [wallet.id]: '' }));
     notify(`נוכה ${formatILS(safeAmount)} ליום שישי ${fridayDate}`);
+  };
+
+  const depositWallet = (wallet: CustomerWallet) => {
+    const amount = Math.max(0, Number(extraDeposits[wallet.id]) || 0);
+    if (amount <= 0) {
+      notify('יש להזין סכום הפקדה');
+      return;
+    }
+    setData((current) => ({
+      ...current,
+      wallets: current.wallets.map((item) => item.id === wallet.id
+        ? {
+            ...item,
+            amountPaid: item.amountPaid + amount,
+            balance: Math.round((item.balance + amount) * 100) / 100,
+            ledger: [...item.ledger, { id: newId(), date: todayISO(), amount, description: 'הפקדה / תשלום מראש' }],
+          }
+        : item),
+    }));
+    setExtraDeposits((current) => ({ ...current, [wallet.id]: '' }));
+    notify(`נרשמה הפקדה של ${formatILS(amount)}`);
+  };
+
+  const editWalletLedgerEntry = (wallet: CustomerWallet, entry: WalletLedgerEntry) => {
+    const raw = window.prompt('סכום תנועה (זכות חיובית, חובה שלילית)', String(entry.amount));
+    if (raw === null) return;
+    const amount = Number(raw);
+    if (!Number.isFinite(amount)) {
+      notify('סכום התנועה אינו תקין');
+      return;
+    }
+    const difference = Math.round((amount - entry.amount) * 100) / 100;
+    setData((current) => ({
+      ...current,
+      wallets: current.wallets.map((item) => item.id === wallet.id
+        ? {
+            ...item,
+            balance: Math.round((item.balance + difference) * 100) / 100,
+            ledger: item.ledger.map((row) => row.id === entry.id ? { ...row, amount } : row),
+            deductions: entry.fridayDate
+              ? item.deductions.map((deduction) =>
+                  deduction.fridayDate === entry.fridayDate && Math.abs(deduction.amount) === Math.abs(entry.amount)
+                    ? { ...deduction, amount: Math.abs(amount) }
+                    : deduction
+                )
+              : item.deductions,
+          }
+        : item),
+    }));
+  };
+
+  const deleteWalletLedgerEntry = (wallet: CustomerWallet, entry: WalletLedgerEntry) => {
+    if (!window.confirm('למחוק את תנועת הכרטסת?')) return;
+    setData((current) => ({
+      ...current,
+      wallets: current.wallets.map((item) => item.id === wallet.id
+        ? {
+            ...item,
+            balance: Math.round((item.balance - entry.amount) * 100) / 100,
+            ledger: item.ledger.filter((row) => row.id !== entry.id),
+            deductions: entry.fridayDate
+              ? item.deductions.filter(
+                  (deduction) =>
+                    deduction.fridayDate !== entry.fridayDate ||
+                    Math.abs(deduction.amount) !== Math.abs(entry.amount)
+                )
+              : item.deductions,
+          }
+        : item),
+    }));
   };
 
   const saveStockNote = (event: React.FormEvent) => {
@@ -467,7 +664,10 @@ export function SettlementsPage() {
                 </div>
                 <div className="text-left">
                   <div className="text-[11px] text-slate-500">יתרה נוכחית</div>
-                  <div className="text-lg font-black text-blue-800">{formatILS(wallet.balance)}</div>
+                  <div className={`text-lg font-black ${wallet.balance >= 0 ? 'text-blue-800' : 'text-red-700'}`}>{formatILS(wallet.balance)}</div>
+                  <span className={`mt-1 inline-flex rounded-full px-2 py-1 text-[10px] font-bold ${wallet.balance > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'}`}>
+                    {wallet.balance > 0 ? 'שולם על החשבון' : 'יתרה שלילית / חוב פתוח'}
+                  </span>
                 </div>
               </div>
               <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-[1fr_auto_auto]">
@@ -487,6 +687,36 @@ export function SettlementsPage() {
               {wallet.deductions.length > 0 && (
                 <ul className="mt-1 space-y-1 border-t border-[#E8D5BE] pt-2 text-xs text-slate-600">
                   {wallet.deductions.map((deduction, index) => <li key={`${wallet.id}-${deduction.fridayDate}-${index}`}>{deduction.fridayDate.split('-').reverse().join('/')} · {deduction.description}: {formatILS(deduction.amount)}</li>)}
+                </ul>
+              )}
+              <div className="mt-3 grid grid-cols-[1fr_auto] gap-2">
+                <input
+                  aria-label={`סכום הפקדה ${wallet.customerName}`}
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  inputMode="decimal"
+                  value={extraDeposits[wallet.id] || ''}
+                  placeholder="הפקדה / תשלום מראש ₪"
+                  onChange={(event) => setExtraDeposits((current) => ({ ...current, [wallet.id]: event.target.value }))}
+                  className="min-w-0 rounded-lg border border-[#E8D5BE] px-2 text-sm"
+                />
+                <button type="button" onClick={() => depositWallet(wallet)} className="rounded-lg border border-emerald-300 px-3 py-2 text-xs font-bold text-emerald-800">הוסף הפקדה</button>
+              </div>
+              {wallet.ledger.length > 0 && (
+                <ul className="mt-2 space-y-1 border-t border-[#E8D5BE] pt-2 text-xs text-slate-600">
+                  {wallet.ledger.map((entry) => (
+                    <li key={entry.id} className="flex items-center justify-between gap-2">
+                      <span>{entry.date.split('-').reverse().join('/')} · {entry.description}</span>
+                      <span className="flex items-center gap-1">
+                        <strong className={entry.amount >= 0 ? 'text-emerald-700' : 'text-red-700'}>
+                          {entry.amount > 0 ? '+' : ''}{formatILS(entry.amount)}
+                        </strong>
+                        <button type="button" onClick={() => editWalletLedgerEntry(wallet, entry)} aria-label="עריכת תנועת כרטסת" className="rounded p-1 text-slate-500"><Pencil className="h-3 w-3" /></button>
+                        <button type="button" onClick={() => deleteWalletLedgerEntry(wallet, entry)} aria-label="מחיקת תנועת כרטסת" className="rounded p-1 text-red-600"><Trash2 className="h-3 w-3" /></button>
+                      </span>
+                    </li>
+                  ))}
                 </ul>
               )}
             </article>

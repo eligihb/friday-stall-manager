@@ -33,9 +33,11 @@ import { SensitiveEditConfirmModal } from '../components/SensitiveEditConfirmMod
 import { RecurringSubsidizedSettingsView } from '../components/RecurringSubsidizedSettingsView';
 import { appendActivityLog } from '../lib/activityLog';
 import {
-  FULL_COIN_POUCH_MAX,
   ISRAELI_DENOMINATIONS,
   computeCountsTotal,
+  loadCoinPouchSlots,
+  saveCoinPouchSlots,
+  type CoinPouchSlot,
   extractCoinCounts,
   getPreviousFridayCashRegister,
   loadFridayCashRegister,
@@ -69,7 +71,7 @@ const STEPS = [
 ] as const;
 
 type StepId = 1 | 2 | 3 | 4 | 5;
-type LoadOrderSourceKey = 'preorder' | 'recurring' | 'subsidized';
+type LoadOrderSourceKey = 'preorder' | 'subsidized' | 'giat' | 'special';
 type BreakdownComponentKey =
   | 'prevStock'
   | 'prevPreorder'
@@ -78,20 +80,11 @@ type BreakdownComponentKey =
   | 'prevGiat'
   | 'prevRetail';
 
-type PullDataCategory =
-  | { key: LoadOrderSourceKey; label: string; kind: 'source' }
-  | { key: BreakdownComponentKey; label: string; kind: 'component' };
-
-const PULL_DATA_CATEGORIES: PullDataCategory[] = [
-  { key: 'prevStock', label: 'מלאי משבוע שעבר', kind: 'component' },
-  { key: 'preorder', label: 'הזמנות מוקדמות', kind: 'source' },
-  { key: 'recurring', label: 'הזמנות קבועות / משפחות', kind: 'source' },
-  { key: 'subsidized', label: 'הזמנות מסובסדות', kind: 'source' },
-  { key: 'prevYair', label: 'יאיר שרפי / כולל ומשפחות', kind: 'component' },
-  { key: 'prevGiat', label: 'הזמנות נחמה גיאת', kind: 'component' },
-  { key: 'prevPreorder', label: 'מוקדמות משבוע שעבר', kind: 'component' },
-  { key: 'prevRecurring', label: 'קבועות משבוע שעבר', kind: 'component' },
-  { key: 'prevRetail', label: 'כמות למזדמנים משבוע שעבר', kind: 'component' },
+const PULL_DATA_CATEGORIES: Array<{ key: LoadOrderSourceKey; label: string }> = [
+  { key: 'preorder', label: 'הזמנות מוקדמות' },
+  { key: 'subsidized', label: 'הזמנות מסובסדות' },
+  { key: 'giat', label: 'הזמנות נחמה גיאת' },
+  { key: 'special', label: 'הזמנות מכירה מיוחדת' },
 ];
 
 function round2(n: number): number {
@@ -110,18 +103,11 @@ export function CashAndWastePage() {
   const [pullDataModalOpen, setPullDataModalOpen] = useState(false);
   const [pullDraftSources, setPullDraftSources] = useState<Record<LoadOrderSourceKey, boolean>>({
     preorder: true,
-    recurring: true,
     subsidized: true,
+    giat: true,
+    special: true,
   });
-  const [pullDraftComponents, setPullDraftComponents] = useState<Record<BreakdownComponentKey, boolean>>({
-    prevStock: true,
-    prevPreorder: true,
-    prevRecurring: true,
-    prevYair: true,
-    prevGiat: true,
-    prevRetail: true,
-  });
-  const [pullExpandedCategory, setPullExpandedCategory] = useState<string | null>(null);
+  const [pullMode, setPullMode] = useState<'replace' | 'add'>('replace');
   const [whatsappPreviewOpen, setWhatsappPreviewOpen] = useState(false);
   const [whatsappPreviewText, setWhatsappPreviewText] = useState('');
   const [whatsappGeneralNote, setWhatsappGeneralNote] = useState('');
@@ -143,8 +129,9 @@ export function CashAndWastePage() {
   const [allHistoryOrders, setAllHistoryOrders] = useState<Order[]>([]);
   const [loadedSources, setLoadedSources] = useState<Record<LoadOrderSourceKey, boolean>>({
     preorder: true,
-    recurring: true,
     subsidized: true,
+    giat: true,
+    special: true,
   });
   const [activeComponents, setActiveComponents] = useState<Record<BreakdownComponentKey, boolean>>({
     prevStock: true,
@@ -167,6 +154,9 @@ export function CashAndWastePage() {
   );
   const [register, setRegister] = useState<FridayCashRegisterEntry>(() =>
     loadFridayCashRegister(fridayDate)
+  );
+  const [coinPouchSlots, setCoinPouchSlots] = useState<CoinPouchSlot[]>(() =>
+    loadFridayCashRegister(fridayDate).coinPouchSlots || loadCoinPouchSlots()
   );
   const [prevRegister, setPrevRegister] = useState<FridayCashRegisterEntry | null>(() =>
     getPreviousFridayCashRegister(fridayDate)
@@ -197,6 +187,7 @@ export function CashAndWastePage() {
     setOps(loadFridayOps(fridayDate));
     setPrevOps(getPreviousFridayOps(fridayDate));
     setRegister(loadFridayCashRegister(fridayDate));
+    setCoinPouchSlots(loadFridayCashRegister(fridayDate).coinPouchSlots || loadCoinPouchSlots());
     setPrevRegister(getPreviousFridayCashRegister(fridayDate));
     setSuppliers(loadStallOpsState().suppliers);
     setRecurringExpenses(loadRecurringWeeklyExpenses());
@@ -233,29 +224,32 @@ export function CashAndWastePage() {
     void loadData();
   }, [loadData, refreshTick]);
 
-  // --- פירוק הזמנות קיימות של השישי הנוכחי לפי 3 מקורות (מוקדמות / משפחות וקבועות / מסובסדות) ---
+  // --- פירוק הזמנות קיימות של השישי הנוכחי לפי ארבעת מקורות המשיכה ---
   const orderSourcesData = useMemo(() => {
     const prodById = new Map(products.map((p) => [p.id, p]));
     const maps: Record<LoadOrderSourceKey, Map<number, number>> = {
       preorder: new Map(),
-      recurring: new Map(),
       subsidized: new Map(),
+      giat: new Map(),
+      special: new Map(),
     };
     const counts: Record<LoadOrderSourceKey, { orders: number; units: number }> = {
       preorder: { orders: 0, units: 0 },
-      recurring: { orders: 0, units: 0 },
       subsidized: { orders: 0, units: 0 },
+      giat: { orders: 0, units: 0 },
+      special: { orders: 0, units: 0 },
     };
 
     for (const o of weekOrders) {
-      let src: LoadOrderSourceKey;
-      if (o.order_type === 'charity') {
-        src = 'subsidized';
-      } else if (isRecurringOrder(o)) {
-        src = 'recurring';
-      } else {
-        src = 'preorder';
-      }
+      const customerDetails = `${o.recipient_name || ''} ${o.user_name || ''} ${o.notes || ''}`;
+      const src: LoadOrderSourceKey =
+        customerDetails.includes('גיאת')
+          ? 'giat'
+          : o.order_type === 'special'
+            ? 'special'
+            : o.order_type === 'charity'
+              ? 'subsidized'
+              : 'preorder';
       counts[src].orders += 1;
       for (const it of o.items) {
         const itemProd = prodById.get(it.product_id);
@@ -336,62 +330,39 @@ export function CashAndWastePage() {
     };
   }, [products, allHistoryOrders, fridayDate, prevOps]);
 
-  const applyOrderSources = (
+  const applyOrderSources = async (
     nextSources: Record<LoadOrderSourceKey, boolean>,
-    actionMessage: string
+    mode: 'replace' | 'add' = 'replace'
   ) => {
-    setLoadedSources(nextSources);
     const nextSupplierOrdered: Record<number, number> = { ...ops.supplierOrderedQty };
     const nextPlannedPreorder: Record<number, number> = { ...ops.plannedPreorderQty };
+    let importedUnits = 0;
+    const updates: Array<Promise<void>> = [];
     for (const p of products.filter((x) => !x.base_product_id)) {
       const sum =
         (nextSources.preorder ? orderSourcesData.maps.preorder.get(p.id) || 0 : 0) +
-        (nextSources.recurring ? orderSourcesData.maps.recurring.get(p.id) || 0 : 0) +
-        (nextSources.subsidized ? orderSourcesData.maps.subsidized.get(p.id) || 0 : 0);
-      nextPlannedPreorder[p.id] = sum;
-      nextSupplierOrdered[p.id] = sum;
+        (nextSources.subsidized ? orderSourcesData.maps.subsidized.get(p.id) || 0 : 0) +
+        (nextSources.giat ? orderSourcesData.maps.giat.get(p.id) || 0 : 0) +
+        (nextSources.special ? orderSourcesData.maps.special.get(p.id) || 0 : 0);
+      importedUnits += sum;
+      const finalQty = mode === 'add'
+        ? Math.max(0, Number(nextSupplierOrdered[p.id]) || 0) + sum
+        : sum;
+      nextPlannedPreorder[p.id] = mode === 'add'
+        ? Math.max(0, Number(nextPlannedPreorder[p.id]) || 0) + sum
+        : sum;
+      nextSupplierOrdered[p.id] = finalQty;
+      updates.push(persistBakeryOrderQty(p.id, finalQty));
     }
+    await Promise.all(updates);
     const nextOps: FridayStallOpsRecord = {
       ...ops,
       supplierOrderedQty: nextSupplierOrdered,
       plannedPreorderQty: nextPlannedPreorder,
     };
+    setLoadedSources(nextSources);
     setOps(saveFridayOps(nextOps));
-    showToast(actionMessage);
-  };
-
-  const handleLoadAllExistingOrders = () => {
-    const nextSources: Record<LoadOrderSourceKey, boolean> = {
-      preorder: true,
-      recurring: true,
-      subsidized: true,
-    };
-    const totalUnits =
-      orderSourcesData.counts.preorder.units +
-      orderSourcesData.counts.recurring.units +
-      orderSourcesData.counts.subsidized.units;
-    const totalOrders =
-      orderSourcesData.counts.preorder.orders +
-      orderSourcesData.counts.recurring.orders +
-      orderSourcesData.counts.subsidized.orders;
-    applyOrderSources(
-      nextSources,
-      totalUnits > 0
-        ? `נטענו ${totalUnits} יחידות מתוך ${totalOrders} הזמנות קיימות`
-        : 'לא נמצאו הזמנות קיימות לתאריך שישי זה'
-    );
-  };
-
-  const handleToggleSingleSource = (src: LoadOrderSourceKey, label: string) => {
-    const willBeActive = !loadedSources[src];
-    const nextSources = { ...loadedSources, [src]: willBeActive };
-    const srcUnits = orderSourcesData.counts[src].units;
-    applyOrderSources(
-      nextSources,
-      willBeActive
-        ? `נטענו ${srcUnits} יחידות מ-${label}`
-        : `בוטלה טעינת ${label}`
-    );
+    showToast(`נמשכו ${importedUnits} פריטים`);
   };
 
   // --- חישובי שלב 1: טבלת הזמנה קומפקטית (ממיר אוטומטית מארזים/מגשים ליחידות מוצר הבסיס) ---
@@ -400,11 +371,12 @@ export function CashAndWastePage() {
       .filter((p) => !p.base_product_id)
       .map((p) => {
         const preorderUnits = loadedSources.preorder ? orderSourcesData.maps.preorder.get(p.id) || 0 : 0;
-        const recurringUnits = loadedSources.recurring ? orderSourcesData.maps.recurring.get(p.id) || 0 : 0;
         const subsidizedUnits = loadedSources.subsidized ? orderSourcesData.maps.subsidized.get(p.id) || 0 : 0;
-        const recurringQty = subsidizedUnits + recurringUnits;
+        const giatUnits = loadedSources.giat ? orderSourcesData.maps.giat.get(p.id) || 0 : 0;
+        const specialUnits = loadedSources.special ? orderSourcesData.maps.special.get(p.id) || 0 : 0;
+        const recurringQty = subsidizedUnits + giatUnits + specialUnits;
         const fridayQty = preorderUnits;
-        const closedTotal = preorderUnits + recurringUnits + subsidizedUnits;
+        const closedTotal = preorderUnits + recurringQty;
 
         // 6 רכיבים נפרדים של שבוע שעבר + מלאי שנשאר משישי שעבר (נמשך אוטומטית וניתן לדריסה ידנית)
         const opsPrevOrdered =
@@ -481,6 +453,9 @@ export function CashAndWastePage() {
           supplierKey: getProductSupplierKey(p.name),
           recurringQty,
           fridayQty,
+          subsidizedQty: subsidizedUnits,
+          giatQty: giatUnits,
+          specialQty: specialUnits,
           closedTotal,
           prevOrderedQty,
           prevStock,
@@ -560,6 +535,17 @@ export function CashAndWastePage() {
     return { rows: selected, totalCost, totalRevenue, totalProfit, avgProfitPct };
   }, [activeSupplierRows]);
 
+  const persistBakeryOrderQty = async (productId: number, quantity: number) => {
+    await apiFetch('/api/inventory', {
+      method: 'PUT',
+      body: JSON.stringify({
+        friday_date: fridayDate,
+        product_id: productId,
+        bakery_order_qty: Math.max(0, Math.round(quantity)),
+      }),
+    });
+  };
+
   const updateSupplierOrderedQty = (productId: number, closedTotal: number, nextVal: number) => {
     const safe = Math.max(0, Math.round(nextVal));
     const next: FridayStallOpsRecord = {
@@ -568,6 +554,9 @@ export function CashAndWastePage() {
       plannedPreorderQty: { ...ops.plannedPreorderQty, [productId]: closedTotal },
     };
     setOps(saveFridayOps(next));
+    void persistBakeryOrderQty(productId, safe).catch((err: unknown) =>
+      setError(err instanceof Error ? err.message : 'שגיאה בסנכרון ההזמנה למלאי')
+    );
   };
 
   const updateManualAddedQty = (productId: number, nextVal: number) => {
@@ -717,20 +706,50 @@ export function CashAndWastePage() {
 
   // --- חישובי שלב 2 & 3: קופה ותקבולים ---
   const updateCashCount = (mode: 'opening' | 'closing', denomKey: string, nextVal: number) => {
-    const safe = Math.max(0, Math.floor(Number(nextVal) || 0));
+    const coinSlot = coinPouchSlots.find((slot) => slot.key === denomKey);
+    const safe = Math.min(coinSlot?.max ?? Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(Number(nextVal) || 0)));
     const nextReg: FridayCashRegisterEntry =
       mode === 'opening'
         ? {
             ...register,
+            coinPouchSlots,
             openingCounts: { ...register.openingCounts, [denomKey]: safe },
             openingManualTotal: null,
           }
         : {
             ...register,
+            coinPouchSlots,
             closingCounts: { ...register.closingCounts, [denomKey]: safe },
             closingManualTotal: null,
           };
+
     setRegister(saveFridayCashRegister(nextReg));
+  };
+
+  const updateCoinPouchSlot = (key: string, field: 'value' | 'max', value: number) => {
+    const nextSlots = coinPouchSlots.map((slot) =>
+      slot.key === key
+        ? {
+            ...slot,
+            [field]: field === 'value'
+              ? ([0.5, 1, 2, 5, 10].includes(value) ? value : slot.value)
+              : Math.max(0, Math.floor(value)),
+          }
+        : slot
+    );
+    setCoinPouchSlots(nextSlots);
+    saveCoinPouchSlots(nextSlots);
+    const updatedSlot = nextSlots.find((slot) => slot.key === key);
+    const clampSlotCount = (counts: Record<string, number>) =>
+      field === 'max' && updatedSlot
+        ? { ...counts, [key]: Math.min(Number(counts[key]) || 0, updatedSlot.max) }
+        : counts;
+    setRegister(saveFridayCashRegister({
+      ...register,
+      coinPouchSlots: nextSlots,
+      openingCounts: clampSlotCount(register.openingCounts),
+      closingCounts: clampSlotCount(register.closingCounts),
+    }));
   };
 
   const updateCashManualTotal = (mode: 'opening' | 'closing', raw: string) => {
@@ -750,18 +769,35 @@ export function CashAndWastePage() {
     setRegister(saveFridayCashRegister(nextReg));
   };
 
+  const updateCashNotes = (mode: 'opening' | 'closing', notes: string) => {
+    setRegister(saveFridayCashRegister({
+      ...register,
+      ...(mode === 'opening' ? { openingNotes: notes } : { closingNotes: notes }),
+    }));
+  };
+
   const fillMaxCoinPouch = () => {
+    const openingBills = Object.fromEntries(
+      Object.entries(register.openingCounts).filter(([key]) =>
+        !coinPouchSlots.some((slot) => slot.key === key) &&
+        !['10', '5', '2', '1', '0.5', '2/1', '1-a', '1-b'].includes(key)
+      )
+    );
     const nextReg: FridayCashRegisterEntry = {
       ...register,
+      coinPouchSlots,
       openingCounts: {
-        ...register.openingCounts,
-        ...FULL_COIN_POUCH_MAX,
+        ...openingBills,
+        ...Object.fromEntries(coinPouchSlots.map((slot) => [slot.key, slot.max])),
       },
       openingManualTotal: null,
     };
     const saved = saveFridayCashRegister(nextReg);
     setRegister(saved);
-    const pouchSum = computeCountsTotal(FULL_COIN_POUCH_MAX);
+    const pouchSum = computeCountsTotal(
+      Object.fromEntries(coinPouchSlots.map((slot) => [slot.key, slot.max])),
+      coinPouchSlots
+    );
     showToast(`✓ פאוץ׳ מטבעות מולא למקסימום (${formatILS(pouchSum)}) — ניתן לערוך חופשית`);
   };
 
@@ -816,19 +852,28 @@ export function CashAndWastePage() {
       Object.keys(prevRegister.openingCounts || {}).length > 0
         ? prevRegister.openingCounts
         : prevRegister.closingCounts || {};
-    const coins = extractCoinCounts(sourceCounts);
+    const coins = extractCoinCounts(sourceCounts, prevRegister.coinPouchSlots || loadCoinPouchSlots());
     return {
       coins,
-      total: computeCountsTotal(coins),
+      total: computeCountsTotal(coins, prevRegister.coinPouchSlots || loadCoinPouchSlots()),
       date: prevRegister.fridayDate,
     };
   }, [prevRegister]);
 
   const loadPreviousCoinPouch = () => {
     if (prevCoinPouch.total <= 0) return;
+    const transferred: Record<string, number> = {};
+    for (const [sourceKey, quantity] of Object.entries(prevCoinPouch.coins)) {
+      const sourceValue =
+        prevRegister?.coinPouchSlots?.find((slot) => slot.key === sourceKey)?.value ??
+        coinPouchSlots.find((slot) => slot.key === sourceKey)?.value;
+      const target = coinPouchSlots.find((slot) => slot.value === sourceValue);
+      if (target) transferred[target.key] = (transferred[target.key] || 0) + quantity;
+    }
     const nextReg: FridayCashRegisterEntry = {
       ...register,
-      openingCounts: { ...register.openingCounts, ...prevCoinPouch.coins },
+      coinPouchSlots,
+      openingCounts: { ...register.openingCounts, ...transferred },
       openingManualTotal: null,
     };
     const saved = saveFridayCashRegister(nextReg);
@@ -996,6 +1041,26 @@ export function CashAndWastePage() {
   };
 
   const pnlSummary = useMemo(() => {
+    let prepaidWalletRevenue = 0;
+    try {
+      const settlements = JSON.parse(localStorage.getItem('fsm_settlements_v1') || '{}') as {
+        wallets?: Array<{
+          costPriceCustomer?: boolean;
+          deductions?: Array<{ fridayDate: string; amount: number }>;
+        }>;
+      };
+      prepaidWalletRevenue = round2(
+        (settlements.wallets || [])
+          .filter((wallet) => !wallet.costPriceCustomer)
+          .flatMap((wallet) => wallet.deductions || [])
+          .filter((deduction) => deduction.fridayDate === fridayDate)
+          .reduce((sum, deduction) => sum + (Number(deduction.amount) || 0), 0)
+      );
+    } catch (error) {
+      console.error('Failed to read customer wallet ledger for P&L:', error);
+      prepaidWalletRevenue = 0;
+    }
+
     const charityOrders = weekOrders.filter((o) => o.order_type === 'charity');
     const subsidizedRevenueEstimate = round2(
       charityOrders.reduce((s, o) => s + (Number(o.estimated_cost) || 0), 0)
@@ -1024,20 +1089,31 @@ export function CashAndWastePage() {
       ops.oneTimeExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0)
     );
 
-    const totalRevenue = round2(dailyTotalRevenue + subsidizedRevenueEstimate);
+    const totalRevenue = round2(dailyTotalRevenue + subsidizedRevenueEstimate + prepaidWalletRevenue);
     const totalExpenses = round2(
       soldCogs + wasteSummary.weightedWasteCost + activeRecurringTotal + oneTimeTotal
     );
     const netProfit = round2(totalRevenue - totalExpenses);
+    const grossReceivables = round2(
+      weekOrders
+        .filter((order) => order.order_type !== 'charity' && order.order_type !== 'supplier')
+        .reduce(
+          (sum, order) => sum + Math.max(0, (Number(order.total_amount) || 0) - (Number(order.paid_amount) || 0)),
+          0
+        )
+    );
+    const openReceivables = Math.max(0, round2(grossReceivables - prepaidWalletRevenue));
 
     return {
       subsidizedRevenueEstimate,
+      prepaidWalletRevenue,
       totalRevenue,
       soldCogs,
       weightedWasteCost: wasteSummary.weightedWasteCost,
       activeRecurringTotal,
       oneTimeTotal,
       netProfit,
+      openReceivables,
     };
   }, [
     weekOrders,
@@ -1047,6 +1123,7 @@ export function CashAndWastePage() {
     ops.recurringExpenseOverrides,
     recurringExpenses,
     dailyTotalRevenue,
+    fridayDate,
     wasteSummary.weightedWasteCost,
   ]);
 
@@ -1093,13 +1170,14 @@ export function CashAndWastePage() {
     const manualVal = mode === 'opening' ? register.openingManualTotal : register.closingManualTotal;
     const isManualLocked = manualVal !== null;
     const total = mode === 'opening' ? register.openingTotal : register.closingTotal;
-    const countedSum = computeCountsTotal(counts);
+    const countedSum = computeCountsTotal(counts, coinPouchSlots);
 
     const bills = ISRAELI_DENOMINATIONS.filter((d) => d.kind === 'bill');
-    const coins = ISRAELI_DENOMINATIONS.filter((d) => d.kind === 'coin');
-
-    const renderTile = (d: (typeof ISRAELI_DENOMINATIONS)[number]) => {
-      const key = String(d.value);
+    const renderTile = (
+      d: { value: number; label: string; kind: 'bill' | 'coin'; colorCls: string; key?: string; max?: number },
+      key = String(d.value)
+    ) => {
+      const pouchSlot = coinPouchSlots.find((slot) => slot.key === key);
       const count = Number(counts[key]) || 0;
       const subtotal = round2(count * d.value);
       return (
@@ -1138,13 +1216,14 @@ export function CashAndWastePage() {
                 d.kind === 'bill' ? 'text-slate-900' : 'text-slate-700'
               }`}
             >
-              ₪{d.value}
+              {d.label}
             </div>
             <div className="mt-1 flex items-center justify-center gap-1" onClick={(e) => e.stopPropagation()}>
               <input
                 type="number"
                 inputMode="numeric"
                 min="0"
+                max={pouchSlot?.max}
                 dir="ltr"
                 disabled={isManualLocked}
                 value={count > 0 ? count : ''}
@@ -1165,12 +1244,44 @@ export function CashAndWastePage() {
               {subtotal > 0 ? formatILS(subtotal) : '₪0'}
             </div>
           </button>
+          {pouchSlot && (
+            <div className="mt-1 space-y-1">
+              <select
+                aria-label={`סוג מטבע ${key}`}
+                value={pouchSlot.value}
+                disabled={isManualLocked}
+                onChange={(event) => updateCoinPouchSlot(key, 'value', Number(event.target.value))}
+                className="w-full rounded border border-[#E8D5BE] bg-white px-1 py-0.5 text-[10px]"
+              >
+                {[0.5, 1, 2, 5, 10].map((value) => <option key={value} value={value}>{value} ₪</option>)}
+              </select>
+              <input
+                type="number"
+                min="0"
+                aria-label={`מקסימום מטבעות ${key}`}
+                value={pouchSlot.max}
+                disabled={isManualLocked}
+                onChange={(event) => updateCoinPouchSlot(key, 'max', Number(event.target.value) || 0)}
+                className="w-full rounded border border-[#E8D5BE] px-1 py-0.5 text-center text-[10px]"
+              />
+              <div className="text-center text-[9px] text-slate-400">מקסימום</div>
+            </div>
+          )}
         </div>
       );
     };
 
     return (
       <div className="space-y-3">
+        <label className="block rounded-xl border border-[#E8D5BE] bg-white p-3 text-xs font-bold text-slate-700">
+          הערות {mode === 'opening' ? 'פתיחת' : 'סגירת'} קופה
+          <textarea
+            rows={2}
+            value={mode === 'opening' ? register.openingNotes || '' : register.closingNotes || ''}
+            onChange={(event) => updateCashNotes(mode, event.target.value)}
+            className="mt-1 w-full resize-y rounded-lg border border-[#E8D5BE] bg-[#FDFBF7] px-3 py-2 text-sm font-normal"
+          />
+        </label>
         {/* שורת סה"כ + רישום ידני עם נעילה אוטומטית */}
         <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
@@ -1228,13 +1339,22 @@ export function CashAndWastePage() {
         {/* גריד שטרות */}
         <div className="space-y-1.5">
           <div className="text-[11px] font-bold text-slate-500 px-1">שטרות (לחיצה מוסיפה +1)</div>
-          <div className="grid grid-cols-4 gap-2">{bills.map(renderTile)}</div>
+          <div className="grid grid-cols-4 gap-2">{bills.map((denomination) => renderTile(denomination))}</div>
         </div>
 
         {/* גריד מטבעות */}
         <div className="space-y-1.5">
           <div className="text-[11px] font-bold text-slate-500 px-1">מטבעות</div>
-          <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">{coins.map(renderTile)}</div>
+          <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+            {coinPouchSlots.map((slot) => renderTile({
+              key: slot.key,
+              value: slot.value,
+              label: `${slot.value} ₪`,
+              kind: 'coin',
+              colorCls: 'from-slate-200 to-slate-400 border-slate-400 text-slate-900',
+              max: slot.max,
+            }, slot.key))}
+          </div>
         </div>
       </div>
     );
@@ -1338,8 +1458,7 @@ export function CashAndWastePage() {
                 type="button"
                 onClick={() => {
                   setPullDraftSources({ ...loadedSources });
-                  setPullDraftComponents({ ...activeComponents });
-                  setPullExpandedCategory(null);
+                  setPullMode('replace');
                   setPullDataModalOpen(true);
                 }}
                 className="h-10 px-1.5 rounded-xl bg-white border border-[#E8D5BE] hover:bg-[#FFF7ED] text-slate-700 text-[11px] font-extrabold inline-flex items-center justify-center gap-1 shadow-sm whitespace-nowrap"
@@ -1441,6 +1560,19 @@ export function CashAndWastePage() {
                                   +{r.frozenPulled} משבוע שעבר
                                 </span>
                               )}
+                            </div>
+                            <div className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] font-semibold text-slate-500">
+                              {[
+                                ['הזמנות מוקדמות', r.fridayQty],
+                                ['הזמנות מסובסדות', r.subsidizedQty],
+                                ['נחמה גיאת', r.giatQty],
+                                ['מכירה מיוחדת', r.specialQty],
+                                ['מלאי שלא נמכר', r.prevLeftover],
+                              ]
+                                .filter(([, quantity]) => Number(quantity) > 0)
+                                .map(([label, quantity]) => (
+                                  <span key={String(label)}>{label} ×{quantity}</span>
+                                ))}
                             </div>
                             <div className="text-[10px] text-slate-500 tabular-nums flex flex-wrap items-center gap-2 mt-0.5">
                               <span>נכנס: {r.incomingStock}</span>
@@ -1987,7 +2119,12 @@ export function CashAndWastePage() {
           <div className="bg-white rounded-2xl border border-[#E8D5BE] divide-y divide-[#F1E6D8] overflow-hidden text-sm tabular-nums">
             <div className="px-4 py-2.5 flex items-center justify-between">
               <span className="text-slate-600">
-                פדיון כולל (מזומן נטו + ביט + פייבוקס + העברה + אחר{pnlSummary.subsidizedRevenueEstimate > 0 ? ' + סבסודים' : ''})
+                פדיון כולל
+                <span className="mt-0.5 block text-[10px] text-slate-400">
+                  מזומן נטו {formatILS(netCashRevenue)} + דיגיטל {formatILS(digitalTotal)}
+                  {pnlSummary.prepaidWalletRevenue > 0 ? ` + מקדמות ${formatILS(pnlSummary.prepaidWalletRevenue)}` : ''}
+                  {pnlSummary.subsidizedRevenueEstimate > 0 ? ` + סבסודים ${formatILS(pnlSummary.subsidizedRevenueEstimate)}` : ''}
+                </span>
               </span>
               <span className="font-extrabold text-emerald-700">{formatILS(pnlSummary.totalRevenue)}</span>
             </div>
@@ -2016,6 +2153,10 @@ export function CashAndWastePage() {
               >
                 {formatILS(pnlSummary.netProfit)}
               </span>
+            </div>
+            <div className="px-4 py-2.5 flex items-center justify-between bg-red-50/60">
+              <span className="text-sm font-bold text-red-800">יתרות פתוחות / לקוחות שלא שילמו</span>
+              <span className="font-extrabold tabular-nums text-red-800">{formatILS(pnlSummary.openReceivables)}</span>
             </div>
           </div>
 
@@ -2206,166 +2347,80 @@ export function CashAndWastePage() {
         maxWidthClass="md:max-w-2xl"
       >
         <div dir="rtl" className="space-y-3">
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setPullDraftSources({ preorder: true, recurring: true, subsidized: true });
-                setPullDraftComponents({
-                  prevStock: true,
-                  prevPreorder: true,
-                  prevRecurring: true,
-                  prevYair: true,
-                  prevGiat: true,
-                  prevRetail: true,
-                });
-              }}
-              className="py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-extrabold"
-            >
-              סמן הכל
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setPullDraftSources({ preorder: false, recurring: false, subsidized: false });
-                setPullDraftComponents({
-                  prevStock: false,
-                  prevPreorder: false,
-                  prevRecurring: false,
-                  prevYair: false,
-                  prevGiat: false,
-                  prevRetail: false,
-                });
-              }}
-              className="py-2.5 rounded-xl border border-slate-300 text-slate-700 text-xs font-extrabold"
-            >
-              בטל הכל
-            </button>
+          <div className="sticky top-0 z-30 -mx-4 -mt-4 space-y-2 border-b border-[#E8D5BE] bg-white/95 px-4 pb-3 pt-3 backdrop-blur">
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => setPullDraftSources({ preorder: true, subsidized: true, giat: true, special: true })}
+                className="rounded-xl bg-emerald-600 py-2.5 text-xs font-extrabold text-white"
+              >
+                סמן הכל
+              </button>
+              <button
+                type="button"
+                onClick={() => setPullDraftSources({ preorder: false, subsidized: false, giat: false, special: false })}
+                className="rounded-xl border border-slate-300 py-2.5 text-xs font-extrabold text-slate-700"
+              >
+                בטל בחירה
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await applyOrderSources(pullDraftSources, pullMode);
+                    setPullDataModalOpen(false);
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'שגיאה במשיכת ההזמנות');
+                  }
+                }}
+                className="rounded-xl bg-[#C85A17] py-2.5 text-xs font-extrabold text-white"
+              >
+                אישור ומשיכה
+              </button>
+            </div>
+            <fieldset className="flex flex-wrap gap-3 text-xs font-bold text-slate-700">
+              <legend className="sr-only">אופן העדכון</legend>
+              <label className="inline-flex items-center gap-1.5">
+                <input type="radio" name="pull-mode" checked={pullMode === 'replace'} onChange={() => setPullMode('replace')} />
+                החלף כמויות קיימות
+              </label>
+              <label className="inline-flex items-center gap-1.5">
+                <input type="radio" name="pull-mode" checked={pullMode === 'add'} onChange={() => setPullMode('add')} />
+                הוסף לכמויות קיימות
+              </label>
+            </fieldset>
           </div>
-          <div className="space-y-2">
+          <div className="grid grid-cols-2 gap-2">
             {PULL_DATA_CATEGORIES.map((category) => {
-              const checked =
-                category.kind === 'source'
-                  ? pullDraftSources[category.key]
-                  : pullDraftComponents[category.key];
+              const { orders, units } = orderSourcesData.counts[category.key];
               return (
-                <div key={category.key} className="rounded-xl border border-[#E8D5BE] bg-white overflow-hidden">
-                  <div className="flex items-center gap-2 px-3 py-2.5">
+                <label
+                  key={category.key}
+                  className={`min-h-24 cursor-pointer rounded-2xl border p-3 transition-colors ${
+                    pullDraftSources[category.key]
+                      ? 'border-emerald-500 bg-emerald-50'
+                      : 'border-[#E8D5BE] bg-white'
+                  }`}
+                >
+                  <span className="flex items-start gap-2">
                     <input
                       type="checkbox"
-                      checked={checked}
-                      onChange={(event) => {
-                        if (category.kind === 'source') {
-                          setPullDraftSources((current) => ({
-                            ...current,
-                            [category.key]: event.target.checked,
-                          }));
-                        } else {
-                          setPullDraftComponents((current) => ({
-                            ...current,
-                            [category.key]: event.target.checked,
-                          }));
-                        }
-                      }}
-                      className="w-4 h-4 accent-emerald-600"
+                      checked={pullDraftSources[category.key]}
+                      onChange={(event) => setPullDraftSources((current) => ({
+                        ...current,
+                        [category.key]: event.target.checked,
+                      }))}
+                      className="mt-0.5 h-4 w-4 accent-emerald-600"
                     />
-                    <span className="flex-1 text-sm font-extrabold text-slate-800">{category.label}</span>
-                    <button
-                      type="button"
-                      aria-expanded={pullExpandedCategory === category.key}
-                      onClick={() =>
-                        setPullExpandedCategory(
-                          pullExpandedCategory === category.key ? null : category.key
-                        )
-                      }
-                      className="px-2.5 py-1.5 rounded-lg border border-[#E8D5BE] text-[11px] font-bold text-slate-600"
-                    >
-                      {pullExpandedCategory === category.key ? 'סגור' : 'צפה/ערוך'}
-                    </button>
-                  </div>
-                  {pullExpandedCategory === category.key && (
-                    <div className="px-3 py-2 border-t border-[#F1E6D8] bg-[#FDFBF7] space-y-1.5 text-xs">
-                      {category.key === 'prevStock' ? (
-                        activeSupplierRows.map((row) => (
-                          <label key={row.product.id} className="flex items-center justify-between gap-2">
-                            <span className="font-bold">{row.product.name}</span>
-                            <input
-                              type="number"
-                              inputMode="numeric"
-                              min="0"
-                              value={row.prevStock || ''}
-                              placeholder="0"
-                              onFocus={(event) => event.currentTarget.select()}
-                              onChange={(event) =>
-                                updatePrevStockQty(
-                                  row.product.id,
-                                  Math.max(0, Number(event.target.value) || 0)
-                                )
-                              }
-                              className="w-16 px-2 py-1 rounded-lg border border-sky-300 text-center"
-                            />
-                          </label>
-                        ))
-                      ) : category.kind === 'source' ? (
-                        weekOrders
-                          .filter((order) => {
-                            if (category.key === 'preorder') {
-                              return order.order_type !== 'charity' && !isRecurringOrder(order);
-                            }
-                            if (category.key === 'recurring') return isRecurringOrder(order);
-                            return order.order_type === 'charity';
-                          })
-                          .map((order) => (
-                            <div
-                              key={order.id}
-                              className="flex justify-between gap-2 rounded-lg border border-[#E8D5BE] bg-white px-2 py-1.5"
-                            >
-                              <span className="font-bold">
-                                #{order.id} · {order.recipient_name || order.user_name || 'לקוח'}
-                              </span>
-                              <span className="tabular-nums">
-                                {order.items?.reduce((sum, item) => sum + item.quantity, 0) || 0} יח׳
-                              </span>
-                            </div>
-                          ))
-                      ) : (
-                        activeSupplierRows.map((row) => {
-                          const quantities: Record<BreakdownComponentKey, number> = {
-                            prevStock: row.prevStock,
-                            prevPreorder: row.prevPreorder,
-                            prevRecurring: row.prevRecurring,
-                            prevYair: row.prevYair,
-                            prevGiat: row.prevGiat,
-                            prevRetail: row.prevRetail,
-                          };
-                          return (
-                            <div
-                              key={row.product.id}
-                              className="flex justify-between gap-2 rounded-lg border border-[#E8D5BE] bg-white px-2 py-1.5"
-                            >
-                              <span className="font-bold">{row.product.name}</span>
-                              <span className="tabular-nums">{quantities[category.key]} יח׳</span>
-                            </div>
-                          );
-                        })
-                      )}
-                    </div>
-                  )}
-                </div>
+                    <span className="min-w-0">
+                      <span className="block text-sm font-extrabold text-slate-800">{category.label}</span>
+                      <span className="mt-1 block text-[11px] text-slate-500">{orders} הזמנות · {units} יח׳</span>
+                    </span>
+                  </span>
+                </label>
               );
             })}
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              applyOrderSources(pullDraftSources, 'הנתונים שסומנו הופעלו בהזמנת המאפייה');
-              setActiveComponents(pullDraftComponents);
-              setPullDataModalOpen(false);
-            }}
-            className="w-full py-3 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-sm font-extrabold"
-          >
-            אישור ומשיכה
-          </button>
         </div>
       </BottomSheet>
 

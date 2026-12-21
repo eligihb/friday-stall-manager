@@ -118,9 +118,9 @@ export const INITIAL_PRODUCTS: Array<{
   { name: 'פרנה', cost_price: 2.3, supplier_price: 3.5, preorder_price: 4.0, customer_price: 5.0 },
   { name: 'פרנה גדולה', cost_price: 5.0, supplier_price: 9.0, preorder_price: 10.0, customer_price: 12.0 },
   { name: 'פרנה שום', cost_price: 3.0, supplier_price: 5.0, preorder_price: 6.0, customer_price: 7.0 },
-  { name: 'סחוג', cost_price: 8.0, supplier_price: 11.5, preorder_price: 13.0, customer_price: 15.0 },
-  { name: "חילבה 250 ג'", cost_price: 5.0, supplier_price: 8.0, preorder_price: 10.0, customer_price: 12.0 },
-  { name: "חילבה 500 ג'", cost_price: 8.0, supplier_price: 14.0, preorder_price: 16.0, customer_price: 20.0 },
+  { name: 'סחוג', cost_price: 8.0, supplier_price: 15.0, preorder_price: 15.0, customer_price: 15.0 },
+  { name: "חילבה 250 ג'", cost_price: 5.0, supplier_price: 12.0, preorder_price: 12.0, customer_price: 12.0 },
+  { name: "חילבה 500 ג'", cost_price: 8.0, supplier_price: 20.0, preorder_price: 20.0, customer_price: 20.0 },
   // מארזי שלישייה (3 יח׳ ב-12 ₪)
   { name: 'מארז זלביה', cost_price: 7.0, supplier_price: 9.5, preorder_price: 12.0, customer_price: 12.0 },
   { name: 'מארז לחם שום', cost_price: 6.5, supplier_price: 9.5, preorder_price: 12.0, customer_price: 12.0 },
@@ -261,6 +261,7 @@ async function initializeSchemaAndSeed(db: DbClient): Promise<void> {
         friday_date TEXT NOT NULL,
         product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
         extra_stall_qty INTEGER NOT NULL DEFAULT 0,
+        bakery_order_qty INTEGER NOT NULL DEFAULT 0,
         UNIQUE (friday_date, product_id)
       );
 
@@ -493,6 +494,14 @@ async function initializeSchemaAndSeed(db: DbClient): Promise<void> {
       );
     }
   }
+  if (db.isPostgres) {
+    await db.exec('ALTER TABLE friday_inventory ADD COLUMN IF NOT EXISTS bakery_order_qty INTEGER NOT NULL DEFAULT 0;');
+  } else {
+    const inventoryCols = await db.query<{ name: string }>('PRAGMA table_info(friday_inventory)');
+    if (!inventoryCols.some((column) => column.name === 'bakery_order_qty')) {
+      await db.exec('ALTER TABLE friday_inventory ADD COLUMN bakery_order_qty INTEGER NOT NULL DEFAULT 0;');
+    }
+  }
 
   // Seed products if table is empty
   const existingProducts = await db.query<{ count: number | string }>('SELECT COUNT(*) as count FROM products');
@@ -573,6 +582,25 @@ async function initializeSchemaAndSeed(db: DbClient): Promise<void> {
       applied_at TEXT NOT NULL
     );
   `);
+  const catalogPricesV258 = await db.get<{ key: string }>(
+    "SELECT key FROM app_migrations WHERE key = 'catalog_prices_v258'"
+  );
+  if (!catalogPricesV258) {
+    for (const product of [
+      { name: 'סחוג', supplier: 15, preorder: 15, customer: 15 },
+      { name: "חילבה 250 ג'", supplier: 12, preorder: 12, customer: 12 },
+      { name: "חילבה 500 ג'", supplier: 20, preorder: 20, customer: 20 },
+    ]) {
+      await db.run(
+        'UPDATE products SET supplier_price = ?, preorder_price = ?, customer_price = ? WHERE name = ? OR name LIKE ?',
+        [product.supplier, product.preorder, product.customer, product.name, `%${product.name.replace(' ירוק / אדום', '')}%`]
+      );
+    }
+    await db.run(
+      'INSERT INTO app_migrations (key, applied_at) VALUES (?, ?)',
+      ['catalog_prices_v258', new Date().toISOString()]
+    );
+  }
   const purgeDone = await db.get<{ key: string }>(
     "SELECT key FROM app_migrations WHERE key = 'purge_demo_v191'"
   );
