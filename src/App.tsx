@@ -33,6 +33,7 @@ import { APP_BRAND_NAME } from './lib/version';
 import { apiFetch } from './lib/api';
 import { decodeOrderLinkPayload, persistImportedOrderBackup } from './lib/orderLinkCodec';
 import { ensureWeeklyFridayBackup } from './lib/backupManager';
+import ExcelReplacementPage from './pages/ExcelReplacementPage';
 
 const VALID_TABS: AdminTab[] = [
   'dashboard',
@@ -61,12 +62,26 @@ function parseSpecialRoute(): {
   directOrderId: number | null;
   encodedOrderData: string | null;
   isDigitalMenu: boolean;
+  isManualSheet: boolean;
 } {
   const rawHash = window.location.hash.replace(/^#\/?/, '');
   const [hashPath, hashQuery] = rawHash.split('?');
   const hashParams = new URLSearchParams(hashQuery || '');
   const searchParams = new URLSearchParams(window.location.search);
   const encodedOrderData = hashParams.get('d') || searchParams.get('d') || null;
+
+  if (hashPath === 'manual-sheet') {
+    return {
+      customerPortalId: null,
+      supplierPortalId: null,
+      quickApproveOrderId: null,
+      approveCancelOrderId: null,
+      directOrderId: null,
+      encodedOrderData: null,
+      isDigitalMenu: false,
+      isManualSheet: true,
+    };
+  }
 
   if (hashPath === 'menu' || hashPath === 'order') {
     return {
@@ -77,6 +92,7 @@ function parseSpecialRoute(): {
       directOrderId: null,
       encodedOrderData: null,
       isDigitalMenu: true,
+      isManualSheet: false,
     };
   }
 
@@ -90,6 +106,7 @@ function parseSpecialRoute(): {
       directOrderId: null,
       encodedOrderData: null,
       isDigitalMenu: false,
+      isManualSheet: false,
     };
   }
 
@@ -103,6 +120,7 @@ function parseSpecialRoute(): {
       directOrderId: null,
       encodedOrderData: null,
       isDigitalMenu: false,
+      isManualSheet: false,
     };
   }
 
@@ -116,6 +134,7 @@ function parseSpecialRoute(): {
       directOrderId: null,
       encodedOrderData: null,
       isDigitalMenu: false,
+      isManualSheet: false,
     };
   }
 
@@ -129,6 +148,7 @@ function parseSpecialRoute(): {
       directOrderId: null,
       encodedOrderData,
       isDigitalMenu: false,
+      isManualSheet: false,
     };
   }
 
@@ -142,6 +162,7 @@ function parseSpecialRoute(): {
       directOrderId: null,
       encodedOrderData,
       isDigitalMenu: false,
+      isManualSheet: false,
     };
   }
 
@@ -155,6 +176,7 @@ function parseSpecialRoute(): {
       directOrderId: Number(orderMatch[1]),
       encodedOrderData,
       isDigitalMenu: false,
+      isManualSheet: false,
     };
   }
 
@@ -166,6 +188,7 @@ function parseSpecialRoute(): {
     directOrderId: null,
     encodedOrderData: null,
     isDigitalMenu: false,
+    isManualSheet: false,
   };
 }
 
@@ -239,6 +262,11 @@ function AppRouter() {
       }
     }
   }, [specialRoute.directOrderId, specialRoute.encodedOrderData]);
+
+  // גיליון ידני מבודד במקום אקסל (#/manual-sheet)
+  if (specialRoute.isManualSheet) {
+    return <ExcelReplacementPage />;
+  }
 
   // עמוד תפריט לקוחות דיגיטלי מעוצב ללא סיסמה (#/menu ו-#/order)
   if (specialRoute.isDigitalMenu) {
