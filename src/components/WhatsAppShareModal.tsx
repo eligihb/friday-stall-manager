@@ -169,6 +169,37 @@ export function WhatsAppShareModal({ open, onClose, onOpenHandoff }: WhatsAppSha
     setSelectedKeys(next);
   };
 
+  const [linkCopied, setLinkCopied] = useState(false);
+  const copyMenuLink = async () => {
+    let ok = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(menuUrl);
+        ok = true;
+      }
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = menuUrl;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) {
+      setLinkCopied(true);
+      window.setTimeout(() => setLinkCopied(false), 2000);
+    }
+  };
+
   return (
     <BottomSheet
       open={open}
@@ -178,6 +209,16 @@ export function WhatsAppShareModal({ open, onClose, onOpenHandoff }: WhatsAppSha
       maxWidthClass="md:max-w-xl"
     >
       <div className="space-y-4">
+        <button
+          type="button"
+          onClick={copyMenuLink}
+          className={`w-full px-3 py-2.5 rounded-2xl border text-xs font-extrabold inline-flex items-center justify-center gap-1.5 ${
+            linkCopied ? 'bg-emerald-50 border-emerald-300 text-emerald-800' : 'bg-white border-[#E8D5BE] text-slate-800 hover:bg-[#FAF6F0]'
+          }`}
+        >
+          {linkCopied ? <Check className="w-4 h-4" /> : <Link2 className="w-4 h-4" />}
+          <span>{linkCopied ? 'הקישור הועתק ✓' : 'העתק קישור להזמנה'}</span>
+        </button>
         {/* בחירת סוג ההודעה */}
         <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE]">
           <button

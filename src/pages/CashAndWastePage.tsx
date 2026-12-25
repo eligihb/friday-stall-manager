@@ -89,6 +89,87 @@ function round2(n: number): number {
   return Math.round((Number(n) || 0) * 100) / 100;
 }
 
+/** ניקוי אפסים מובילים בשדות מספריים ("007" -> "7", "0.5" נשמר) */
+function stripLeadingZeros(raw: string): string {
+  return raw.replace(/^0+(?=\d)/, '');
+}
+
+/** props משותפים לשדה מספרי: 0 מוצג כריק עם placeholder, בחירה בפוקוס, ניקוי אפסים מובילים */
+function zeroNumProps(value: number | null | undefined, onValue: (raw: string) => void) {
+  const n = Number(value) || 0;
+  return {
+    value: n === 0 ? '' : String(value),
+    placeholder: '0',
+    onFocus: (e: React.FocusEvent<HTMLInputElement>) => e.currentTarget.select(),
+    onChange: (e: React.ChangeEvent<HTMLInputElement>) => onValue(stripLeadingZeros(e.target.value)),
+  };
+}
+
+const POUCH_MAX_STORAGE_KEY = 'fsm_coin_pouch_max_v1';
+
+function loadPouchMax(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(POUCH_MAX_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (parsed && typeof parsed === 'object') return { ...FULL_COIN_POUCH_MAX, ...parsed };
+  } catch {
+    /* ignore */
+  }
+  return { ...FULL_COIN_POUCH_MAX };
+}
+
+type DigitalField = 'digitalBit' | 'digitalPaybox' | 'digitalTransfer' | 'digitalOther';
+interface DigitalEntry {
+  id: string;
+  label: string;
+  amount: number;
+}
+type OpsWithEntries = FridayStallOpsRecord & { digitalEntries?: Partial<Record<DigitalField, DigitalEntry[]>> };
+
+const DIGITAL_METHODS: Array<{ field: DigitalField; label: string }> = [
+  { field: 'digitalBit', label: 'ביט (Bit)' },
+  { field: 'digitalPaybox', label: 'פייבוקס (PayBox)' },
+  { field: 'digitalTransfer', label: 'העברה בנקאית' },
+  { field: 'digitalOther', label: 'אחר (₪)' },
+];
+
+const BANKNOTE_STYLE: Record<number, { bg: string; accent: string; ink: string }> = {
+  200: { bg: 'linear-gradient(135deg,#5b8fd6,#1f4f9c)', accent: '#bcd6f5', ink: '#0b2a5c' },
+  100: { bg: 'linear-gradient(135deg,#e0a35a,#9a5a22)', accent: '#f6dcb5', ink: '#4a2508' },
+  50: { bg: 'linear-gradient(135deg,#59b67a,#1f7344)', accent: '#c7ecd2', ink: '#0b3d20' },
+  20: { bg: 'linear-gradient(135deg,#ec7f95,#b8324f)', accent: '#fbd0da', ink: '#5c0f20' },
+};
+
+/** איור שטר ישראלי מסוגנן (CSS/SVG בלבד) */
+function BanknoteArt({ value }: { value: number }) {
+  const s = BANKNOTE_STYLE[value];
+  if (!s) return null;
+  return (
+    <div
+      className="relative w-full aspect-[2/1] rounded-md overflow-hidden shadow-sm border border-white/40"
+      style={{ background: s.bg }}
+      aria-hidden
+    >
+      <svg viewBox="0 0 100 50" className="absolute inset-0 w-full h-full">
+        <circle cx="26" cy="25" r="15" fill={s.accent} opacity="0.55" />
+        <circle cx="26" cy="21" r="6" fill={s.ink} opacity="0.35" />
+        <path d="M14 38 Q26 28 38 38" fill={s.ink} opacity="0.3" />
+        <rect x="46" y="6" width="2" height="38" fill={s.accent} opacity="0.6" />
+        <path d="M55 40 L95 40" stroke={s.accent} strokeWidth="1" opacity="0.7" />
+        <text x="94" y="20" textAnchor="end" fontSize="15" fontWeight="900" fill="#fff">
+          {value}
+        </text>
+        <text x="94" y="33" textAnchor="end" fontSize="7" fontWeight="700" fill={s.accent}>
+          שקלים חדשים
+        </text>
+        <text x="6" y="10" fontSize="6" fontWeight="900" fill="#fff" opacity="0.85">
+          ₪{value}
+        </text>
+      </svg>
+    </div>
+  );
+}
+
 export function CashAndWastePage() {
   const { fridayDate, setFridayDate, refreshTick } = useFriday();
   const nextFridayIso = getNextFridayISO();
@@ -156,6 +237,24 @@ export function CashAndWastePage() {
   const [newRecurringAmount, setNewRecurringAmount] = useState('');
   const [newOneTimeTitle, setNewOneTimeTitle] = useState('');
   const [newOneTimeAmount, setNewOneTimeAmount] = useState('');
+
+  // הגדרות פאוץ׳ (מקסימום לכל ערך)
+  const [pouchMax, setPouchMax] = useState<Record<string, number>>(() => loadPouchMax());
+  const [pouchModalOpen, setPouchModalOpen] = useState(false);
+  const updatePouchMax = (denomKey: string, raw: string) => {
+    const next = { ...pouchMax, [denomKey]: Math.max(0, Math.floor(Number(raw) || 0)) };
+    setPouchMax(next);
+    try {
+      localStorage.setItem(POUCH_MAX_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      /* ignore */
+    }
+  };
+
+  // מודאל הזנת תקבולים מהירה
+  const [receiptModal, setReceiptModal] = useState<DigitalField | null>(null);
+  const [receiptLabel, setReceiptLabel] = useState('');
+  const [receiptAmount, setReceiptAmount] = useState('');
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -696,13 +795,13 @@ export function CashAndWastePage() {
       ...register,
       openingCounts: {
         ...register.openingCounts,
-        ...FULL_COIN_POUCH_MAX,
+        ...pouchMax,
       },
       openingManualTotal: null,
     };
     const saved = saveFridayCashRegister(nextReg);
     setRegister(saved);
-    const pouchSum = computeCountsTotal(FULL_COIN_POUCH_MAX);
+    const pouchSum = computeCountsTotal(pouchMax);
     showToast(`✓ פאוץ׳ מטבעות מולא למקסימום (${formatILS(pouchSum)}) — ניתן לערוך חופשית`);
   };
 
@@ -723,6 +822,77 @@ export function CashAndWastePage() {
       [field]: field === 'digitalOtherNote' ? val : Math.max(0, Number(val) || 0),
     };
     setOps(saveFridayOps(next));
+  };
+
+  const getDigitalEntries = (field: DigitalField): DigitalEntry[] =>
+    (ops as OpsWithEntries).digitalEntries?.[field] || [];
+
+  const addDigitalEntry = (field: DigitalField) => {
+    const amount = round2(Math.max(0, Number(receiptAmount) || 0));
+    if (amount <= 0) return;
+    const cur = ops as OpsWithEntries;
+    const entry: DigitalEntry = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      label: receiptLabel.trim(),
+      amount,
+    };
+    const next: OpsWithEntries = {
+      ...cur,
+      [field]: round2((Number(cur[field]) || 0) + amount),
+      digitalEntries: { ...(cur.digitalEntries || {}), [field]: [...getDigitalEntries(field), entry] },
+    };
+    setOps(saveFridayOps(next));
+    setReceiptLabel('');
+    setReceiptAmount('');
+  };
+
+  const removeDigitalEntry = (field: DigitalField, id: string) => {
+    const cur = ops as OpsWithEntries;
+    const list = getDigitalEntries(field);
+    const target = list.find((x) => x.id === id);
+    if (!target) return;
+    const next: OpsWithEntries = {
+      ...cur,
+      [field]: Math.max(0, round2((Number(cur[field]) || 0) - target.amount)),
+      digitalEntries: { ...(cur.digitalEntries || {}), [field]: list.filter((x) => x.id !== id) },
+    };
+    setOps(saveFridayOps(next));
+  };
+
+  const resetStep = (s: StepId) => {
+    const label = STEPS.find((x) => x.id === s)?.short || '';
+    if (!window.confirm(`לאפס את כל הנתונים שהוזנו בשלב ${s} (${label})?`)) return;
+    if (s === 1) {
+      setOps(
+        saveFridayOps({ ...ops, supplierOrderedQty: {}, manualAddedQty: {}, plannedPreorderQty: {} })
+      );
+    } else if (s === 2) {
+      resetCashCounts('opening');
+    } else if (s === 3) {
+      resetCashCounts('closing');
+      const next: OpsWithEntries = {
+        ...(ops as OpsWithEntries),
+        digitalBit: 0,
+        digitalPaybox: 0,
+        digitalTransfer: 0,
+        digitalOther: 0,
+        digitalOtherNote: '',
+        digitalEntries: {},
+      };
+      setOps(saveFridayOps(next));
+    } else if (s === 4) {
+      setOps(saveFridayOps({ ...ops, leftoverQty: {} }));
+    } else {
+      setOps(saveFridayOps({ ...ops, oneTimeExpenses: [], recurringExpenseOverrides: {} }));
+    }
+    showToast(`✓ שלב ${s} אופס`);
+  };
+
+  const handleClearPulledQuantities = () => {
+    applyOrderSources(
+      { preorder: false, recurring: false, subsidized: false },
+      '✓ הכמויות המשוכות נוקו'
+    );
   };
 
   const digitalTotal = round2(
@@ -1068,12 +1238,23 @@ export function CashAndWastePage() {
             </button>
           )}
 
-          <button
-            type="button"
-            disabled={isManualLocked}
-            onClick={() => updateCashCount(mode, key, count + 1)}
-            className="w-full text-center pt-1 pb-0.5 active:scale-95 transition-transform"
+          <div
+            role="button"
+            tabIndex={isManualLocked ? -1 : 0}
+            onClick={() => !isManualLocked && updateCashCount(mode, key, count + 1)}
+            onKeyDown={(e) => {
+              if (!isManualLocked && (e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) {
+                e.preventDefault();
+                updateCashCount(mode, key, count + 1);
+              }
+            }}
+            className="w-full text-center pt-1 pb-0.5 active:scale-95 transition-transform cursor-pointer"
           >
+            {d.kind === 'bill' && (
+              <div className="mb-1 px-0.5">
+                <BanknoteArt value={d.value} />
+              </div>
+            )}
             <div
               className={`text-xs sm:text-sm font-extrabold tabular-nums ${
                 d.kind === 'bill' ? 'text-slate-900' : 'text-slate-700'
@@ -1105,7 +1286,7 @@ export function CashAndWastePage() {
             <div className="text-[10px] font-bold text-slate-500 tabular-nums mt-0.5">
               {subtotal > 0 ? formatILS(subtotal) : '₪0'}
             </div>
-          </button>
+          </div>
         </div>
       );
     };
@@ -1121,14 +1302,24 @@ export function CashAndWastePage() {
               </span>
               <span className="text-lg font-extrabold text-[#C85A17]">{formatILS(total)}</span>
             </div>
-            <button
-              type="button"
-              onClick={() => resetCashCounts(mode)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#E8D5BE] bg-[#FAF6F0] hover:bg-[#F3E9DC] text-[11px] font-bold text-slate-600"
-            >
-              <RotateCcw className="w-3 h-3" />
-              <span>אפס</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPouchModalOpen(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-[11px] font-bold text-amber-950"
+              >
+                <Coins className="w-3 h-3" />
+                <span>הגדרות פאוץ׳</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => resetCashCounts(mode)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#E8D5BE] bg-[#FAF6F0] hover:bg-[#F3E9DC] text-[11px] font-bold text-slate-600"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>אפס</span>
+              </button>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#F1E6D8]">
@@ -1143,7 +1334,8 @@ export function CashAndWastePage() {
               dir="ltr"
               placeholder={String(countedSum)}
               value={manualVal === null ? '' : String(manualVal)}
-              onChange={(e) => updateCashManualTotal(mode, e.target.value)}
+              onFocus={(e) => e.currentTarget.select()}
+              onChange={(e) => updateCashManualTotal(mode, stripLeadingZeros(e.target.value))}
               className="w-28 px-2.5 py-1.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] focus:bg-white focus:border-[#C85A17] focus:outline-none text-left text-xs font-extrabold tabular-nums"
             />
             {isManualLocked && (
@@ -1169,7 +1361,7 @@ export function CashAndWastePage() {
         {/* גריד שטרות */}
         <div className="space-y-1.5">
           <div className="text-[11px] font-bold text-slate-500 px-1">שטרות (לחיצה מוסיפה +1)</div>
-          <div className="grid grid-cols-4 gap-2">{bills.map(renderTile)}</div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">{bills.map(renderTile)}</div>
         </div>
 
         {/* גריד מטבעות */}
@@ -1276,6 +1468,15 @@ export function CashAndWastePage() {
                 <span>טען הכל</span>
               </button>
             </div>
+            <button
+              type="button"
+              onClick={handleClearPulledQuantities}
+              className="w-full h-9 px-2 rounded-xl border border-[#E8D5BE] bg-white hover:bg-red-50 text-slate-700 text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
+              title="מאפס את הכמויות שנמשכו מההזמנות הקיימות (לא משפיע על היסטוריה)"
+            >
+              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+              <span>איפוס / נקה כמויות משוכות</span>
+            </button>
 
             {/* שורת צ'יפים אופקית נקייה לבידוד/ביטול כל אחד מ-6 רכיבי הפירוק בנפרד */}
             <div className="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap pb-1">
@@ -1713,62 +1914,35 @@ export function CashAndWastePage() {
           <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3.5 space-y-2.5">
             <div className="text-xs font-extrabold text-slate-800">תקבולים נוספים</div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">ביט (Bit)</label>
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  min="0"
-                  step="any"
-                  dir="ltr"
-                  value={ops.digitalBit || ''}
-                  placeholder="0"
-                  onChange={(e) => updateDigitalField('digitalBit', e.target.value)}
-                  className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm font-bold tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">פייבוקס (PayBox)</label>
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  min="0"
-                  step="any"
-                  dir="ltr"
-                  value={ops.digitalPaybox || ''}
-                  placeholder="0"
-                  onChange={(e) => updateDigitalField('digitalPaybox', e.target.value)}
-                  className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm font-bold tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">העברה בנקאית</label>
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  min="0"
-                  step="any"
-                  dir="ltr"
-                  value={ops.digitalTransfer || ''}
-                  placeholder="0"
-                  onChange={(e) => updateDigitalField('digitalTransfer', e.target.value)}
-                  className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm font-bold tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">אחר (₪)</label>
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  min="0"
-                  step="any"
-                  dir="ltr"
-                  value={ops.digitalOther || ''}
-                  placeholder="0"
-                  onChange={(e) => updateDigitalField('digitalOther', e.target.value)}
-                  className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm font-bold tabular-nums"
-                />
-              </div>
+              {DIGITAL_METHODS.map((m) => {
+                const entries = getDigitalEntries(m.field);
+                return (
+                  <div key={m.field} className="space-y-1">
+                    <label className="block text-[11px] font-bold text-slate-600">{m.label}</label>
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      min="0"
+                      step="any"
+                      dir="ltr"
+                      {...zeroNumProps(ops[m.field], (raw) => updateDigitalField(m.field, raw))}
+                      className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm font-bold tabular-nums"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReceiptLabel('');
+                        setReceiptAmount('');
+                        setReceiptModal(m.field);
+                      }}
+                      className="w-full px-2 py-1 rounded-lg bg-[#FFF7ED] border border-[#E8D5BE] hover:bg-[#FDEBD3] text-[11px] font-extrabold text-[#C85A17] inline-flex items-center justify-center gap-1"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>הזנה מהירה{entries.length > 0 ? ` (${entries.length})` : ''}</span>
+                    </button>
+                  </div>
+                );
+              })}
             </div>
             <input
               type="text"
@@ -2092,9 +2266,15 @@ export function CashAndWastePage() {
           <span>הקודם</span>
         </button>
 
-        <span className="text-xs font-bold text-slate-500 tabular-nums">
-          שלב {step} מתוך 5
-        </span>
+        <button
+          type="button"
+          onClick={() => resetStep(step)}
+          className="inline-flex items-center gap-1 px-3 py-2.5 rounded-xl border border-red-200 bg-white hover:bg-red-50 text-xs font-extrabold text-red-700"
+          title={`שלב ${step} מתוך 5`}
+        >
+          <RotateCcw className="w-3.5 h-3.5" />
+          <span>איפוס שלב {step}</span>
+        </button>
 
         <button
           type="button"
@@ -2106,6 +2286,151 @@ export function CashAndWastePage() {
           <ChevronLeft className="w-4 h-4" />
         </button>
       </div>
+
+      {/* הגדרות פאוץ׳: מקסימום לכל ערך */}
+      <BottomSheet
+        open={pouchModalOpen}
+        onClose={() => setPouchModalOpen(false)}
+        title="הגדרות פאוץ׳"
+        subtitle={`כמות מקסימלית לכל ערך בפאוץ׳ — סה״כ ${formatILS(computeCountsTotal(pouchMax))}`}
+      >
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            {ISRAELI_DENOMINATIONS.map((d) => {
+              const key = String(d.value);
+              return (
+                <label key={key} className="p-2 rounded-xl border border-[#E8D5BE] bg-white space-y-1 block">
+                  <span className="block text-xs font-extrabold text-slate-800">
+                    {d.kind === 'bill' ? 'שטר' : 'מטבע'} ₪{d.value}
+                  </span>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min="0"
+                    dir="ltr"
+                    {...zeroNumProps(pouchMax[key], (raw) => updatePouchMax(key, raw))}
+                    className="w-full px-2 py-1.5 rounded-lg border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm font-bold tabular-nums"
+                  />
+                </label>
+              );
+            })}
+          </div>
+          <div className="flex flex-wrap justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setPouchMax({ ...FULL_COIN_POUCH_MAX });
+                try {
+                  localStorage.setItem(POUCH_MAX_STORAGE_KEY, JSON.stringify(FULL_COIN_POUCH_MAX));
+                } catch {
+                  /* ignore */
+                }
+              }}
+              className="px-3 py-2 rounded-xl border border-[#E8D5BE] bg-white text-xs font-bold text-slate-700"
+            >
+              ברירת מחדל
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                fillMaxCoinPouch();
+                setPouchModalOpen(false);
+              }}
+              className="px-3 py-2 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-xs font-extrabold"
+            >
+              מלא פאוץ׳ בפתיחה לפי ההגדרות
+            </button>
+          </div>
+        </div>
+      </BottomSheet>
+
+      {/* הזנת תקבולים מהירה לפי אמצעי תשלום */}
+      {receiptModal && (() => {
+        const method = DIGITAL_METHODS.find((m) => m.field === receiptModal)!;
+        const entries = getDigitalEntries(receiptModal);
+        const entriesSum = round2(entries.reduce((s, x) => s + x.amount, 0));
+        const total = round2(Number(ops[receiptModal]) || 0);
+        const legacy = round2(Math.max(0, total - entriesSum));
+        return (
+          <BottomSheet
+            open
+            onClose={() => setReceiptModal(null)}
+            title={`תקבולים — ${method.label}`}
+            subtitle={`סה״כ: ${formatILS(total)}`}
+          >
+            <div className="space-y-3">
+              <form
+                className="flex items-stretch gap-1.5"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  addDigitalEntry(receiptModal);
+                }}
+              >
+                <input
+                  type="text"
+                  value={receiptLabel}
+                  onChange={(e) => setReceiptLabel(e.target.value)}
+                  placeholder="מס׳ / שם (אופציונלי)"
+                  className="flex-1 min-w-0 px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs"
+                />
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  min="0"
+                  step="any"
+                  dir="ltr"
+                  autoFocus
+                  value={receiptAmount}
+                  placeholder="₪ 0"
+                  onFocus={(e) => e.currentTarget.select()}
+                  onChange={(e) => setReceiptAmount(stripLeadingZeros(e.target.value))}
+                  className="w-24 px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm font-bold tabular-nums"
+                />
+                <button
+                  type="submit"
+                  className="px-3 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-xs font-extrabold inline-flex items-center gap-1"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>הוסף / הבא</span>
+                </button>
+              </form>
+              <div className="rounded-xl border border-[#E8D5BE] divide-y divide-[#F1E6D8] bg-white">
+                {legacy > 0 && (
+                  <div className="px-3 py-2 flex items-center justify-between text-xs text-slate-500">
+                    <span>סכום קיים (ללא פירוט)</span>
+                    <span className="tabular-nums font-bold">{formatILS(legacy)}</span>
+                  </div>
+                )}
+                {entries.length === 0 && legacy === 0 && (
+                  <div className="px-3 py-3 text-center text-xs text-slate-400">עדיין לא הוזנו תקבולים</div>
+                )}
+                {entries.map((x, i) => (
+                  <div key={x.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                    <span className="text-slate-700 truncate">
+                      {i + 1}. {x.label || '—'}
+                    </span>
+                    <span className="flex items-center gap-2">
+                      <span className="tabular-nums font-extrabold">{formatILS(x.amount)}</span>
+                      <button
+                        type="button"
+                        onClick={() => removeDigitalEntry(receiptModal, x.id)}
+                        className="p-1 rounded-md hover:bg-red-50 text-red-600"
+                        title="מחק"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <div className="flex items-center justify-between px-1 text-sm font-extrabold">
+                <span>סה״כ {method.label}</span>
+                <span className="text-[#C85A17] tabular-nums">{formatILS(total)}</span>
+              </div>
+            </div>
+          </BottomSheet>
+        );
+      })()}
 
       {/* חלונית ניתוח רווחים באחוזים (ProfitBreakdownModal — פנימי למנהל בלבד) */}
       <BottomSheet

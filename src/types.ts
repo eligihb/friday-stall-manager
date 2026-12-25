@@ -34,8 +34,12 @@ export interface User {
   fixed_discount?: number;
   discount_note?: string;
   custom_prices?: Record<number, number>;
+  /** סוג לקוח ידני (אופציונלי). אם לא מוגדר — נגזר בזמן קריאה (ראו lib/customerTypes) */
+  customer_type?: CustomerType | null;
   created_at?: string;
 }
+
+export type CustomerType = 'bakery' | 'supplier' | 'vip_regular' | 'regular' | 'casual';
 
 export type WasteType = 'none' | 'full' | 'partial';
 export type SaleFormat = 'unit' | 'pack' | 'tray';
@@ -137,6 +141,9 @@ export interface Order {
   user_id: number | null;
   user_name?: string | null;
   user_phone?: string | null;
+  /** משלם מרוכז (אופציונלי — למשל יאיר שרפי עבור הזמנות מסובסדות/כולל) */
+  payer_id?: number | null;
+  payer_name?: string | null;
   subsidized_entity_id?: number | null;
   recipient_name: string;
   friday_date: string;

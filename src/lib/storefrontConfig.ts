@@ -66,7 +66,7 @@ export const DEFAULT_CUSTOMER_ORDER_TEMPLATE = `🫓 *{שם_עסק} — הזמנ
 🔗 לצפייה בהזמנה, תשלום או עדכון/ביטול (עד יום שישי ב-06:00):
 {קישור_לקוח}`;
 
-export const DEFAULT_PAYMENT_PHONE = '054-2452100';
+export const DEFAULT_PAYMENT_PHONE = '';
 
 export interface StorefrontConfig {
   customerPriceMode: CustomerPriceMode;
@@ -116,7 +116,7 @@ export function loadStorefrontConfig(): StorefrontConfig {
             ? parsed.eliyahHandoffTemplate
             : DEFAULT_ELIYAH_HANDOFF_TEMPLATE,
         customerOrderTemplate: orderTpl,
-        paymentPhone: parsed.paymentPhone || DEFAULT_PAYMENT_PHONE,
+        paymentPhone: typeof parsed.paymentPhone === 'string' ? parsed.paymentPhone.trim() : '',
         bitLink: parsed.bitLink || '',
         payboxLink: parsed.payboxLink || '',
       };

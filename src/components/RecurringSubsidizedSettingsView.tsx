@@ -49,6 +49,8 @@ export function RecurringSubsidizedSettingsView() {
   const [loading, setLoading] = useState(true);
   const [savingPricing, setSavingPricing] = useState(false);
   const [seedingWeek, setSeedingWeek] = useState(false);
+  /** כמה ימי שישי קדימה לחדש (1 = השבוע הפעיל בלבד) */
+  const [weeksAhead, setWeeksAhead] = useState<number>(1);
   const [toast, setToast] = useState('');
   const [error, setError] = useState('');
 
@@ -285,17 +287,36 @@ export function RecurringSubsidizedSettingsView() {
         return;
       }
 
+      const payerNorm = (pricingCfg.defaultPayerName || 'יאיר שרפי').trim();
+      const fridays: string[] = [];
+      const base = new Date(`${activeFriday}T12:00:00`);
+      for (let w = 0; w < Math.max(1, Math.min(26, weeksAhead)); w += 1) {
+        const d = new Date(base);
+        d.setDate(base.getDate() + w * 7);
+        fridays.push(
+          `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+        );
+      }
+
+      let addedCount = 0;
+      for (const targetFriday of fridays) {
+      const fridayOrders = allSubsidizedOrders.filter(
+        (o) =>
+          o.friday_date === targetFriday &&
+          o.status !== 'cancelled' &&
+          o.status !== 'deleted_by_vendor'
+      );
       const existingIds = new Set(
-        weekOrders
+        fridayOrders
           .map((o) => o.recurring_template_id)
           .filter((id): id is string => Boolean(id))
       );
       const existingNames = new Set(
-        weekOrders.map((o) => o.recipient_name.trim().toLowerCase())
+        fridayOrders.map((o) => o.recipient_name.trim().toLowerCase())
       );
-
-      let addedCount = 0;
       for (const tpl of activeWithItems) {
+        // המשלם המרוכז (יאיר שרפי) אינו מקבל חבילה בעצמו
+        if (tpl.recipientName.trim() === payerNorm) continue;
         if (
           existingIds.has(tpl.id) ||
           existingNames.has(tpl.recipientName.trim().toLowerCase())
@@ -319,7 +340,7 @@ export function RecurringSubsidizedSettingsView() {
         await apiFetch('/api/orders', {
           method: 'POST',
           body: JSON.stringify({
-            friday_date: activeFriday,
+            friday_date: targetFriday,
             order_type: 'charity',
             source: 'auto',
             recurring_template_id: tpl.id,
@@ -330,6 +351,7 @@ export function RecurringSubsidizedSettingsView() {
           }),
         });
         addedCount += 1;
+      }
       }
 
       await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
@@ -447,6 +469,30 @@ export function RecurringSubsidizedSettingsView() {
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <label className="inline-flex items-center gap-1 text-xs font-bold text-slate-700">
+            <span>חידוש קדימה:</span>
+            <select
+              value={weeksAhead}
+              onChange={(e) => setWeeksAhead(Number(e.target.value) || 1)}
+              className="px-2 py-1.5 rounded-lg border border-[#E8D5BE] bg-white text-xs font-bold"
+            >
+              {[1, 2, 3, 4, 8, 13, 26].map((n) => (
+                <option key={n} value={n}>
+                  {n === 1
+                    ? 'שבוע זה בלבד'
+                    : n === 4
+                      ? '4 שישי (~חודש)'
+                      : n === 8
+                        ? '8 שישי (~חודשיים)'
+                        : n === 13
+                          ? '13 שישי (~3 חודשים)'
+                          : n === 26
+                            ? '26 שישי (~חצי שנה)'
+                            : `${n} שישי`}
+                </option>
+              ))}
+            </select>
+          </label>
           <button
             type="button"
             disabled={seedingWeek}

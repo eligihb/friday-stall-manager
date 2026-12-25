@@ -20,6 +20,7 @@ import { filterUsersByNameOrPhone, getPhoneLast4 } from '../lib/whatsappParser';
 import { getCurrentHHMM, saveOrderPaymentMeta, type PaymentMethodLabel } from '../lib/paymentMeta';
 import { pushLocalStateToCloud } from '../lib/supabaseSync';
 import { isProductActiveForPricingMode } from '../lib/storefrontConfig';
+import { resolveListPrice, resolveUnitPrice, tierForOrder } from '../lib/pricing';
 import { appendActivityLog } from '../lib/activityLog';
 import { useFriday } from '../context/FridayContext';
 import { useAuth } from '../context/AuthContext';
@@ -202,24 +203,55 @@ export function QuickAdminOrderModal({
     return filterUsersByNameOrPhone(q, roleFilteredUsers).slice(0, 6);
   }, [customerInput, roleFilteredUsers, selectedUser]);
 
-  const getListPrice = (p: AdminProduct) => {
-    if (orderType === 'charity') return 0;
-    const custom = selectedUser?.custom_prices?.[p.id];
-    if (custom !== undefined && !Number.isNaN(Number(custom)) && Number(custom) >= 0) {
-      return Number(custom);
+  const activeTier = tierForOrder(orderType, customerPriceTier);
+
+  const [pullingPrev, setPullingPrev] = useState(false);
+  /** משיכת פריטי ההזמנה האחרונה (שלא נמחקה/בוטלה) של הלקוח הנבחר */
+  const handlePullPreviousOrder = async () => {
+    if (!selectedUser) return;
+    setPullingPrev(true);
+    setError('');
+    try {
+      const res = await apiFetch<{ orders: Order[] }>(`/api/orders?user_id=${selectedUser.id}`);
+      const prev = (res.orders || []).find(
+        (o) =>
+          o.status !== 'cancelled' &&
+          o.status !== 'deleted_by_vendor' &&
+          (o.items || []).length > 0
+      );
+      if (!prev) {
+        setError('לא נמצאה הזמנה קודמת ללקוח זה');
+        return;
+      }
+      const qMap: Record<number, number> = {};
+      const ovMap: Record<number, string> = {};
+      for (const it of prev.items || []) {
+        if (!products.some((p) => p.id === it.product_id)) continue;
+        qMap[it.product_id] = (qMap[it.product_id] || 0) + it.quantity;
+        if (
+          it.list_price_snapshot !== undefined &&
+          Math.abs(it.unit_price_snapshot - it.list_price_snapshot) > 0.005
+        ) {
+          ovMap[it.product_id] = String(it.unit_price_snapshot);
+        }
+      }
+      setQuantities(qMap);
+      setItemPriceOverrides(ovMap);
+      setSavedToast(`✓ נמשכו ${Object.keys(qMap).length} פריטים מהזמנה #${prev.id} (${formatFridayLabel(prev.friday_date)})`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה במשיכת ההזמנה הקודמת');
+    } finally {
+      setPullingPrev(false);
     }
-    if (orderType === 'supplier') return p.supplier_price;
-    if (orderType === 'customer' && customerPriceTier === 'customer_price') return p.customer_price;
-    return p.preorder_price;
   };
 
+  const getListPrice = (p: AdminProduct) =>
+    resolveListPrice(p, activeTier, selectedUser?.custom_prices, p.id);
+
   const getUnitPrice = (p: AdminProduct) => {
-    if (orderType === 'charity') return 0;
     const rawOv = itemPriceOverrides[p.id];
-    if (rawOv !== undefined && rawOv.trim() !== '' && !Number.isNaN(Number(rawOv)) && Number(rawOv) >= 0) {
-      return Number(rawOv);
-    }
-    return getListPrice(p);
+    const ov = rawOv !== undefined && rawOv.trim() !== '' ? Number(rawOv) : undefined;
+    return resolveUnitPrice(p, activeTier, selectedUser?.custom_prices, p.id, ov);
   };
 
   // טעינת מחיר מומלץ / היסטורי במכירות מיוחדות
@@ -749,6 +781,17 @@ export function QuickAdminOrderModal({
                     שנה
                   </button>
                 </div>
+              )}
+
+              {selectedUser && !editOrder && (
+                <button
+                  type="button"
+                  disabled={pullingPrev}
+                  onClick={() => void handlePullPreviousOrder()}
+                  className="mt-1 w-full px-2.5 py-1.5 rounded-lg bg-sky-50 border border-sky-200 text-[11px] font-extrabold text-sky-800 hover:bg-sky-100 disabled:opacity-60"
+                >
+                  {pullingPrev ? 'מושך נתונים...' : 'האם למשוך נתונים מההזמנה הקודמת?'}
+                </button>
               )}
 
               {showSuggestions && suggestions.length > 0 && (

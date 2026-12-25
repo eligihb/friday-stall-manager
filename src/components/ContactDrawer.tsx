@@ -5,7 +5,12 @@ import { formatFridayLabel, formatILS, ROLE_LABELS } from '../lib/format';
 import { useContactDrawer } from '../context/ContactDrawerContext';
 import { useFriday } from '../context/FridayContext';
 import { BottomSheet } from './BottomSheet';
-import type { AdminProduct, Order, User, UserRole } from '../types';
+import {
+  CUSTOMER_TYPE_LABELS,
+  CUSTOMER_TYPE_ORDER,
+  deriveCustomerType,
+} from '../lib/customerTypes';
+import type { AdminProduct, CustomerType, Order, User, UserRole } from '../types';
 
 const ACTIVE_STORAGE_KEY = 'fsm_user_active_map';
 
@@ -42,6 +47,8 @@ export function ContactDrawer() {
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [role, setRole] = useState<UserRole>('customer');
+  const [customerType, setCustomerType] = useState<'' | CustomerType>('');
+  const [activeOrderCount, setActiveOrderCount] = useState(0);
   const [isActive, setIsActive] = useState(true);
   const [discountPercent, setDiscountPercent] = useState('0');
   const [fixedDiscount, setFixedDiscount] = useState('0');
@@ -59,6 +66,8 @@ export function ContactDrawer() {
       setName('');
       setPhone('');
       setRole(drawerState.defaultRole);
+      setCustomerType('');
+      setActiveOrderCount(0);
       setIsActive(true);
       setDiscountPercent('0');
       setFixedDiscount('0');
@@ -90,6 +99,15 @@ export function ContactDrawer() {
             setName(found.name);
             setPhone(found.phone || '');
             setRole(found.role);
+            setCustomerType((found.customer_type || '') as '' | CustomerType);
+            setActiveOrderCount(
+              oRes.orders.filter(
+                (o) =>
+                  o.user_id === found.id &&
+                  o.status !== 'cancelled' &&
+                  o.status !== 'deleted_by_vendor'
+              ).length
+            );
             setIsActive(
               activeMap[found.id] !== undefined ? activeMap[found.id] : found.is_active !== false
             );
@@ -146,6 +164,7 @@ export function ContactDrawer() {
             name: name.trim(),
             phone: phone.trim(),
             role,
+            customer_type: customerType || null,
             balance: currentUser.balance,
             notes: notes.trim(),
             discount_percent: disc,
@@ -166,6 +185,7 @@ export function ContactDrawer() {
             name: name.trim(),
             phone: phone.trim(),
             role,
+            customer_type: customerType || null,
             balance: 0,
             notes: notes.trim(),
             discount_percent: disc,
@@ -285,6 +305,26 @@ export function ContactDrawer() {
                 className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm tabular-nums"
               />
             </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-600 mb-1">סוג לקוח</label>
+            <select
+              value={customerType}
+              onChange={(e) => setCustomerType(e.target.value as '' | CustomerType)}
+              className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm font-semibold"
+            >
+              <option value="">
+                {currentUser
+                  ? `אוטומטי (${CUSTOMER_TYPE_LABELS[deriveCustomerType(currentUser, activeOrderCount)]})`
+                  : 'אוטומטי (קבוע מהזמנה 2)'}
+              </option>
+              {CUSTOMER_TYPE_ORDER.map((ct) => (
+                <option key={ct} value={ct}>
+                  {CUSTOMER_TYPE_LABELS[ct]}
+                </option>
+              ))}
+            </select>
           </div>
 
           {/* שכבת הנחת מנהל / סבסוד קבוע (נשמר בכרטיס הלקוח בלבד) */}

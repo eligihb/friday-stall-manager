@@ -28,6 +28,7 @@ import {
 } from '../lib/format';
 import {
   computeSubsidySettlement,
+  kollelNamesOrPlaceholders,
   loadRecurringTemplates,
   loadSubsidyPricingConfig,
   parseKollelNamesLines,
@@ -43,6 +44,8 @@ import { pushLocalStateToCloud } from '../lib/supabaseSync';
 import { useFriday } from '../context/FridayContext';
 import { FridaySelector } from '../components/FridaySelector';
 import { OrderCard } from '../components/OrderCard';
+import { SubsidizedGroupsWorkspace } from '../components/SubsidizedGroupsWorkspace';
+import { computeOrderCostAndPreorder } from '../lib/pricing';
 import { BottomSheet } from '../components/BottomSheet';
 import type {
   AdminProduct,
@@ -51,6 +54,7 @@ import type {
   PaymentMethod,
   SubsidizedEntity,
   SubsidizedOverviewResponse,
+  User,
 } from '../types';
 
 interface CharityBundleTemplate {
@@ -128,6 +132,7 @@ export function CharityOrdersPage() {
     loadSubsidyPricingConfig()
   );
   const [allCharityOrders, setAllCharityOrders] = useState<Order[]>([]);
+  const [directoryUsers, setDirectoryUsers] = useState<User[]>([]);
   const [settlementScope, setSettlementScope] = useState<'week' | 'month'>('week');
   const [seedingRecurring, setSeedingRecurring] = useState(false);
   const [kollelNamesInput, setKollelNamesInput] = useState('');
@@ -185,16 +190,18 @@ export function CharityOrdersPage() {
       const qs = new URLSearchParams({ order_type: 'charity' });
       if (fridayDate) qs.set('friday_date', fridayDate);
 
-      const [ordRes, allOrdRes, prodRes, subRes] = await Promise.all([
+      const [ordRes, allOrdRes, prodRes, subRes, usrRes] = await Promise.all([
         apiFetch<{ orders: Order[] }>(`/api/orders?${qs.toString()}`),
         apiFetch<{ orders: Order[] }>('/api/orders?order_type=charity'),
         apiFetch<{ products: AdminProduct[] }>('/api/products'),
         apiFetch<SubsidizedOverviewResponse>('/api/subsidized'),
+        apiFetch<{ users: User[] }>('/api/users').catch(() => ({ users: [] as User[] })),
       ]);
       setOrders(ordRes.orders);
       setAllCharityOrders(allOrdRes.orders || []);
       setProducts(prodRes.products.filter((p) => p.is_active));
       setOverview(subRes);
+      setDirectoryUsers(usrRes.users || []);
       setRecurringTemplates(loadRecurringTemplates());
       setSubsidyPricing(loadSubsidyPricingConfig());
       setError('');
@@ -235,8 +242,10 @@ export function CharityOrdersPage() {
         activeForFriday.map((o) => o.recipient_name.trim().toLowerCase())
       );
 
+      const payerNorm = (subsidyPricing.defaultPayerName || 'יאיר שרפי').trim();
       const missing = activeTemplatesWithItems.filter(
         (t) =>
+          t.recipientName.trim() !== payerNorm &&
           !existingTplIds.has(t.id) &&
           !existingNames.has(t.recipientName.trim().toLowerCase())
       );
@@ -287,12 +296,7 @@ export function CharityOrdersPage() {
   );
 
   const handleApplyKollelNamesInPlace = async () => {
-    const parsedNames = parseKollelNamesLines(kollelNamesInput);
-    if (parsedNames.length === 0) {
-      setError('יש להדביק לפחות שם אחד (שורה מתחת לשורה)');
-      return;
-    }
-    // איתור 10 משבצות הכולל (001..010) בשבוע הנבחר — החלפת שמות במקום בלי לשכפל הזמנות ובלי לשנות כמויות!
+    // איתור משבצות הכולל (001..010) בשבוע הנבחר — החלפת שמות במקום בלי לשכפל הזמנות ובלי לשנות כמויות!
     const kollelOrders = orders
       .filter(
         (o) =>
@@ -312,13 +316,17 @@ export function CharityOrdersPage() {
       return;
     }
 
+    const parsedNames = parseKollelNamesLines(kollelNamesInput);
+    const resolvedNames = kollelNamesOrPlaceholders(kollelNamesInput, kollelOrders.length);
+    const usedAutoNumbers = parsedNames.length === 0;
+
     setApplyingKollelNames(true);
     setError('');
     try {
-      const countToUpdate = Math.min(parsedNames.length, kollelOrders.length);
+      const countToUpdate = Math.min(resolvedNames.length, kollelOrders.length);
       for (let i = 0; i < countToUpdate; i++) {
         const ord = kollelOrders[i];
-        const realName = parsedNames[i];
+        const realName = resolvedNames[i];
         await apiFetch(`/api/orders/${ord.id}`, {
           method: 'PUT',
           body: JSON.stringify({
@@ -329,7 +337,11 @@ export function CharityOrdersPage() {
       await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
       setKollelNamesInput('');
       await loadData();
-      showToast(`✓ עודכנו ${countToUpdate} שמות אברכים במקום (ללא שכפול וללא שינוי כמויות למאפייה)`);
+      showToast(
+        usedAutoNumbers
+          ? `✓ עודכנו ${countToUpdate} משבצות לשמות ממוספרים אוטומטיים (001–${String(countToUpdate).padStart(3, '0')})`
+          : `✓ עודכנו ${countToUpdate} שמות אברכים במקום (ללא שכפול וללא שינוי כמויות למאפייה)`
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה בעדכון שמות הכולל');
     } finally {
@@ -337,20 +349,7 @@ export function CharityOrdersPage() {
     }
   };
 
-  // חידוש אוטומטי בכל מעבר לתאריך יום שישי חדש (ללא כפילויות)
-  useEffect(() => {
-    if (loading || !fridayDate || products.length === 0 || !overview) return;
-    const activeFriday = getActiveWeekRange().fridayDate;
-    if (fridayDate < activeFriday) return;
-    const seededKey = `fsm_recurring_seeded_${fridayDate}`;
-    try {
-      if (localStorage.getItem(seededKey) === '1') return;
-      localStorage.setItem(seededKey, '1');
-    } catch {
-      return;
-    }
-    void seedRecurringOrdersForDate(fridayDate, false);
-  }, [loading, fridayDate, products.length, overview, seedRecurringOrdersForDate]);
+  // הזמנות מתחדשות ("הוראת קבע") אינן נוצרות בשקט — הן ממתינות לאישור שבועי ("אשר לשבוע זה" / "אשר הכל") ב-SubsidizedQuickControlPanel.
 
   const handleLoadRecurringButton = async () => {
     const targetFri = fridayDate || getActiveWeekRange().fridayDate;
@@ -796,146 +795,64 @@ export function CharityOrdersPage() {
           />
           <button
             type="button"
-            onClick={() => setFreeTextModalOpen(true)}
-            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[46px] md:min-h-[42px] rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white font-extrabold text-xs sm:text-sm shadow-sm"
-          >
-            <ClipboardPaste className="w-4 h-4 shrink-0" />
-            <span>📋 הדבק רשימה חופשית</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setBundleModalOpen(true)}
-            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[46px] md:min-h-[42px] rounded-xl bg-purple-50 border border-purple-300 hover:bg-purple-100 text-purple-900 font-bold text-xs sm:text-sm"
-          >
-            <Package className="w-4 h-4 text-purple-700" />
-            <span>הגדר מארז</span>
-          </button>
-          <button
-            type="button"
-            onClick={openCreateEntity}
-            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[46px] md:min-h-[42px] rounded-xl bg-white border border-[#E8D5BE] hover:border-purple-400 text-slate-800 font-bold text-xs sm:text-sm"
-          >
-            <Building2 className="w-4 h-4 text-purple-700" />
-            <span>הוסף גוף</span>
-          </button>
-          <button
-            type="button"
             onClick={() => openCreateOrder()}
-            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-4 min-h-[46px] md:min-h-[42px] rounded-xl bg-purple-700 hover:bg-purple-800 text-white font-bold text-xs sm:text-sm shadow-sm"
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[42px] rounded-xl bg-white border border-[#E8D5BE] hover:bg-[#FAF6F0] text-slate-800 font-bold text-xs sm:text-sm"
           >
             <Plus className="w-4 h-4" />
-            <span>הוסף חבילה לשישי</span>
+            <span>חבילה בודדת</span>
           </button>
         </div>
       </div>
 
-      {/* סיכום סבסוד וקיזוז מול אליה (שבוע פעיל / סיכום חודשי) + כפתור טעינת הזמנות קבועות */}
-      <div className="bg-white rounded-2xl border border-[#E8D5BE] p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="text-sm font-extrabold text-slate-900">
-              מודל יאיר שרפי — משלם מרוכז אחד (כולל + משפחות)
-            </div>
-            <div className="text-xs text-slate-500">
-              10 מארזי כולל מראש (001–010) + משפחות מתחדשות · תקבולים מופרדים מהרווח הרגיל
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 flex-wrap">
-            <div className="inline-flex p-0.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] text-xs font-bold">
-              <button
-                type="button"
-                onClick={() => setSettlementScope('week')}
-                className={`px-2.5 py-1 rounded-lg ${
-                  settlementScope === 'week' ? 'bg-[#1E242B] text-white' : 'text-slate-600'
-                }`}
-              >
-                שבוע נבחר
-              </button>
-              <button
-                type="button"
-                onClick={() => setSettlementScope('month')}
-                className={`px-2.5 py-1 rounded-lg ${
-                  settlementScope === 'month' ? 'bg-[#1E242B] text-white' : 'text-slate-600'
-                }`}
-              >
-                תקציר חודשי
-              </button>
-            </div>
-
-            <button
-              type="button"
-              disabled={seedingRecurring}
-              onClick={() => void handleLoadRecurringButton()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-700 hover:bg-purple-800 disabled:opacity-60 text-white text-xs font-extrabold"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${seedingRecurring ? 'animate-spin' : ''}`} />
-              <span>{seedingRecurring ? 'טוען...' : 'טען הזמנות קבועות לשבוע זה'}</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 tabular-nums">
-          <div className="rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] p-3">
-            <div className="text-[11px] font-bold text-slate-500">סה״כ עלות</div>
-            <div className="text-xl font-extrabold text-slate-900 mt-0.5">
-              {formatILS(settlementSummary.totalCost)}
-            </div>
-            <div className="text-[10px] text-slate-500">{settlementSummary.totalUnits} יח׳ לפי מחיר עלות</div>
-          </div>
-
-          <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 p-3">
-            <div className="text-[11px] font-bold text-emerald-900">
-              סה״כ לחיוב מ{subsidyPricing.defaultPayerName || 'יאיר שרפי'}
-            </div>
-            <div className="text-xl font-extrabold text-emerald-800 mt-0.5">
-              {formatILS(settlementSummary.billedToPayer)}
-            </div>
-            <div className="text-[10px] text-emerald-700">לפי תעריף הסבסוד המוגדר בהגדרות</div>
-          </div>
-
-          <div className="rounded-xl bg-purple-50 border border-purple-300 p-3">
-            <div className="text-[11px] font-extrabold text-purple-900">
-              עלות סבסוד מופרדת בדו״ח רווח והפסד
-            </div>
-            <div className="text-xl font-extrabold text-purple-900 mt-0.5">
-              {formatILS(settlementSummary.totalCost)}
-            </div>
-            <div className="text-[10px] text-purple-700">מופחתת בנפרד — לא מעוותת רווח מכירות רגיל</div>
-          </div>
-        </div>
-
-        {/* תיבת הדבקת שמות לכולל (001..010) — מחליפה שמות זמניים במקום בלי לשכפל הזמנות ובלי לשנות כמויות */}
-        <div className="pt-3 border-t border-[#F1E6D8] space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div className="text-xs font-extrabold text-slate-900">
-                החלפת שמות זמניים לכולל (001–010) — שורה מתחת לשורה
+      {/* שורת סיכום אחת נקייה: עלות בפועל מול מחיר הזמנה מוקדמת */}
+      {(() => {
+        const activeWeek = orders.filter(
+          (o) => o.status !== 'cancelled' && o.status !== 'deleted_by_vendor'
+        );
+        let costSum = 0;
+        let preorderSum = 0;
+        for (const o of activeWeek) {
+          const dual = computeOrderCostAndPreorder(o.items || [], products);
+          costSum += dual.costTotal;
+          preorderSum += dual.preorderTotal;
+        }
+        return (
+          <div className="bg-white rounded-2xl border border-[#E8D5BE] px-4 py-3 flex flex-wrap items-center justify-between gap-3 tabular-nums">
+            <div className="flex items-center gap-5 flex-wrap">
+              <div>
+                <div className="text-[11px] font-bold text-slate-500">עלות בפועל</div>
+                <div className="text-lg font-extrabold text-slate-900">
+                  {formatILS(Math.round(costSum * 100) / 100)}
+                </div>
               </div>
-              <div className="text-[11px] text-slate-500">
-                הדבק רשימת שמות (למשל יעקב פרטוש, אברהם אבהר, ניסן רחמים) — השמות יחליפו את 001–010 במקום בלי לשכפל הזמנות ובלי לשנות כמויות למאפייה.
+              <div className="h-8 w-px bg-[#E8D5BE]" />
+              <div>
+                <div className="text-[11px] font-bold text-slate-500">מחיר הזמנה מוקדמת</div>
+                <div className="text-lg font-extrabold text-amber-900">
+                  {formatILS(Math.round(preorderSum * 100) / 100)}
+                </div>
               </div>
             </div>
+            <div className="text-xs font-bold text-slate-500">
+              {activeWeek.length} מארזים פעילים לשישי הנבחר
+            </div>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-            <textarea
-              rows={3}
-              value={kollelNamesInput}
-              onChange={(e) => setKollelNamesInput(e.target.value)}
-              placeholder={'יעקב פרטוש\nאברהם אבהר\nניסן רחמים'}
-              className="sm:col-span-9 px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-semibold leading-relaxed"
-            />
-            <button
-              type="button"
-              disabled={applyingKollelNames || !kollelNamesInput.trim()}
-              onClick={() => void handleApplyKollelNamesInPlace()}
-              className="sm:col-span-3 py-2.5 px-3 rounded-xl bg-[#1E242B] hover:bg-slate-800 disabled:opacity-45 text-white text-xs font-extrabold"
-            >
-              {applyingKollelNames ? 'מעדכן...' : 'החלף שמות (001–010)'}
-            </button>
-          </div>
-        </div>
-      </div>
+        );
+      })()}
+
+      {/* ניהול מסובסדות מקצועי: משלם מהמאגר → קבוצות מארז → מכסה קשיחה (Slots) */}
+      <SubsidizedGroupsWorkspace
+        fridayDate={fridayDate || getActiveWeekRange().fridayDate}
+        products={products}
+        users={directoryUsers}
+        orders={orders}
+        allOrders={allCharityOrders}
+        entities={overview?.entities || []}
+        overviewPayments={overview?.payments || []}
+        onRefresh={loadData}
+        onToast={showToast}
+        onError={setError}
+      />
 
       {/* תבניות הזמנות קבועות (מתחדשות שבועית אוטומטית — שרפי 1, שרפי 2 ו-10 אברכי הכולל) */}
       <div className="bg-white rounded-2xl border border-[#E8D5BE] overflow-hidden">

@@ -1,4 +1,3 @@
-import { scheduleCloudPush } from './supabaseSync';
 import type { UserRole } from '../types';
 
 export const PRESENCE_STORAGE_KEY = 'fsm_presence_v1';
@@ -39,7 +38,7 @@ export function sendPresenceHeartbeat(entry: Omit<PresenceEntry, 'lastSeen'>): v
       }
     }
     localStorage.setItem(PRESENCE_STORAGE_KEY, JSON.stringify(map));
-    scheduleCloudPush();
+    // Intentionally no scheduleCloudPush() here: a heartbeat every 45s must not overwrite other users' changes.
   } catch {
     // ignore
   }

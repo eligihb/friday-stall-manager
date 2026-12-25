@@ -1,56 +1,89 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Search,
-  Plus,
-  Edit3,
-  Trash2,
-  Phone,
-  AlertTriangle,
+  ArrowRight,
   CreditCard,
+  Plus,
+  Search,
   ShoppingBag,
-  Tag,
+  Trash2,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { downloadCsv } from '../lib/csvExport';
-import { TableExportActions } from './TableExportActions';
-import { formatFridayLabel, formatHebrewDate, formatILS, PAYMENT_METHOD_LABELS, ROLE_LABELS } from '../lib/format';
+import {
+  CUSTOMER_TYPE_LABELS,
+  CUSTOMER_TYPE_ORDER,
+  countOrdersByUser,
+  deriveCustomerType,
+  getEffectiveCustomerType,
+} from '../lib/customerTypes';
+import {
+  formatFridayLabel,
+  formatILS,
+  getActiveWeekRange,
+  ORDER_STATUS_LABELS,
+  PAYMENT_METHOD_LABELS,
+} from '../lib/format';
+import { computeOrderCostAndPreorder } from '../lib/pricing';
+import { loadSubsidizedGroups } from '../lib/subsidizedGroups';
+import { loadPayerLedgerPayments } from '../lib/subsidizedRecurring';
 import { filterUsersByNameOrPhone } from '../lib/whatsappParser';
-import { loadStallOpsState } from '../lib/stallOpsStore';
 import { BottomSheet } from './BottomSheet';
 import { QuickAdminOrderModal } from './QuickAdminOrderModal';
-import type { AdminProduct, Order, PaymentMethod, SubsidizedEntity, SubsidizedOverviewResponse, User, UserRole } from '../types';
+import { SubsidizedGroupsWorkspace } from './SubsidizedGroupsWorkspace';
+import type {
+  AdminProduct,
+  CustomerType,
+  Order,
+  PaymentMethod,
+  SubsidizedOverviewResponse,
+  Transaction,
+  User,
+  UserRole,
+} from '../types';
 
 interface UsersDirectoryViewProps {
   /** אופציונלי: הצגת כותרת עמוד מלאה (כשמוצג כטאב עצמאי) */
   showHeader?: boolean;
 }
 
+type DirectoryTab = 'all' | 'customers' | 'suppliers_payers';
+type ProfileTab = 'orders' | 'ledger' | 'settings';
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
 export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewProps) {
   const [users, setUsers] = useState<User[]>([]);
-  const [subsidizedEntities, setSubsidizedEntities] = useState<SubsidizedEntity[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [products, setProducts] = useState<AdminProduct[]>([]);
+  const [subsidizedOverview, setSubsidizedOverview] = useState<SubsidizedOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
 
+  // רמה 1: חיפוש + 3 לשוניות סינון בלבד
   const [search, setSearch] = useState('');
-  const [roleFilter, setRoleFilter] = useState<'all' | 'customer' | 'supplier' | 'subsidized' | 'bakery'>('all');
+  const [dirTab, setDirTab] = useState<DirectoryTab>('all');
 
-  // חלונית פרטי משתמש / גוף
-  const [detailUser, setDetailUser] = useState<User | null>(null);
-  const [detailEntity, setDetailEntity] = useState<SubsidizedEntity | null>(null);
-  const [detailBakeryOpen, setDetailBakeryOpen] = useState(false);
+  // רמה 2: תיק לקוח / ספק + 3 לשוניות נקיות בלבד
+  const [selectedUserId, setSelectedUserId] = useState<number | null>(null);
+  const [profileTab, setProfileTab] = useState<ProfileTab>('orders');
+  const [profileLedger, setProfileLedger] = useState<{
+    user: User;
+    orders: Order[];
+    transactions: Transaction[];
+  } | null>(null);
+  const [loadingProfile, setLoadingProfile] = useState(false);
 
-  // חלונית יצירה / עריכה
-  const [formOpen, setFormOpen] = useState(false);
-  const [editingUser, setEditingUser] = useState<User | null>(null);
-  const [showCustomPrices, setShowCustomPrices] = useState(false);
+  // מודאל הוספת משתמש חדש (ברמה 1)
+  const [createOpen, setCreateOpen] = useState(false);
   const [savingUser, setSavingUser] = useState(false);
+  const [showCustomPrices, setShowCustomPrices] = useState(false);
   const [form, setForm] = useState({
     name: '',
     phone: '',
     role: 'customer' as UserRole,
+    customer_type: '' as '' | CustomerType,
     balance: '0',
     discount_percent: '0',
     fixed_discount: '0',
@@ -59,18 +92,18 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
     custom_prices: {} as Record<number, string>,
   });
 
-  // מודאל מחיקה
-  const [deleteTarget, setDeleteTarget] = useState<User | null>(null);
-  const [deleting, setDeleting] = useState(false);
-
-  // מודאל רישום תשלום
-  const [payUser, setPayUser] = useState<User | null>(null);
+  // מודאל תיעוד תשלום
+  const [payOpen, setPayOpen] = useState(false);
   const [payAmount, setPayAmount] = useState('');
   const [payMethod, setPayMethod] = useState<PaymentMethod>('paybox');
   const [payNotes, setPayNotes] = useState('');
 
-  // מודאל הזמנה מהירה
+  // מודאל הזמנה חדשה
   const [quickOrderOpen, setQuickOrderOpen] = useState(false);
+
+  // מודאל מחיקה
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -84,15 +117,15 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
         apiFetch<{ users: User[] }>('/api/users'),
         apiFetch<{ orders: Order[] }>('/api/orders').catch(() => ({ orders: [] as Order[] })),
         apiFetch<{ products: AdminProduct[] }>('/api/products').catch(() => ({ products: [] as AdminProduct[] })),
-        apiFetch<SubsidizedOverviewResponse>('/api/subsidized').catch(() => ({ entities: [] as SubsidizedEntity[], payments: [], totals: { total_cost: 0, total_paid: 0, net_subsidy_expense: 0, total_units: 0 } })),
+        apiFetch<SubsidizedOverviewResponse>('/api/subsidized').catch(() => null),
       ]);
       setUsers(uRes.users.filter((u) => u.role !== 'admin' && u.role !== 'staff'));
-      setSubsidizedEntities(subRes.entities || []);
       setOrders(oRes.orders || []);
       setProducts((pRes.products || []).filter((p) => p.is_active));
+      setSubsidizedOverview(subRes);
       setError('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'שגיאה בטעינת רשימת המשתמשים');
+      setError(err instanceof Error ? err.message : 'שגיאה בטעינת רשימת הלקוחות והספקים');
     } finally {
       setLoading(false);
     }
@@ -102,57 +135,157 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
     void loadData();
   }, [loadData]);
 
-  const bakeryContact = useMemo(() => loadStallOpsState().suppliers.bakery, [loading]);
-
-  const filteredUsers = useMemo(() => {
-    if (roleFilter === 'subsidized' || roleFilter === 'bakery') return [];
-    let base = users;
-    if (roleFilter === 'customer' || roleFilter === 'supplier') {
-      base = base.filter((u) => u.role === roleFilter);
+  const loadSelectedProfile = useCallback(async (uid: number) => {
+    setLoadingProfile(true);
+    try {
+      const res = await apiFetch<{
+        user: User;
+        orders: Order[];
+        transactions: Transaction[];
+      }>(`/api/users/${uid}/ledger`);
+      setProfileLedger(res);
+      const u = res.user;
+      const cp: Record<number, string> = {};
+      if (u.custom_prices) {
+        for (const [k, v] of Object.entries(u.custom_prices)) cp[Number(k)] = String(v);
+      }
+      setShowCustomPrices(Object.keys(cp).length > 0);
+      setForm({
+        name: u.name,
+        phone: u.phone || '',
+        role: u.role === 'supplier' ? 'supplier' : 'customer',
+        customer_type: (u.customer_type || '') as '' | CustomerType,
+        balance: String(u.balance ?? 0),
+        discount_percent: String(u.discount_percent ?? 0),
+        fixed_discount: String(u.fixed_discount ?? 0),
+        discount_note: u.discount_note || '',
+        notes: u.notes || '',
+        custom_prices: cp,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה בטעינת תיק הלקוח');
+    } finally {
+      setLoadingProfile(false);
     }
-    if (search.trim()) {
-      base = filterUsersByNameOrPhone(search, base);
+  }, []);
+
+  useEffect(() => {
+    if (selectedUserId != null) {
+      void loadSelectedProfile(selectedUserId);
+    } else {
+      setProfileLedger(null);
     }
-    return [...base].sort((a, b) => a.name.localeCompare(b.name, 'he'));
-  }, [users, roleFilter, search]);
+  }, [selectedUserId, loadSelectedProfile]);
 
-  const filteredSubsidized = useMemo(() => {
-    if (roleFilter !== 'all' && roleFilter !== 'subsidized') return [];
-    const q = search.trim().toLowerCase();
-    return subsidizedEntities
-      .filter((e) => !q || e.name.toLowerCase().includes(q) || (e.phone || '').includes(q))
-      .sort((a, b) => a.name.localeCompare(b.name, 'he'));
-  }, [subsidizedEntities, roleFilter, search]);
+  const orderCountsByUser = useMemo(() => countOrdersByUser(orders), [orders]);
 
-  const showBakeryRow = useMemo(() => {
-    if (roleFilter !== 'all' && roleFilter !== 'bakery') return false;
-    const q = search.trim().toLowerCase();
-    if (!q) return true;
-    return bakeryContact.name.toLowerCase().includes(q) || 'מאפייה'.includes(q) || (bakeryContact.phone || '').includes(q);
-  }, [roleFilter, search, bakeryContact]);
+  const subsidizedPayerNames = useMemo(() => {
+    const set = new Set<string>(['יאיר שרפי']);
+    for (const g of loadSubsidizedGroups()) {
+      if (g.payerName.trim()) set.add(g.payerName.trim().toLowerCase());
+    }
+    return set;
+  }, [loading]);
 
-  const counts = useMemo(() => {
-    const customers = users.filter((u) => u.role === 'customer').length;
-    const suppliers = users.filter((u) => u.role === 'supplier').length;
-    const subsidized = subsidizedEntities.length;
-    return { all: users.length + subsidized + 1, customers, suppliers, subsidized, bakery: 1 };
-  }, [users, subsidizedEntities]);
-
-  const getUserOrders = useCallback(
-    (uid: number) =>
-      orders
-        .filter((o) => String(o.user_id) === String(uid))
-        .sort((a, b) => (b.friday_date || '').localeCompare(a.friday_date || '') || b.id - a.id),
-    [orders]
+  const isSupplierOrPayer = useCallback(
+    (u: User) => {
+      const cType = getEffectiveCustomerType(u, orderCountsByUser.get(u.id) || 0);
+      if (u.role === 'supplier') return true;
+      if (cType === 'supplier' || cType === 'bakery' || cType === 'vip_regular') return true;
+      const norm = u.name.trim().toLowerCase();
+      if (subsidizedPayerNames.has(norm) || /יאיר\s*שרפי|נחמה\s*גיאת/.test(norm)) return true;
+      return false;
+    },
+    [orderCountsByUser, subsidizedPayerNames]
   );
 
-  const openCreate = () => {
-    setEditingUser(null);
+  // חישוב סיכום מהיר לכל בלוק ברמה 1 (כולל הזמנות משויכות כמשלם!)
+  const userSummaryMap = useMemo(() => {
+    const map = new Map<
+      number,
+      { activeCount: number; toPay: number; paid: number; orderTotal: number; isPayer: boolean }
+    >();
+    const activeFriday = getActiveWeekRange().fridayDate;
+
+    for (const u of users) {
+      const norm = u.name.trim().toLowerCase();
+      const isYair = /יאיר\s*שרפי|שרפי\s*יאיר/.test(norm);
+      const userOrds = orders.filter((o) => {
+        if (o.status === 'cancelled' || o.status === 'deleted_by_vendor') return false;
+        if (o.user_id === u.id) return true;
+        if (o.payer_id === u.id) return true;
+        if (norm && String(o.payer_name || '').trim().toLowerCase() === norm) return true;
+        if (
+          o.order_type === 'charity' &&
+          (String(o.notes || '').toLowerCase().includes(norm) ||
+            (isYair &&
+              (String(o.recurring_template_id || '').startsWith('kollel-') ||
+                String(o.recurring_template_id || '').startsWith('sharafi-'))))
+        ) {
+          return true;
+        }
+        return false;
+      });
+
+      const activeWeekOrds = userOrds.filter(
+        (o) => o.friday_date >= activeFriday && o.status !== 'delivered'
+      );
+      let orderTotal = 0;
+      let paid = 0;
+      for (const o of userOrds) {
+        if (o.order_type === 'charity') {
+          orderTotal += computeOrderCostAndPreorder(o.items || [], products).costTotal;
+        } else {
+          orderTotal += Number(o.total_amount) || 0;
+          paid += Number(o.paid_amount) || 0;
+        }
+      }
+      map.set(u.id, {
+        activeCount: activeWeekOrds.length,
+        toPay: round2(Math.max(0, orderTotal - paid)),
+        paid: round2(paid),
+        orderTotal: round2(orderTotal),
+        isPayer: isSupplierOrPayer(u),
+      });
+    }
+    return map;
+  }, [users, orders, products, isSupplierOrPayer]);
+
+  const counts = useMemo(() => {
+    let customers = 0;
+    let suppliersPayers = 0;
+    for (const u of users) {
+      if (isSupplierOrPayer(u)) suppliersPayers += 1;
+      else customers += 1;
+    }
+    return { all: users.length, customers, suppliersPayers };
+  }, [users, isSupplierOrPayer]);
+
+  const filteredUsers = useMemo(() => {
+    let base = users;
+    if (dirTab === 'customers') base = base.filter((u) => !isSupplierOrPayer(u));
+    if (dirTab === 'suppliers_payers') base = base.filter((u) => isSupplierOrPayer(u));
+    if (search.trim()) base = filterUsersByNameOrPhone(search, base);
+    return [...base].sort((a, b) => {
+      const aAct = userSummaryMap.get(a.id)?.activeCount || 0;
+      const bAct = userSummaryMap.get(b.id)?.activeCount || 0;
+      if (bAct !== aAct) return bAct - aAct;
+      return a.name.localeCompare(b.name, 'he');
+    });
+  }, [users, dirTab, search, isSupplierOrPayer, userSummaryMap]);
+
+  const selectedUser = useMemo(
+    () => users.find((u) => u.id === selectedUserId) || profileLedger?.user || null,
+    [users, selectedUserId, profileLedger]
+  );
+
+  const openCreateModal = () => {
     setShowCustomPrices(false);
     setForm({
       name: '',
       phone: '',
-      role: roleFilter === 'supplier' ? 'supplier' : 'customer',
+      role: dirTab === 'suppliers_payers' ? 'supplier' : 'customer',
+      customer_type: '',
       balance: '0',
       discount_percent: '0',
       fixed_discount: '0',
@@ -160,33 +293,10 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
       notes: '',
       custom_prices: {},
     });
-    setFormOpen(true);
+    setCreateOpen(true);
   };
 
-  const openEdit = (u: User) => {
-    setEditingUser(u);
-    const cp: Record<number, string> = {};
-    if (u.custom_prices) {
-      for (const [k, v] of Object.entries(u.custom_prices)) {
-        cp[Number(k)] = String(v);
-      }
-    }
-    setShowCustomPrices(Object.keys(cp).length > 0);
-    setForm({
-      name: u.name,
-      phone: u.phone || '',
-      role: u.role === 'supplier' ? 'supplier' : 'customer',
-      balance: String(u.balance ?? 0),
-      discount_percent: String(u.discount_percent ?? 0),
-      fixed_discount: String(u.fixed_discount ?? 0),
-      discount_note: u.discount_note || '',
-      notes: u.notes || '',
-      custom_prices: cp,
-    });
-    setFormOpen(true);
-  };
-
-  const handleSaveUser = async (e: React.FormEvent) => {
+  const handleSaveForm = async (e: React.FormEvent, targetUser: User | null) => {
     e.preventDefault();
     if (!form.name.trim()) {
       setError('יש להזין שם מלא');
@@ -200,728 +310,585 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
         parsedCustomPrices[Number(pid)] = Number(val);
       }
     }
+    const payload = {
+      name: form.name.trim(),
+      phone: form.phone.trim(),
+      role: form.role,
+      customer_type: form.customer_type || null,
+      balance: Number(form.balance) || 0,
+      discount_percent: Math.max(0, Math.min(100, Number(form.discount_percent) || 0)),
+      fixed_discount: Math.max(0, Number(form.fixed_discount) || 0),
+      discount_note: form.discount_note.trim(),
+      custom_prices: parsedCustomPrices,
+      notes: form.notes.trim(),
+    };
     try {
-      if (editingUser) {
-        await apiFetch(`/api/users/${editingUser.id}`, {
+      if (targetUser) {
+        await apiFetch(`/api/users/${targetUser.id}`, {
           method: 'PUT',
-          body: JSON.stringify({
-            name: form.name.trim(),
-            phone: form.phone.trim(),
-            role: form.role,
-            balance: Number(form.balance) || 0,
-            discount_percent: Math.max(0, Math.min(100, Number(form.discount_percent) || 0)),
-            fixed_discount: Math.max(0, Number(form.fixed_discount) || 0),
-            discount_note: form.discount_note.trim(),
-            custom_prices: parsedCustomPrices,
-            notes: form.notes.trim(),
-          }),
+          body: JSON.stringify(payload),
         });
-        showToast('✓ פרטי המשתמש עודכנו');
+        showToast('✓ ההגדרות נשמרו');
+        await Promise.all([loadData(), loadSelectedProfile(targetUser.id)]);
       } else {
         await apiFetch('/api/users', {
           method: 'POST',
-          body: JSON.stringify({
-            name: form.name.trim(),
-            phone: form.phone.trim(),
-            role: form.role,
-            balance: Number(form.balance) || 0,
-            discount_percent: Math.max(0, Math.min(100, Number(form.discount_percent) || 0)),
-            fixed_discount: Math.max(0, Number(form.fixed_discount) || 0),
-            discount_note: form.discount_note.trim(),
-            custom_prices: parsedCustomPrices,
-            notes: form.notes.trim(),
-          }),
+          body: JSON.stringify(payload),
         });
-        showToast('✓ המשתמש נוסף בהצלחה');
-      }
-      setFormOpen(false);
-      await loadData();
-      if (detailUser && editingUser && String(detailUser.id) === String(editingUser.id)) {
-        setDetailUser(null);
+        setCreateOpen(false);
+        showToast('✓ נוסף בהצלחה');
+        await loadData();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'שגיאה בשמירת המשתמש');
+      setError(err instanceof Error ? err.message : 'שגיאה בשמירה');
     } finally {
       setSavingUser(false);
     }
   };
 
-  const handleConfirmDelete = async () => {
-    if (!deleteTarget) return;
-    const target = deleteTarget;
-    const prevUsers = users;
-    setDeleting(true);
-    setError('');
+  const handleRecordPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedUser) return;
+    const amt = Number(payAmount);
+    if (!amt || amt <= 0) return;
     try {
-      const qs = new URLSearchParams();
-      if (target.name) qs.set('name', target.name);
-      if (target.phone) qs.set('phone', target.phone);
-      await apiFetch(`/api/users/${encodeURIComponent(String(target.id))}?${qs.toString()}`, {
-        method: 'DELETE',
+      await apiFetch(`/api/users/${selectedUser.id}/pay`, {
+        method: 'POST',
+        body: JSON.stringify({
+          amount: amt,
+          payment_method: payMethod,
+          notes: payNotes.trim(),
+        }),
       });
-      setUsers((prev) => prev.filter((x) => String(x.id) !== String(target.id)));
-      setDeleteTarget(null);
-      if (detailUser && String(detailUser.id) === String(target.id)) {
-        setDetailUser(null);
-      }
-      await loadData();
-      showToast(`✓ "${target.name}" נמחק וסונכרן לענן`);
+      setPayOpen(false);
+      setPayAmount('');
+      setPayNotes('');
+      showToast(`✓ נרשם תשלום ${formatILS(amt)}`);
+      await Promise.all([loadData(), loadSelectedProfile(selectedUser.id)]);
     } catch (err) {
-      setUsers(prevUsers);
-      setDeleteTarget(null);
-      setError(err instanceof Error ? err.message : 'שגיאה במחיקת המשתמש בענן');
+      setError(err instanceof Error ? err.message : 'שגיאה בתיעוד התשלום');
+    }
+  };
+
+  const handleDeleteSelected = async () => {
+    if (!selectedUser) return;
+    setDeleting(true);
+    try {
+      await apiFetch(`/api/users/${selectedUser.id}`, { method: 'DELETE' });
+      setDeleteConfirmOpen(false);
+      setSelectedUserId(null);
+      showToast(`✓ "${selectedUser.name}" נמחק`);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה במחיקה');
     } finally {
       setDeleting(false);
     }
   };
 
-  const handleRecordPayment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!payUser) return;
-    setError('');
-    try {
-      await apiFetch(`/api/users/${payUser.id}/payment`, {
-        method: 'POST',
-        body: JSON.stringify({
-          amount: Number(payAmount),
-          payment_method: payMethod,
-          notes: payNotes.trim(),
-        }),
-      });
-      setPayUser(null);
-      await loadData();
-      setDetailUser(null);
-      showToast('✓ התשלום נרשם');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'שגיאה ברישום התשלום');
+  // נתוני כרטסת לתיק הפתוח (רמה 2)
+  const profileDualTotals = useMemo(() => {
+    const list = profileLedger?.orders || [];
+    let totalCost = 0;
+    let totalPreorder = 0;
+    let totalBilled = 0;
+    let totalPaidOrders = 0;
+    let hasSubsidized = false;
+    for (const o of list) {
+      if (o.status === 'cancelled' || o.status === 'deleted_by_vendor') continue;
+      const dual = computeOrderCostAndPreorder(o.items || [], products);
+      totalCost += dual.costTotal;
+      totalPreorder += dual.preorderTotal;
+      if (o.order_type === 'charity') {
+        hasSubsidized = true;
+        totalBilled += dual.costTotal;
+      } else {
+        totalBilled += Number(o.total_amount) || 0;
+        totalPaidOrders += Number(o.paid_amount) || 0;
+      }
     }
-  };
-
-  const deleteImpact = useMemo(() => {
-    if (!deleteTarget) return { openDebt: 0, activeCount: 0 };
-    const uOrders = getUserOrders(deleteTarget.id);
-    const activeOrders = uOrders.filter(
-      (o) =>
-        o.status === 'pending' ||
-        o.status === 'awaiting_approval' ||
-        o.status === 'received' ||
-        o.status === 'ready'
-    );
-    const unpaidFromOrders = uOrders
-      .filter((o) => o.status !== 'cancelled' && o.status !== 'deleted_by_vendor' && o.order_type !== 'charity')
-      .reduce((s, o) => s + Math.max(0, (Number(o.total_amount) || 0) - (Number(o.paid_amount) || 0)), 0);
-    const openDebt = Math.max(
-      deleteTarget.balance < 0 ? Math.abs(deleteTarget.balance) : 0,
-      Math.round(unpaidFromOrders * 100) / 100
-    );
-    return { openDebt, activeCount: activeOrders.length };
-  }, [deleteTarget, getUserOrders]);
-
-  const detailOrders = useMemo(
-    () => (detailUser ? getUserOrders(detailUser.id) : []),
-    [detailUser, getUserOrders]
-  );
-
-  const detailStats = useMemo(() => {
-    const active = detailOrders.filter(
-      (o) => o.status !== 'cancelled' && o.status !== 'deleted_by_vendor'
-    );
-    const totalUnits = active.reduce(
-      (s, o) => s + (o.items || []).reduce((is, it) => is + (Number(it.quantity) || 0), 0),
+    const txPaid = (profileLedger?.transactions || []).reduce(
+      (s, t) => s + (Number(t.amount) || 0),
       0
     );
-    const totalMoney =
-      Math.round(active.reduce((s, o) => s + (Number(o.total_amount) || 0), 0) * 100) / 100;
-    return { orderCount: active.length, totalUnits, totalMoney };
-  }, [detailOrders]);
+    const localPayerPays = selectedUser
+      ? loadPayerLedgerPayments()
+          .filter((p) => p.payerName.trim().toLowerCase() === selectedUser.name.trim().toLowerCase())
+          .reduce((s, p) => s + p.amount, 0)
+      : 0;
+    return {
+      totalCost: round2(totalCost),
+      totalPreorder: round2(totalPreorder),
+      totalBilled: round2(totalBilled),
+      totalPaid: round2(Math.max(totalPaidOrders, txPaid) + localPayerPays),
+      hasSubsidized,
+    };
+  }, [profileLedger, products, selectedUser]);
 
-  return (
-    <div className="space-y-3">
-      {showHeader && (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-lg font-extrabold text-slate-900">לקוחות וספקים</h2>
-          <div className="flex items-center gap-2 flex-wrap">
-            <TableExportActions
-              compact
-              onExportExcel={() =>
-                downloadCsv(
-                  `לקוחות-וספקים-${new Date().toISOString().slice(0, 10)}.csv`,
-                  ['שם', 'טלפון', 'סוג', 'יתרה', 'הערות'],
-                  users.map((u) => [
-                    u.name,
-                    u.phone || '',
-                    ROLE_LABELS[u.role] || u.role,
-                    u.balance,
-                    u.notes || '',
-                  ])
-                )
-              }
-            />
-            <button
-              type="button"
-              onClick={openCreate}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-xs font-extrabold"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>משתמש חדש</span>
-            </button>
+  // =========================================================================
+  // רמה 2: תיק לקוח / ספק (כותרת קומפקטית + 3 לשוניות נקיות בלבד)
+  // =========================================================================
+  if (selectedUser) {
+    const balance = Number(selectedUser.balance) || 0;
+    const isPayer = isSupplierOrPayer(selectedUser);
+
+    return (
+      <div className="space-y-4">
+        {toast && (
+          <div className="px-4 py-2.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-bold">
+            {toast}
           </div>
-        </div>
-      )}
-
-      {toast && (
-        <div className="px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-extrabold flex items-center justify-between">
-          <span>{toast}</span>
-          <button type="button" onClick={() => setToast('')} className="opacity-80 hover:opacity-100">
-            ✕
-          </button>
-        </div>
-      )}
-
-      {error && (
-        <div className="px-3.5 py-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold">
-          {error}
-        </div>
-      )}
-
-      {/* שורת חיפוש + מסננים מהירים + הוספה */}
-      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-        <div className="relative flex-1">
-          <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="חיפוש לפי שם או טלפון..."
-            className="w-full pr-9 pl-3 py-2 rounded-xl border border-[#E8D5BE] bg-white text-sm focus:border-[#C85A17] focus:outline-none"
-          />
-        </div>
-
-        <div className="flex items-center justify-between sm:justify-end gap-2">
-          <div className="inline-flex flex-wrap items-center bg-[#FAF6F0] p-1 rounded-xl border border-[#E8D5BE] gap-0.5">
-            {(
-              [
-                ['all', `הכל (${counts.all})`],
-                ['customer', `פרטיים (${counts.customers})`],
-                ['supplier', `עסקים / גדולים (${counts.suppliers})`],
-                ['subsidized', `מסובסדים (${counts.subsidized})`],
-                ['bakery', 'המאפייה'],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setRoleFilter(key)}
-                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors ${
-                  roleFilter === key
-                    ? 'bg-[#1E242B] text-white'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+        )}
+        {error && (
+          <div className="px-4 py-2.5 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold">
+            {error}
           </div>
+        )}
 
-          {!showHeader && (
+        {/* כותרת קומפקטית: חזרה + שם + יתרה נוכחית */}
+        <div className="bg-white rounded-3xl border border-[#E8D5BE] p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
-              onClick={openCreate}
-              className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-xs font-extrabold shrink-0"
+              onClick={() => {
+                setSelectedUserId(null);
+                setProfileTab('orders');
+              }}
+              className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FAF6F0] hover:bg-[#F3E9DC] text-xs font-extrabold text-slate-700 shrink-0"
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>חדש</span>
+              <ArrowRight className="w-4 h-4" />
+              <span>חזרה</span>
             </button>
-          )}
-        </div>
-      </div>
-
-      {/* ספר לקוחות וגופים — בתצוגת הרשימה שמות בלבד; לחיצה פותחת כרטיס מלא */}
-      {loading ? (
-        <div className="py-10 text-center text-xs text-slate-500">טוען ספר לקוחות...</div>
-      ) : filteredUsers.length === 0 && filteredSubsidized.length === 0 && !showBakeryRow ? (
-        <div className="bg-white rounded-2xl border border-[#E8D5BE] py-8 px-4 text-center text-xs text-slate-500">
-          לא נמצאו רשומות תואמות.
-        </div>
-      ) : (
-        <div className="bg-white rounded-2xl border border-[#E8D5BE] divide-y divide-[#F1E6D8] overflow-hidden">
-          {showBakeryRow && (
-            <button
-              type="button"
-              onClick={() => setDetailBakeryOpen(true)}
-              className="w-full px-4 py-3 text-right hover:bg-[#FFFBF5] transition-colors flex items-center justify-between gap-2"
-            >
-              <span className="font-bold text-sm text-slate-900 truncate">{bakeryContact.name}</span>
-              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-950 shrink-0">
-                מאפייה
-              </span>
-            </button>
-          )}
-
-          {filteredSubsidized.map((ent) => (
-            <button
-              key={`sub-${ent.id}`}
-              type="button"
-              onClick={() => setDetailEntity(ent)}
-              className="w-full px-4 py-3 text-right hover:bg-[#FFFBF5] transition-colors flex items-center justify-between gap-2"
-            >
-              <span className="font-bold text-sm text-slate-900 truncate">{ent.name}</span>
-              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-purple-100 text-purple-800 shrink-0">
-                מסובסד / כולל
-              </span>
-            </button>
-          ))}
-
-          {filteredUsers.map((u) => (
-            <button
-              key={u.id}
-              type="button"
-              onClick={() => setDetailUser(u)}
-              className="w-full px-4 py-3 text-right hover:bg-[#FFFBF5] transition-colors flex items-center justify-between gap-2"
-            >
-              <span className="font-bold text-sm text-slate-900 truncate">{u.name}</span>
-              <span
-                className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
-                  u.role === 'supplier'
-                    ? 'bg-orange-100 text-[#8A330B]'
-                    : 'bg-sky-50 text-sky-800 border border-sky-200/70'
-                }`}
-              >
-                {u.role === 'supplier' ? 'עסקי / גדול' : 'פרטי'}
-              </span>
-            </button>
-          ))}
-        </div>
-      )}
-
-      {/* חלונית פרטים והיסטוריית הזמנות בלחיצה על שורה */}
-      <BottomSheet
-        open={Boolean(detailUser)}
-        onClose={() => setDetailUser(null)}
-        title={detailUser ? detailUser.name : ''}
-        subtitle={detailUser ? ROLE_LABELS[detailUser.role] : undefined}
-        maxWidthClass="md:max-w-lg"
-      >
-        {detailUser && (
-          <div className="space-y-4">
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
-              <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE]">
-                <div className="text-slate-500">טלפון</div>
-                <div className="font-bold text-slate-900 mt-0.5 tabular-nums" dir="ltr">
-                  {detailUser.phone ? (
-                    <a href={`tel:${detailUser.phone}`} className="inline-flex items-center gap-1 hover:text-[#C85A17]">
-                      <Phone className="w-3 h-3" />
-                      <span>{detailUser.phone}</span>
-                    </a>
-                  ) : (
-                    <span className="text-slate-400">לא הוזן</span>
-                  )}
-                </div>
-              </div>
-              <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] tabular-nums">
-                <div className="text-slate-500">תאריך הצטרפות</div>
-                <div className="font-bold text-slate-900 mt-0.5">
-                  {detailUser.created_at ? formatHebrewDate(detailUser.created_at) : '—'}
-                </div>
-              </div>
-              <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] tabular-nums">
-                <div className="text-slate-500">יתרת חשבון</div>
-                <div
-                  className={`font-extrabold mt-0.5 ${
-                    detailUser.balance < 0
-                      ? 'text-red-700'
-                      : detailUser.balance > 0
-                      ? 'text-emerald-700'
-                      : 'text-slate-800'
-                  }`}
-                >
-                  {formatILS(detailUser.balance)}
-                </div>
-              </div>
-              <div className="p-2.5 rounded-xl bg-white border border-[#E8D5BE] tabular-nums">
-                <div className="text-slate-500">כמות הזמנות</div>
-                <div className="font-extrabold text-slate-900 mt-0.5">{detailStats.orderCount}</div>
-              </div>
-              <div className="p-2.5 rounded-xl bg-white border border-[#E8D5BE] tabular-nums">
-                <div className="text-slate-500">סה״כ מוצרים</div>
-                <div className="font-extrabold text-slate-900 mt-0.5">{detailStats.totalUnits} יח׳</div>
-              </div>
-              <div className="p-2.5 rounded-xl bg-white border border-[#E8D5BE] tabular-nums">
-                <div className="text-slate-500">סה״כ כסף</div>
-                <div className="font-extrabold text-[#C85A17] mt-0.5">{formatILS(detailStats.totalMoney)}</div>
+            <div className="min-w-0">
+              <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 truncate">
+                {selectedUser.name}
+              </h2>
+              <div className="text-xs text-slate-500 flex items-center gap-2 flex-wrap">
+                <span>
+                  {CUSTOMER_TYPE_LABELS[getEffectiveCustomerType(selectedUser, orderCountsByUser.get(selectedUser.id) || 0)]}
+                </span>
+                {selectedUser.phone && (
+                  <span dir="ltr" className="tabular-nums">
+                    · {selectedUser.phone}
+                  </span>
+                )}
               </div>
             </div>
+          </div>
 
-            {((detailUser.discount_percent ?? 0) > 0 ||
-              (detailUser.fixed_discount ?? 0) > 0 ||
-              Object.keys(detailUser.custom_prices || {}).length > 0 ||
-              Boolean(detailUser.discount_note)) && (
-              <div className="text-xs font-bold text-[#8A330B] bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 space-y-1">
-                <div className="text-[11px] font-extrabold text-amber-900">
-                  שכבת הנחת מנהל / סבסוד קבוע (אישי בלבד — לא משנה מחירון)
+          <div
+            className={`px-3.5 py-2 rounded-2xl text-sm font-extrabold tabular-nums border ${
+              balance > 0
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                : balance < 0
+                ? 'bg-red-50 text-red-700 border-red-200'
+                : 'bg-slate-50 text-slate-600 border-slate-200'
+            }`}
+          >
+            {balance > 0
+              ? `זכות ${formatILS(balance)}`
+              : balance < 0
+              ? `חובה ${formatILS(Math.abs(balance))}`
+              : 'יתרה ₪0.00'}
+          </div>
+        </div>
+
+        {/* 3 לשוניות נקיות בלבד */}
+        <div className="inline-flex p-1 rounded-2xl bg-white border border-[#E8D5BE] gap-1">
+          {(
+            [
+              ['orders', `הזמנות (${profileLedger?.orders.length ?? 0})`],
+              ['ledger', 'כרטסת ותשלומים'],
+              ['settings', 'הגדרות'],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setProfileTab(key)}
+              className={`px-4 py-2 rounded-xl text-xs font-extrabold transition-colors ${
+                profileTab === key
+                  ? 'bg-[#1E242B] text-white'
+                  : 'text-slate-600 hover:bg-[#FAF6F0]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {loadingProfile ? (
+          <div className="bg-white rounded-3xl border border-[#E8D5BE] p-10 text-center text-xs text-slate-400">
+            טוען נתונים...
+          </div>
+        ) : (
+          <>
+            {/* לשונית 1: הזמנות */}
+            {profileTab === 'orders' && (
+              <div className="bg-white rounded-3xl border border-[#E8D5BE] overflow-hidden">
+                <div className="px-4 py-3.5 border-b border-[#F1E6D8] flex items-center justify-between gap-2">
+                  <span className="text-sm font-extrabold text-slate-900">הזמנות פעילות והיסטוריה</span>
+                  <button
+                    type="button"
+                    onClick={() => setQuickOrderOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white text-xs font-extrabold"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>הזמנה חדשה</span>
+                  </button>
                 </div>
-                <div className="flex flex-wrap gap-2">
-                  {(detailUser.discount_percent ?? 0) > 0 && (
-                    <span className="px-2 py-0.5 rounded-lg bg-white border border-amber-200">
-                      הנחה קבועה: {detailUser.discount_percent}%
-                    </span>
-                  )}
-                  {(detailUser.fixed_discount ?? 0) > 0 && (
-                    <span className="px-2 py-0.5 rounded-lg bg-white border border-amber-200">
-                      הנחה קבועה: {formatILS(detailUser.fixed_discount || 0)}
-                    </span>
-                  )}
-                  {Object.keys(detailUser.custom_prices || {}).length > 0 && (
-                    <span className="px-2 py-0.5 rounded-lg bg-white border border-amber-200">
-                      מחירים מותאמים ל-{Object.keys(detailUser.custom_prices || {}).length} מוצרים
-                    </span>
-                  )}
-                </div>
-                {detailUser.discount_note && (
-                  <div className="text-[11px] text-amber-800">{detailUser.discount_note}</div>
+
+                {!profileLedger || profileLedger.orders.length === 0 ? (
+                  <div className="p-10 text-center text-xs text-slate-400">
+                    אין עדיין הזמנות רשומות.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[#F3E9DC]">
+                    {profileLedger.orders.map((o) => {
+                      const dual = computeOrderCostAndPreorder(o.items || [], products);
+                      const isSub = o.order_type === 'charity';
+                      return (
+                        <div
+                          key={o.id}
+                          className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-[#FDFBF7]"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-extrabold text-sm text-slate-900">
+                                {formatFridayLabel(o.friday_date)}
+                              </span>
+                              <span className="text-xs text-slate-400 tabular-nums">#{o.id}</span>
+                              {o.recipient_name && o.recipient_name !== selectedUser.name && (
+                                <span className="px-2 py-0.5 rounded-full bg-[#FAF6F0] border border-[#E8D5BE] text-[11px] font-bold text-slate-800">
+                                  {o.recipient_name}
+                                </span>
+                              )}
+                              <span className="text-[11px] font-bold text-slate-500">
+                                · {ORDER_STATUS_LABELS[o.status]}
+                              </span>
+                            </div>
+                            <div className="text-xs text-slate-600">
+                              {(o.items || []).map((it) => `${it.quantity} ${it.product_name}`).join(' · ')}
+                            </div>
+                          </div>
+
+                          <div className="text-left tabular-nums shrink-0">
+                            {isSub ? (
+                              <>
+                                <div className="text-sm font-extrabold text-slate-900">
+                                  עלות {formatILS(dual.costTotal)}
+                                </div>
+                                <div className="text-[11px] text-slate-500">
+                                  מוקדמת {formatILS(dual.preorderTotal)}
+                                </div>
+                              </>
+                            ) : (
+                              <>
+                                <div className="text-sm font-extrabold text-slate-900">
+                                  {formatILS(o.total_amount)}
+                                </div>
+                                <div className="text-[11px] text-emerald-700 font-bold">
+                                  שולם {formatILS(o.paid_amount)}
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             )}
 
-            {detailUser.notes && (
-              <div className="text-xs text-slate-600 bg-[#FDFBF7] border border-[#EFE4D6] rounded-xl px-3 py-2">
-                {detailUser.notes}
+            {/* לשונית 2: כרטסת ותשלומים */}
+            {profileTab === 'ledger' && (
+              <div className="space-y-4">
+                <div className="bg-white rounded-3xl border border-[#E8D5BE] p-4 flex flex-wrap items-center justify-between gap-4 tabular-nums">
+                  <div className="flex flex-wrap items-center gap-6">
+                    {profileDualTotals.hasSubsidized || isPayer ? (
+                      <>
+                        <div>
+                          <div className="text-[11px] font-bold text-slate-500">סה״כ לפי מחיר עלות</div>
+                          <div className="text-lg font-extrabold text-slate-900">
+                            {formatILS(profileDualTotals.totalCost)}
+                          </div>
+                        </div>
+                        <div className="h-8 w-px bg-[#E8D5BE]" />
+                        <div>
+                          <div className="text-[11px] font-bold text-slate-500">סה״כ לפי מחיר הזמנה מוקדמת</div>
+                          <div className="text-lg font-extrabold text-amber-900">
+                            {formatILS(profileDualTotals.totalPreorder)}
+                          </div>
+                        </div>
+                        <div className="h-8 w-px bg-[#E8D5BE]" />
+                      </>
+                    ) : (
+                      <div>
+                        <div className="text-[11px] font-bold text-slate-500">סה״כ חיובים</div>
+                        <div className="text-lg font-extrabold text-slate-900">
+                          {formatILS(profileDualTotals.totalBilled)}
+                        </div>
+                      </div>
+                    )}
+                    <div>
+                      <div className="text-[11px] font-bold text-slate-500">שולם בפועל</div>
+                      <div className="text-lg font-extrabold text-emerald-700">
+                        {formatILS(profileDualTotals.totalPaid)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setPayOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white text-xs font-extrabold"
+                  >
+                    <CreditCard className="w-3.5 h-3.5" />
+                    <span>+ תיעוד תשלום</span>
+                  </button>
+                </div>
+
+                <div className="bg-white rounded-3xl border border-[#E8D5BE] overflow-hidden">
+                  <div className="px-4 py-3 border-b border-[#F1E6D8] text-xs font-extrabold text-slate-700">
+                    תנועות תשלום ({profileLedger?.transactions.length ?? 0})
+                  </div>
+                  {!profileLedger || profileLedger.transactions.length === 0 ? (
+                    <div className="p-8 text-center text-xs text-slate-400">
+                      טרם תועדו תשלומים בכרטסת זו.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-[#F3E9DC] text-xs tabular-nums">
+                      {profileLedger.transactions.map((t) => (
+                        <div key={t.id} className="px-4 py-3 flex items-center justify-between gap-2">
+                          <div>
+                            <span className="font-bold text-slate-900">{t.date}</span>
+                            <span className="text-slate-400 mx-1.5">·</span>
+                            <span className="text-slate-600">
+                              {PAYMENT_METHOD_LABELS[t.payment_method] || t.payment_method}
+                            </span>
+                            {t.notes && <span className="text-slate-500 mr-1.5">({t.notes})</span>}
+                          </div>
+                          <span className="font-extrabold text-emerald-700">
+                            +{formatILS(t.amount)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
-            {/* פעולות מהירות */}
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setDetailUser(null);
-                  setQuickOrderOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-xs font-extrabold"
-              >
-                <ShoppingBag className="w-3.5 h-3.5" />
-                <span>הזמנה חדשה</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const target = detailUser;
-                  setDetailUser(null);
-                  openEdit(target);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8D5BE] bg-white hover:bg-[#FAF6F0] text-slate-800 text-xs font-bold"
-              >
-                <Edit3 className="w-3.5 h-3.5" />
-                <span>עריכה</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPayUser(detailUser);
-                  setPayAmount(detailUser.balance < 0 ? String(Math.abs(detailUser.balance)) : '');
-                  setPayMethod('paybox');
-                  setPayNotes('');
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-bold"
-              >
-                <CreditCard className="w-3.5 h-3.5" />
-                <span>רישום תשלום</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setDeleteTarget(detailUser)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>מחיקה</span>
-              </button>
-            </div>
-
-            {/* היסטוריית הזמנות קומפקטית */}
-            <div className="space-y-1.5">
-              <div className="text-xs font-extrabold text-slate-700">
-                היסטוריית הזמנות ({detailOrders.length})
-              </div>
-              {detailOrders.length === 0 ? (
-                <div className="text-xs text-slate-400 py-3 text-center border border-[#EFE4D6] rounded-xl">
-                  אין הזמנות רשומות.
-                </div>
-              ) : (
-                <div className="border border-[#E8D5BE] rounded-xl divide-y divide-[#F1E6D8] max-h-56 overflow-y-auto">
-                  {detailOrders.map((o) => (
-                    <div
-                      key={o.id}
-                      className="px-3 py-2 flex items-center justify-between gap-2 text-xs tabular-nums"
-                    >
-                      <div className="min-w-0">
-                        <span className="font-bold text-slate-900">#{o.id}</span>
-                        <span className="text-slate-500 mx-1.5">·</span>
-                        <span className="text-slate-600">{formatFridayLabel(o.friday_date)}</span>
-                      </div>
-                      <div className="shrink-0 flex items-center gap-2">
-                        <span className="font-extrabold text-slate-900">{formatILS(o.total_amount)}</span>
-                        <span
-                          className={
-                            o.paid_amount >= o.total_amount && o.total_amount > 0
-                              ? 'text-emerald-700 font-bold'
-                              : 'text-slate-500'
-                          }
-                        >
-                          (שולם {formatILS(o.paid_amount)})
-                        </span>
-                      </div>
+            {/* לשונית 3: הגדרות */}
+            {profileTab === 'settings' && (
+              <div className="space-y-4">
+                <form
+                  onSubmit={(e) => void handleSaveForm(e, selectedUser)}
+                  className="bg-white rounded-3xl border border-[#E8D5BE] p-4 sm:p-5 space-y-4"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">שם מלא</label>
+                      <input
+                        type="text"
+                        required
+                        value={form.name}
+                        onChange={(e) => setForm({ ...form, name: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm font-bold"
+                      />
                     </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-      </BottomSheet>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">טלפון</label>
+                      <input
+                        type="tel"
+                        dir="ltr"
+                        value={form.phone}
+                        onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm tabular-nums"
+                      />
+                    </div>
+                  </div>
 
-      {/* מודאל יצירה / עריכת משתמש */}
-      <BottomSheet
-        open={formOpen}
-        onClose={() => setFormOpen(false)}
-        title={editingUser ? `עריכת ${editingUser.name}` : 'משתמש חדש'}
-        maxWidthClass="md:max-w-lg"
-      >
-        <form onSubmit={handleSaveUser} noValidate className="space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div>
-              <label className="block text-xs font-bold text-slate-600 mb-1">שם מלא *</label>
-              <input
-                type="text"
-                required
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-                className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm font-semibold"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-600 mb-1">טלפון (אופציונלי)</label>
-              <input
-                type="tel"
-                inputMode="tel"
-                dir="ltr"
-                value={form.phone}
-                onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                placeholder="050-0000000"
-                className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm tabular-nums"
-              />
-            </div>
-          </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">תפקיד במערכת</label>
+                      <select
+                        value={form.role}
+                        onChange={(e) => setForm({ ...form, role: e.target.value as UserRole })}
+                        className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm"
+                      >
+                        <option value="customer">לקוח</option>
+                        <option value="supplier">ספק</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">סוג לקוח / משלם</label>
+                      <select
+                        value={form.customer_type}
+                        onChange={(e) =>
+                          setForm({ ...form, customer_type: e.target.value as '' | CustomerType })
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm"
+                      >
+                        <option value="">
+                          אוטומטי ({CUSTOMER_TYPE_LABELS[deriveCustomerType(selectedUser, orderCountsByUser.get(selectedUser.id) || 0)]})
+                        </option>
+                        {CUSTOMER_TYPE_ORDER.map((ct) => (
+                          <option key={ct} value={ct}>
+                            {CUSTOMER_TYPE_LABELS[ct]}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">יתרה (₪)</label>
+                      <input
+                        type="number"
+                        step="any"
+                        dir="ltr"
+                        value={form.balance}
+                        onChange={(e) => setForm({ ...form, balance: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm tabular-nums"
+                      />
+                    </div>
+                  </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
-            <div>
-              <label className="block text-xs font-bold text-slate-600 mb-1">סוג</label>
-              <select
-                value={form.role}
-                onChange={(e) => setForm({ ...form, role: e.target.value as UserRole })}
-                className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm"
-              >
-                <option value="customer">לקוח</option>
-                <option value="supplier">ספק</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-600 mb-1">יתרה (₪)</label>
-              <input
-                type="number"
-                step="any"
-                dir="ltr"
-                value={form.balance}
-                onChange={(e) => setForm({ ...form, balance: e.target.value })}
-                className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm tabular-nums"
-              />
-            </div>
-          </div>
-
-          {/* שכבת הנחת מנהל / סבסוד קבוע — שמורה בכרטיס הלקוח בלבד */}
-          <div className="p-3 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-2.5">
-            <div>
-              <div className="text-xs font-extrabold text-amber-950">
-                שכבת הנחת מנהל / סבסוד קבוע
-              </div>
-              <div className="text-[11px] text-amber-800">
-                נשמר בכרטיס הלקוח בלבד ומוחל אוטומטית בהזמנותיו — אינו משנה את המחירון הכללי.
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="block text-xs font-bold text-amber-950 mb-1">הנחה באחוזים (%)</label>
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  step="any"
-                  dir="ltr"
-                  value={form.discount_percent}
-                  onChange={(e) => setForm({ ...form, discount_percent: e.target.value })}
-                  className="w-full px-2.5 py-2 rounded-xl border border-amber-300 bg-white text-left text-sm font-bold tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-amber-950 mb-1">הנחה בסכום קבוע (₪)</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  dir="ltr"
-                  value={form.fixed_discount}
-                  onChange={(e) => setForm({ ...form, fixed_discount: e.target.value })}
-                  className="w-full px-2.5 py-2 rounded-xl border border-amber-300 bg-white text-left text-sm font-bold tabular-nums"
-                />
-              </div>
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-amber-950 mb-1">הערת הנחה / סבסוד קבוע</label>
-              <input
-                type="text"
-                value={form.discount_note}
-                onChange={(e) => setForm({ ...form, discount_note: e.target.value })}
-                placeholder="לדוגמה: לקוח קבוע / סבסוד משפחתי"
-                className="w-full px-3 py-1.5 rounded-xl border border-amber-300 bg-white text-xs font-semibold"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold text-slate-600 mb-1">הערות כלליות</label>
-            <input
-              type="text"
-              value={form.notes}
-              onChange={(e) => setForm({ ...form, notes: e.target.value })}
-              className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm"
-            />
-          </div>
-
-          {products.length > 0 && (
-            <div className="border border-[#E8D5BE] rounded-xl overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setShowCustomPrices((v) => !v)}
-                className="w-full px-3 py-2 bg-[#FAF6F0] flex items-center justify-between text-xs font-bold text-slate-700"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <Tag className="w-3.5 h-3.5 text-[#C85A17]" />
-                  <span>מחירים מותאמים אישית</span>
-                </span>
-                <span>{showCustomPrices ? 'הסתר' : 'פתח'}</span>
-              </button>
-              {showCustomPrices && (
-                <div className="p-2.5 max-h-44 overflow-y-auto divide-y divide-[#F3E9DC]">
-                  {products.map((p) => (
-                    <div key={p.id} className="py-1.5 flex items-center justify-between gap-2 text-xs">
-                      <span className="font-semibold text-slate-800 truncate">{p.name}</span>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">הנחה (%)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="any"
+                        dir="ltr"
+                        value={form.discount_percent}
+                        onChange={(e) => setForm({ ...form, discount_percent: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">הנחה קבועה (₪)</label>
                       <input
                         type="number"
                         min="0"
                         step="any"
                         dir="ltr"
-                        placeholder={String(form.role === 'supplier' ? p.supplier_price : p.preorder_price)}
-                        value={form.custom_prices[p.id] ?? ''}
-                        onChange={(e) =>
-                          setForm({
-                            ...form,
-                            custom_prices: { ...form.custom_prices, [p.id]: e.target.value },
-                          })
-                        }
-                        className="w-20 px-2 py-1 rounded-lg border border-[#E8D5BE] text-left tabular-nums font-bold"
+                        value={form.fixed_discount}
+                        onChange={(e) => setForm({ ...form, fixed_discount: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm tabular-nums"
                       />
                     </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+                    <div className="col-span-2 sm:col-span-1">
+                      <label className="block text-xs font-bold text-slate-600 mb-1">הערות</label>
+                      <input
+                        type="text"
+                        value={form.notes}
+                        onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm"
+                      />
+                    </div>
+                  </div>
 
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => setFormOpen(false)}
-              className="px-4 py-2 rounded-xl border border-[#E8D5BE] text-xs font-bold text-slate-700"
-            >
-              ביטול
-            </button>
-            <button
-              type="submit"
-              disabled={savingUser}
-              className="px-5 py-2 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-60 text-white text-xs font-extrabold"
-            >
-              {savingUser ? 'שומר...' : 'שמור'}
-            </button>
-          </div>
-        </form>
-      </BottomSheet>
+                  {products.length > 0 && (
+                    <div className="border border-[#E8D5BE] rounded-2xl overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => setShowCustomPrices((v) => !v)}
+                        className="w-full px-3.5 py-2.5 bg-[#FAF6F0] flex items-center justify-between text-xs font-bold text-slate-700"
+                      >
+                        <span>מחירון מותאם אישית (אופציונלי)</span>
+                        <span>{showCustomPrices ? 'הסתר' : 'הצג'}</span>
+                      </button>
+                      {showCustomPrices && (
+                        <div className="p-3 grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto">
+                          {products.map((p) => (
+                            <div key={p.id} className="flex items-center justify-between gap-2 text-xs">
+                              <span className="truncate font-semibold text-slate-700">{p.name}</span>
+                              <input
+                                type="number"
+                                min="0"
+                                step="any"
+                                dir="ltr"
+                                placeholder={String(form.role === 'supplier' ? p.supplier_price : p.preorder_price)}
+                                value={form.custom_prices[p.id] ?? ''}
+                                onChange={(e) =>
+                                  setForm({
+                                    ...form,
+                                    custom_prices: { ...form.custom_prices, [p.id]: e.target.value },
+                                  })
+                                }
+                                className="w-20 px-2 py-1 rounded-lg border border-[#E8D5BE] text-left tabular-nums"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
-      {/* מודאל אישור מחיקת משתמש */}
-      {deleteTarget && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          onClick={() => !deleting && setDeleteTarget(null)}
-        >
-          <div
-            className="max-w-xs w-full bg-white rounded-2xl border border-red-200 shadow-card p-5 space-y-3 text-center"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="w-10 h-10 rounded-full bg-red-100 text-red-600 flex items-center justify-center mx-auto">
-              <AlertTriangle className="w-5 h-5" />
-            </div>
-            <h3 className="text-base font-extrabold text-slate-900">
-              האם למחוק את {deleteTarget.name}?
-            </h3>
-            {(deleteImpact.openDebt > 0 || deleteImpact.activeCount > 0) ? (
-              <p className="text-xs text-red-700 font-bold bg-red-50 border border-red-200 rounded-xl p-2.5 leading-relaxed">
-                זהירות: קיים חוב של {formatILS(deleteImpact.openDebt)} ו-{deleteImpact.activeCount} הזמנות פתוחות. המחיקה תסיר את המשתמש ונתוניו ותסנכרן לענן.
-              </p>
-            ) : (
-              <p className="text-xs text-slate-600">
-                המשתמש יוסר לצמיתות מהרשימה ומהענן.
-              </p>
+                  <div className="flex items-center justify-between pt-2 border-t border-[#F1E6D8]">
+                    <button
+                      type="button"
+                      onClick={() => setDeleteConfirmOpen(true)}
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold text-red-600 hover:bg-red-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>מחק איש קשר</span>
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingUser}
+                      className="px-5 py-2.5 rounded-xl bg-[#1E242B] hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-extrabold"
+                    >
+                      {savingUser ? 'שומר...' : 'שמור הגדרות'}
+                    </button>
+                  </div>
+                </form>
+
+                {/* אם הוא ספק/משלם — ניהול קבוצות מארזים מסובסדים ישירות תחת הגדרותיו */}
+                {isPayer && (
+                  <SubsidizedGroupsWorkspace
+                    fridayDate={getActiveWeekRange().fridayDate}
+                    products={products}
+                    users={users}
+                    orders={orders.filter((o) => o.order_type === 'charity')}
+                    allOrders={orders.filter((o) => o.order_type === 'charity')}
+                    entities={subsidizedOverview?.entities || []}
+                    overviewPayments={subsidizedOverview?.payments || []}
+                    fixedPayer={{ id: selectedUser.id, name: selectedUser.name }}
+                    onRefresh={async () => {
+                      await Promise.all([loadData(), loadSelectedProfile(selectedUser.id)]);
+                    }}
+                    onToast={showToast}
+                    onError={setError}
+                  />
+                )}
+              </div>
             )}
-            <div className="grid grid-cols-2 gap-2 pt-1">
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={() => setDeleteTarget(null)}
-                className="py-2 rounded-xl border border-[#E8D5BE] bg-[#FAF6F0] text-slate-700 font-bold text-xs"
-              >
-                ביטול
-              </button>
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={handleConfirmDelete}
-                className="py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white font-extrabold text-xs"
-              >
-                {deleting ? 'מוחק...' : 'כן, מחק'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
 
-      {/* מודאל רישום תשלום */}
-      <BottomSheet
-        open={Boolean(payUser)}
-        onClose={() => setPayUser(null)}
-        title={payUser ? `רישום תשלום — ${payUser.name}` : ''}
-        maxWidthClass="md:max-w-sm"
-      >
-        {payUser && (
+        {/* מודאל תיעוד תשלום */}
+        <BottomSheet
+          open={payOpen}
+          onClose={() => setPayOpen(false)}
+          title={`תיעוד תשלום — ${selectedUser.name}`}
+          maxWidthClass="md:max-w-md"
+        >
           <form onSubmit={handleRecordPayment} className="space-y-3">
             <div>
               <label className="block text-xs font-bold text-slate-600 mb-1">סכום (₪)</label>
               <input
                 type="number"
-                step="any"
-                min="0.01"
                 required
+                min="0.01"
+                step="any"
                 dir="ltr"
                 value={payAmount}
                 onChange={(e) => setPayAmount(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] text-left tabular-nums font-bold"
+                className="w-full px-3 py-2.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-base font-extrabold tabular-nums"
               />
             </div>
             <div>
@@ -929,11 +896,11 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
               <select
                 value={payMethod}
                 onChange={(e) => setPayMethod(e.target.value as PaymentMethod)}
-                className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE]"
+                className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm font-bold"
               >
-                {(['cash', 'paybox', 'transfer'] as const).map((pm) => (
-                  <option key={pm} value={pm}>
-                    {PAYMENT_METHOD_LABELS[pm]}
+                {Object.entries(PAYMENT_METHOD_LABELS).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v}
                   </option>
                 ))}
               </select>
@@ -944,96 +911,311 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
                 type="text"
                 value={payNotes}
                 onChange={(e) => setPayNotes(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] text-sm"
+                placeholder="אופציונלי"
+                className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm"
               />
             </div>
-            <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="submit"
+              className="w-full py-2.5 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white text-sm font-extrabold"
+            >
+              שמור תשלום
+            </button>
+          </form>
+        </BottomSheet>
+
+        {/* מודאל הזמנה חדשה */}
+        <QuickAdminOrderModal
+          open={quickOrderOpen}
+          onClose={() => setQuickOrderOpen(false)}
+          initialCustomer={selectedUser}
+          onOrderSaved={() => {
+            setQuickOrderOpen(false);
+            void Promise.all([loadData(), loadSelectedProfile(selectedUser.id)]);
+          }}
+        />
+
+        {/* אישור מחיקה */}
+        <BottomSheet
+          open={deleteConfirmOpen}
+          onClose={() => setDeleteConfirmOpen(false)}
+          title="מחיקת איש קשר"
+          maxWidthClass="md:max-w-sm"
+        >
+          <div className="space-y-4">
+            <p className="text-xs text-slate-600">
+              למחוק את <strong>{selectedUser.name}</strong> מספר הלקוחות?
+            </p>
+            <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setPayUser(null)}
+                onClick={() => setDeleteConfirmOpen(false)}
                 className="px-4 py-2 rounded-xl border border-[#E8D5BE] text-xs font-bold"
               >
                 ביטול
               </button>
               <button
-                type="submit"
-                className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold"
+                type="button"
+                disabled={deleting}
+                onClick={() => void handleDeleteSelected()}
+                className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-extrabold"
               >
-                רשום תשלום
+                {deleting ? 'מוחק...' : 'מחק'}
               </button>
             </div>
-          </form>
-        )}
-      </BottomSheet>
-
-      <QuickAdminOrderModal
-        open={quickOrderOpen}
-        onClose={() => setQuickOrderOpen(false)}
-        onOrderSaved={() => void loadData()}
-      />
-
-      {/* חלונית פרטי גוף מסובסד / כולל */}
-      <BottomSheet
-        open={Boolean(detailEntity)}
-        onClose={() => setDetailEntity(null)}
-        title={detailEntity ? detailEntity.name : ''}
-        subtitle="גוף מסובסד / כולל"
-        maxWidthClass="md:max-w-md"
-      >
-        {detailEntity && (
-          <div className="space-y-3 text-xs tabular-nums">
-            <div className="grid grid-cols-2 gap-2">
-              <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE]">
-                <div className="text-slate-500">טלפון</div>
-                <div className="font-bold text-slate-900 mt-0.5" dir="ltr">
-                  {detailEntity.phone || 'לא הוזן'}
-                </div>
-              </div>
-              <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE]">
-                <div className="text-slate-500">כמות הזמנות</div>
-                <div className="font-extrabold text-slate-900 mt-0.5">{detailEntity.total_orders}</div>
-              </div>
-              <div className="p-2.5 rounded-xl bg-white border border-[#E8D5BE]">
-                <div className="text-slate-500">סה״כ מוצרים</div>
-                <div className="font-extrabold text-slate-900 mt-0.5">{detailEntity.total_units} יח׳</div>
-              </div>
-              <div className="p-2.5 rounded-xl bg-white border border-[#E8D5BE]">
-                <div className="text-slate-500">סה״כ עלות / שולם</div>
-                <div className="font-extrabold text-purple-800 mt-0.5">
-                  {formatILS(detailEntity.total_cost)} / {formatILS(detailEntity.total_paid)}
-                </div>
-              </div>
-            </div>
-            {detailEntity.notes && (
-              <div className="p-2.5 rounded-xl bg-[#FDFBF7] border border-[#EFE4D6] text-slate-700">
-                {detailEntity.notes}
-              </div>
-            )}
           </div>
-        )}
-      </BottomSheet>
+        </BottomSheet>
+      </div>
+    );
+  }
 
-      {/* חלונית פרטי המאפייה */}
-      <BottomSheet
-        open={detailBakeryOpen}
-        onClose={() => setDetailBakeryOpen(false)}
-        title={bakeryContact.name}
-        subtitle="ספק רכש — המאפייה"
-        maxWidthClass="md:max-w-md"
-      >
-        <div className="space-y-2.5 text-xs">
-          <div className="p-3 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE]">
-            <div className="text-slate-500">טלפון מאפייה</div>
-            <div className="font-bold text-slate-900 mt-0.5 tabular-nums" dir="ltr">
-              {bakeryContact.phone || 'לא הוזן'}
-            </div>
+  // =========================================================================
+  // רמה 1: רשימת בלוקים נקייה (מבט-על) — חיפוש + 3 לשוניות סינון בלבד
+  // =========================================================================
+  return (
+    <div className="space-y-4">
+      {showHeader && (
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="font-serif text-2xl sm:text-3xl font-bold text-slateink-800">
+              לקוחות וספקים
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              לחץ על כל בלוק כדי לפתוח תיק מלא (הזמנות, כרטסת ותשלומים, הגדרות).
+            </p>
           </div>
-          {bakeryContact.notes && (
-            <div className="p-3 rounded-xl bg-[#FDFBF7] border border-[#EFE4D6] text-slate-700">
-              {bakeryContact.notes}
-            </div>
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white text-xs font-extrabold"
+          >
+            <Plus className="w-4 h-4" />
+            <span>חדש</span>
+          </button>
+        </div>
+      )}
+
+      {toast && (
+        <div className="px-4 py-2.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-bold">
+          {toast}
+        </div>
+      )}
+      {error && (
+        <div className="px-4 py-2.5 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold">
+          {error}
+        </div>
+      )}
+
+      {/* שורת חיפוש + 3 לשוניות סינון בלבד */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div className="relative flex-1 max-w-md">
+          <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="חיפוש לפי שם או טלפון..."
+            className="w-full pr-9 pl-3 py-2.5 rounded-2xl border border-[#E8D5BE] bg-white text-sm focus:border-[#C85A17] focus:outline-none"
+          />
+        </div>
+
+        <div className="flex items-center gap-2 justify-between sm:justify-end">
+          <div className="inline-flex items-center bg-white p-1 rounded-2xl border border-[#E8D5BE] gap-1">
+            {(
+              [
+                ['all', `הכל (${counts.all})`],
+                ['customers', `לקוחות (${counts.customers})`],
+                ['suppliers_payers', `ספקים ומשלמים (${counts.suppliersPayers})`],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setDirTab(key)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition-colors ${
+                  dirTab === key
+                    ? 'bg-[#1E242B] text-white'
+                    : 'text-slate-600 hover:bg-[#FAF6F0]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {!showHeader && (
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white text-xs font-extrabold shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>חדש</span>
+            </button>
           )}
         </div>
+      </div>
+
+      {/* רשימת בלוקים לבנים נקיים */}
+      {loading ? (
+        <div className="py-12 text-center text-xs text-slate-400">טוען רשימה...</div>
+      ) : filteredUsers.length === 0 ? (
+        <div className="bg-white rounded-3xl border border-[#E8D5BE] py-10 px-4 text-center text-xs text-slate-400">
+          לא נמצאו רשומות תואמות.
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {filteredUsers.map((u) => {
+            const sum = userSummaryMap.get(u.id) || {
+              activeCount: 0,
+              toPay: 0,
+              paid: 0,
+              orderTotal: 0,
+              isPayer: false,
+            };
+            const balance = Number(u.balance) || 0;
+
+            return (
+              <button
+                key={u.id}
+                type="button"
+                onClick={() => {
+                  setSelectedUserId(u.id);
+                  setProfileTab('orders');
+                }}
+                className="w-full text-right bg-white rounded-2xl border border-[#E8D5BE] hover:border-slate-400 hover:shadow-sm transition-all p-4 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-extrabold text-sm sm:text-base text-slate-900 truncate">
+                      {u.name}
+                    </span>
+                    {sum.activeCount > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-900 shrink-0 tabular-nums">
+                        <ShoppingBag className="w-3 h-3" />
+                        <span>{sum.activeCount} פעילות</span>
+                      </span>
+                    )}
+                  </div>
+
+                  {sum.isPayer && (
+                    <span
+                      className={`text-xs font-extrabold tabular-nums shrink-0 ${
+                        balance > 0
+                          ? 'text-emerald-700'
+                          : balance < 0
+                          ? 'text-red-600'
+                          : 'text-slate-400'
+                      }`}
+                    >
+                      {balance > 0
+                        ? `זכות ${formatILS(balance)}`
+                        : balance < 0
+                        ? `חובה ${formatILS(Math.abs(balance))}`
+                        : 'מאוזן'}
+                    </span>
+                  )}
+                </div>
+
+                {/* שורת סכומים נקייה — ללא כפתורים דחוסים */}
+                <div className="flex items-center justify-between gap-3 text-xs text-slate-500 tabular-nums pt-1 border-t border-[#F6EFE6]">
+                  {sum.isPayer ? (
+                    <>
+                      <span>
+                        סכום הזמנות:{' '}
+                        <strong className="text-slate-900">{formatILS(sum.orderTotal)}</strong>
+                      </span>
+                      <span>
+                        {CUSTOMER_TYPE_LABELS[getEffectiveCustomerType(u, orderCountsByUser.get(u.id) || 0)]}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span>
+                        לתשלום:{' '}
+                        <strong className={sum.toPay > 0 ? 'text-red-600' : 'text-slate-900'}>
+                          {formatILS(sum.toPay)}
+                        </strong>
+                      </span>
+                      <span>
+                        שולם: <strong className="text-emerald-700">{formatILS(sum.paid)}</strong>
+                      </span>
+                    </>
+                  )}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* מודאל הוספת לקוח / ספק חדש */}
+      <BottomSheet
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title="הוספת לקוח / ספק חדש"
+        maxWidthClass="md:max-w-md"
+      >
+        <form onSubmit={(e) => void handleSaveForm(e, null)} className="space-y-3">
+          <div>
+            <label className="block text-xs font-bold text-slate-600 mb-1">שם מלא *</label>
+            <input
+              type="text"
+              required
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm font-bold"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-slate-600 mb-1">טלפון</label>
+            <input
+              type="tel"
+              dir="ltr"
+              value={form.phone}
+              onChange={(e) => setForm({ ...form, phone: e.target.value })}
+              placeholder="050-0000000"
+              className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm tabular-nums"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1">תפקיד</label>
+              <select
+                value={form.role}
+                onChange={(e) => setForm({ ...form, role: e.target.value as UserRole })}
+                className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm"
+              >
+                <option value="customer">לקוח</option>
+                <option value="supplier">ספק</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1">סוג לקוח</label>
+              <select
+                value={form.customer_type}
+                onChange={(e) =>
+                  setForm({ ...form, customer_type: e.target.value as '' | CustomerType })
+                }
+                className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm"
+              >
+                <option value="">אוטומטי (קבוע מהזמנה 2)</option>
+                {CUSTOMER_TYPE_ORDER.map((ct) => (
+                  <option key={ct} value={ct}>
+                    {CUSTOMER_TYPE_LABELS[ct]}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <button
+            type="submit"
+            disabled={savingUser}
+            className="w-full py-2.5 rounded-xl bg-[#1E242B] hover:bg-slate-800 disabled:opacity-50 text-white text-sm font-extrabold"
+          >
+            {savingUser ? 'שומר...' : 'שמור'}
+          </button>
+        </form>
       </BottomSheet>
     </div>
   );

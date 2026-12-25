@@ -323,15 +323,32 @@ function mergeRemoteAndLocalMainDb(
     const baseDb = preferLocalBase ? localDb : remoteDb;
     const secondaryDb = preferLocalBase ? remoteDb : localDb;
 
-    const baseOrders: Array<{ id: number }> = Array.isArray(baseDb.orders) ? [...baseDb.orders] : [];
-    const baseOrderIds = new Set(baseOrders.map((o) => String(o.id)));
-    const secOrders: Array<{ id: number }> = Array.isArray(secondaryDb.orders)
+    const getOrderTs = (o: Record<string, unknown>): number => {
+      const raw = String(o.updated_at || o.cancelled_at || o.created_at || '');
+      const parsed = raw ? Date.parse(raw) : NaN;
+      return Number.isFinite(parsed) ? parsed : 0;
+    };
+
+    const permanentlyDeletedIds = new Set<string>();
+    for (const src of [baseDb.deleted_order_notices, secondaryDb.deleted_order_notices]) {
+      if (Array.isArray(src)) {
+        for (const n of src) if (n && n.id != null) permanentlyDeletedIds.add(String(n.id));
+      }
+    }
+
+    const baseOrders: Array<Record<string, unknown> & { id: number }> = (
+      Array.isArray(baseDb.orders) ? baseDb.orders : []
+    ).filter((o: { id: number }) => !permanentlyDeletedIds.has(String(o.id)));
+    const baseOrderIdxById = new Map<string, number>();
+    baseOrders.forEach((o, idx) => baseOrderIdxById.set(String(o.id), idx));
+
+    const secOrders: Array<Record<string, unknown> & { id: number }> = Array.isArray(secondaryDb.orders)
       ? secondaryDb.orders
       : [];
 
-    const baseItems: Array<{ id: number; order_id: number }> = Array.isArray(baseDb.order_items)
-      ? [...baseDb.order_items]
-      : [];
+    let baseItems: Array<{ id: number; order_id: number }> = (
+      Array.isArray(baseDb.order_items) ? baseDb.order_items : []
+    ).filter((it: { order_id: number }) => !permanentlyDeletedIds.has(String(it.order_id)));
     const secItems: Array<{ id: number; order_id: number }> = Array.isArray(
       secondaryDb.order_items
     )
@@ -339,12 +356,27 @@ function mergeRemoteAndLocalMainDb(
       : [];
 
     for (const ord of secOrders) {
-      if (!baseOrderIds.has(String(ord.id))) {
+      const idStr = String(ord.id);
+      if (permanentlyDeletedIds.has(idStr)) continue;
+      const existingIdx = baseOrderIdxById.get(idStr);
+      if (existingIdx === undefined) {
+        baseOrderIdxById.set(idStr, baseOrders.length);
         baseOrders.push(ord);
-        baseOrderIds.add(String(ord.id));
         for (const it of secItems) {
-          if (String(it.order_id) === String(ord.id)) {
+          if (String(it.order_id) === idStr) {
             baseItems.push(it);
+          }
+        }
+      } else {
+        // מיזוג לפי חותמת זמן עדכנית יותר (Last-Write-Wins ברמת הזמנה) — מונע דריסת סטטוס/עריכה חדשים בגרסה ישנה
+        const secTs = getOrderTs(ord);
+        const baseTs = getOrderTs(baseOrders[existingIdx]);
+        if (secTs > baseTs) {
+          baseOrders[existingIdx] = ord;
+          const replacementItems = secItems.filter((it) => String(it.order_id) === idStr);
+          if (replacementItems.length > 0) {
+            baseItems = baseItems.filter((it) => String(it.order_id) !== idStr);
+            baseItems.push(...replacementItems);
           }
         }
       }
@@ -419,6 +451,7 @@ function mergeRemoteAndLocalMainDb(
 }
 
 let pushTimeoutId: ReturnType<typeof setTimeout> | null = null;
+let pendingPushAfterSync = false;
 let isSyncInProgress = false;
 let isApplyingRemoteData = false;
 let hasCompletedStartupAttempt = false;
@@ -509,6 +542,10 @@ export async function pushLocalStateToCloud(options?: {
     }
     setSyncStatus({ state: 'synced', lastSyncedAt: nowIso, lastError: null });
     isSyncInProgress = false;
+    if (pendingPushAfterSync) {
+      pendingPushAfterSync = false;
+      scheduleCloudPush(true);
+    }
     return true;
   } catch (err) {
     isSyncInProgress = false;
@@ -525,7 +562,12 @@ export async function pushLocalStateToCloud(options?: {
  * Case 2: Debounced (1.5s) push triggered ONLY by explicit user write actions.
  */
 export function scheduleCloudPush(immediate = false): void {
-  if (isApplyingRemoteData || isSyncInProgress || circuitBreakerTripped) {
+  if (isApplyingRemoteData || circuitBreakerTripped) {
+    return;
+  }
+  if (isSyncInProgress) {
+    // לא מאבדים עדכון מקומי שבוצע בזמן סנכרון פעיל — מתזמנים דחיפה מיד עם סיומו
+    pendingPushAfterSync = true;
     return;
   }
   try {
@@ -543,7 +585,7 @@ export function scheduleCloudPush(immediate = false): void {
   }
   pushTimeoutId = setTimeout(() => {
     pushTimeoutId = null;
-    void pushLocalStateToCloud();
+    void pushLocalStateToCloud({ mergeWithRemoteFirst: true });
   }, 1500);
 }
 
@@ -616,6 +658,10 @@ export async function syncWithCloudOnStartupOrPoll(isManual = false): Promise<bo
       lastError: null,
     });
     isSyncInProgress = false;
+    if (pendingPushAfterSync) {
+      pendingPushAfterSync = false;
+      scheduleCloudPush(true);
+    }
     return true;
   } catch (err) {
     isSyncInProgress = false;
@@ -671,7 +717,10 @@ export async function ensureInitialCloudHydration(forceFresh = false): Promise<b
  * רענון שקט מהענן בחזרה ללשונית/אפליקציה (visibilitychange / focus) עם Cooldown של 6 שניות למניעת עומס.
  */
 export async function pullLatestCloudStateSilently(): Promise<boolean> {
-  if (isSyncInProgress || circuitBreakerTripped) return false;
+  // מניעת דריסת שינוי מקומי שעדיין בתור לדחיפה לענן (debounce / pending push)
+  if (isSyncInProgress || circuitBreakerTripped || pushTimeoutId !== null || pendingPushAfterSync) {
+    return false;
+  }
   const now = Date.now();
   if (now - lastSilentPullAt < 6000) return false;
   lastSilentPullAt = now;
@@ -692,6 +741,10 @@ export async function pullLatestCloudStateSilently(): Promise<boolean> {
       lastError: null,
     });
     isSyncInProgress = false;
+    if (pendingPushAfterSync) {
+      pendingPushAfterSync = false;
+      scheduleCloudPush(true);
+    }
     return true;
   } catch {
     isSyncInProgress = false;

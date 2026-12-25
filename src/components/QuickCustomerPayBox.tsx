@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
-import { Copy, Check, Banknote, Building2 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Copy, Check, Banknote, Building2, Loader2 } from 'lucide-react';
 import { formatILS } from '../lib/format';
 import { loadStorefrontConfig } from '../lib/storefrontConfig';
+import { ensureInitialCloudHydration } from '../lib/supabaseSync';
+import { apiFetch } from '../lib/api';
 
 export type CustomerPaymentChoice = 'prepay' | 'cash_pickup';
 export type PrepayMethod = 'bit' | 'paybox' | 'bank_transfer' | null;
@@ -23,11 +25,54 @@ export function QuickCustomerPayBox({
   prepayMethod,
   onPrepayMethodChange,
 }: QuickCustomerPayBoxProps) {
-  const [cfg] = useState(() => loadStorefrontConfig());
+  const [cfg, setCfg] = useState(() => loadStorefrontConfig());
+  const [settingsPhone, setSettingsPhone] = useState('');
+  const [hydratingPhone, setHydratingPhone] = useState(() => !loadStorefrontConfig().paymentPhone);
   const [internalChoice, setInternalChoice] = useState<CustomerPaymentChoice>('prepay');
   const [internalPrepayMethod, setInternalPrepayMethod] = useState<PrepayMethod>(null);
   const [copied, setCopied] = useState(false);
   const [copyToast, setCopyToast] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    const refreshFromLocalAndCloud = async () => {
+      try {
+        await ensureInitialCloudHydration();
+      } catch {
+        // ignore
+      }
+      if (!active) return;
+      const fresh = loadStorefrontConfig();
+      setCfg(fresh);
+      if (!fresh.paymentPhone) {
+        try {
+          const sf = await apiFetch<{ order_phone?: string; admin_whatsapp_phone?: string }>(
+            '/api/public/storefront'
+          );
+          if (active) {
+            setSettingsPhone(String(sf.order_phone || sf.admin_whatsapp_phone || '').trim());
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (active) setHydratingPhone(false);
+    };
+    void refreshFromLocalAndCloud();
+    const onSync = () => {
+      if (!active) return;
+      const fresh = loadStorefrontConfig();
+      setCfg(fresh);
+      if (fresh.paymentPhone) setHydratingPhone(false);
+    };
+    window.addEventListener('storage', onSync);
+    window.addEventListener('fsm-cloud-synced', onSync);
+    return () => {
+      active = false;
+      window.removeEventListener('storage', onSync);
+      window.removeEventListener('fsm-cloud-synced', onSync);
+    };
+  }, []);
 
   if (amountToPay <= 0) return null;
 
@@ -44,7 +89,7 @@ export function QuickCustomerPayBox({
     onPrepayMethodChange?.(next);
   };
 
-  const displayPhone = cfg.paymentPhone || '054-2452100';
+  const displayPhone = (cfg.paymentPhone || settingsPhone).trim();
   const cleanPhone = displayPhone.replace(/[^\d]/g, '');
 
   const copyTextSafe = async (text: string) => {
@@ -82,9 +127,11 @@ export function QuickCustomerPayBox({
   const payboxHref = cfg.payboxLink.trim() || 'https://payboxapp.page.link';
 
   const handleOpenApp = async (method: 'bit' | 'paybox', href: string) => {
-    await copyTextSafe(cleanPhone || displayPhone);
     setPrepay(method);
-    triggerCopyToast(`המספר ${displayPhone} הועתק! בחרו 'העברה לפי מספר נייד' והדביקו`);
+    if (displayPhone) {
+      await copyTextSafe(cleanPhone || displayPhone);
+      triggerCopyToast(`המספר ${displayPhone} הועתק! בחרו 'העברה לפי מספר נייד' והדביקו`);
+    }
     window.open(href, '_blank', 'noopener,noreferrer');
   };
 
@@ -151,22 +198,33 @@ export function QuickCustomerPayBox({
         <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#F3E9DC]">
           <span className="text-[11px] font-extrabold text-slate-600">מספר להעברת התשלום:</span>
           <div className="flex items-center gap-1.5">
-            <span className="font-extrabold text-xs text-slate-900 tabular-nums" dir="ltr">
-              {displayPhone}
-            </span>
-            <button
-              type="button"
-              onClick={handleCopyOnly}
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold transition-colors ${
-                copied
-                  ? 'bg-emerald-100 text-emerald-800'
-                  : 'bg-[#FAF6F0] hover:bg-[#F3E9DC] text-slate-700 border border-[#E8D5BE]'
-              }`}
-              title="העתק מספר"
-            >
-              {copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-              <span>{copied ? 'הועתק' : 'העתק'}</span>
-            </button>
+            {hydratingPhone && !displayPhone ? (
+              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500">
+                <Loader2 className="w-3 h-3 animate-spin" />
+                <span>טוען מהענן...</span>
+              </span>
+            ) : displayPhone ? (
+              <>
+                <span className="font-extrabold text-xs text-slate-900 tabular-nums" dir="ltr">
+                  {displayPhone}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCopyOnly}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold transition-colors ${
+                    copied
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-[#FAF6F0] hover:bg-[#F3E9DC] text-slate-700 border border-[#E8D5BE]'
+                  }`}
+                  title="העתק מספר"
+                >
+                  {copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                  <span>{copied ? 'הועתק' : 'העתק'}</span>
+                </button>
+              </>
+            ) : (
+              <span className="text-[11px] font-bold text-amber-700">טרם הוגדר מספר</span>
+            )}
           </div>
         </div>
 

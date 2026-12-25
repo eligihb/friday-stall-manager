@@ -22,25 +22,25 @@ export function getOrderProgressMeta(status: OrderStatus): OrderProgressMeta {
     return {
       percent: 50,
       shortLabel: 'התקבל',
-      rowCls: 'bg-sky-50/85 hover:bg-sky-100/70 border-r-4 border-r-sky-500',
-      barCls: 'bg-sky-500',
-      badgeCls: 'bg-sky-100 text-sky-900',
+      rowCls: 'bg-blue-50/85 hover:bg-blue-100/70 border-r-4 border-r-blue-600',
+      barCls: 'bg-blue-600',
+      badgeCls: 'bg-blue-100 text-blue-900',
     };
   }
   if (status === 'ready') {
     return {
       percent: 75,
-      shortLabel: 'מוכן',
-      rowCls: 'bg-teal-50/85 hover:bg-teal-100/70 border-r-4 border-r-teal-500',
-      barCls: 'bg-teal-500',
-      badgeCls: 'bg-teal-100 text-teal-900',
+      shortLabel: 'מוכן למסירה',
+      rowCls: 'bg-purple-50/85 hover:bg-purple-100/70 border-r-4 border-r-purple-600',
+      barCls: 'bg-purple-600',
+      badgeCls: 'bg-purple-100 text-purple-900',
     };
   }
   if (status === 'delivered') {
     return {
       percent: 100,
       shortLabel: 'נמסר',
-      rowCls: 'bg-emerald-50/85 hover:bg-emerald-100/70 border-r-4 border-r-emerald-500',
+      rowCls: 'bg-emerald-50/85 hover:bg-emerald-100/70 border-r-4 border-r-emerald-600',
       barCls: 'bg-emerald-600',
       badgeCls: 'bg-emerald-100 text-emerald-900',
     };
@@ -49,7 +49,7 @@ export function getOrderProgressMeta(status: OrderStatus): OrderProgressMeta {
   return {
     percent: 25,
     shortLabel: 'ממתין',
-    rowCls: 'bg-amber-50/85 hover:bg-amber-100/70 border-r-4 border-r-amber-400',
+    rowCls: 'bg-amber-50/85 hover:bg-amber-100/70 border-r-4 border-r-amber-500',
     barCls: 'bg-amber-500',
     badgeCls: 'bg-amber-100 text-amber-900',
   };

@@ -1091,7 +1091,7 @@ export function SettingsPage() {
                     disabled={!isSuperAdmin}
                     value={storefrontCfg.paymentPhone}
                     onChange={(e) => setStorefrontCfg({ ...storefrontCfg, paymentPhone: e.target.value })}
-                    placeholder="054-2452100"
+                    placeholder="050-0000000"
                     className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:bg-slate-100 disabled:text-slate-500 text-left text-sm tabular-nums"
                   />
                 </div>

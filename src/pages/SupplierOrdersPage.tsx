@@ -17,6 +17,15 @@ import { apiFetch } from '../lib/api';
 import { downloadCsv } from '../lib/csvExport';
 import { TableExportActions } from '../components/TableExportActions';
 import { isProductActiveForPricingMode } from '../lib/storefrontConfig';
+import { computeOrderCostAndPreorder } from '../lib/pricing';
+import { matchProductFromText } from '../lib/freeTextSubsidizedParser';
+import {
+  formatPackageContentsText,
+  loadRecurringTemplates,
+  parsePackageContentsText,
+  saveRecurringTemplates,
+} from '../lib/subsidizedRecurring';
+import { pushLocalStateToCloud } from '../lib/supabaseSync';
 import { filterUsersByNameOrPhone, getPhoneLast4 } from '../lib/whatsappParser';
 import {
   formatFridayLabel,
@@ -61,7 +70,15 @@ export function SupplierOrdersPage() {
   const { fridayDate: globalFriday, refreshTick } = useFriday();
   const [suppliers, setSuppliers] = useState<User[]>([]);
   const [recentSupplierOrders, setRecentSupplierOrders] = useState<Order[]>([]);
+  const [allOrders, setAllOrders] = useState<Order[]>([]);
+  const [allProducts, setAllProducts] = useState<AdminProduct[]>([]);
   const [bizSettings, setBizSettings] = useState<BusinessSettings | undefined>(undefined);
+  const [quickLinkOpen, setQuickLinkOpen] = useState(false);
+  const [selectedLinkIds, setSelectedLinkIds] = useState<Record<number, boolean>>({});
+  const [linkingOrders, setLinkingOrders] = useState(false);
+  const [bulkPkgText, setBulkPkgText] = useState('5 סאלוף, 5 לחוח');
+  const [applyingBulkPkg, setApplyingBulkPkg] = useState(false);
+  const [actionToast, setActionToast] = useState('');
   const [invoiceOrder, setInvoiceOrder] = useState<Order | null>(null);
   const [vendorPortalModalOpen, setVendorPortalModalOpen] = useState(false);
   const [approvingReportId, setApprovingReportId] = useState<number | null>(null);
@@ -105,18 +122,31 @@ export function SupplierOrdersPage() {
   const [creditAmount, setCreditAmount] = useState('');
   const [creditNotes, setCreditNotes] = useState('');
 
+  const showActionToast = (msg: string) => {
+    setActionToast(msg);
+    window.setTimeout(() => setActionToast(''), 3500);
+  };
+
   const loadSuppliers = useCallback(async () => {
     setLoading(true);
     try {
-      const [usrRes, prodRes, ordRes, setRes] = await Promise.all([
+      const [usrRes, prodRes, ordRes, allOrdRes, setRes] = await Promise.all([
         apiFetch<{ users: User[] }>('/api/users'),
         apiFetch<{ products: AdminProduct[] }>('/api/products'),
         apiFetch<{ orders: Order[] }>('/api/orders?order_type=supplier'),
+        apiFetch<{ orders: Order[] }>('/api/orders'),
         apiFetch<{ settings: BusinessSettings }>('/api/settings'),
       ]);
-      const sups = usrRes.users.filter((u) => u.role === 'supplier');
+      const sups = usrRes.users.filter(
+        (u) =>
+          u.role === 'supplier' ||
+          u.customer_type === 'vip_regular' ||
+          /יאיר\s*שרפי|שרפי\s*יאיר/.test(u.name || '')
+      );
       setSuppliers(sups);
       setRecentSupplierOrders(ordRes.orders);
+      setAllOrders(allOrdRes.orders || []);
+      setAllProducts(prodRes.products || []);
       setProducts(prodRes.products.filter((p) => isProductActiveForPricingMode(p)));
       setBizSettings(setRes.settings);
       setSelectedSupplierId((cur) => cur ?? (sups[0]?.id ?? null));
@@ -176,11 +206,165 @@ export function SupplierOrdersPage() {
     );
     let runningDebt = 0;
     const computed = chronological.map((o) => {
-      runningDebt += o.total_amount - o.paid_amount;
-      return { ...o, runningDebt };
+      const { costTotal, preorderTotal } = computeOrderCostAndPreorder(o.items || [], allProducts);
+      const effectiveCharge = o.order_type === 'charity' ? costTotal : o.total_amount;
+      if (o.status !== 'cancelled' && o.status !== 'deleted_by_vendor') {
+        runningDebt += effectiveCharge - o.paid_amount;
+      }
+      return { ...o, costTotal, preorderTotal, effectiveCharge, runningDebt };
     });
     return computed.reverse();
-  }, [ledger]);
+  }, [ledger, allProducts]);
+
+  const ledgerDualTotals = useMemo(() => {
+    let totalCost = 0;
+    let totalPreorder = 0;
+    let activeCount = 0;
+    for (const r of ledgerRowsWithRunning) {
+      if (r.status === 'cancelled' || r.status === 'deleted_by_vendor') continue;
+      totalCost += r.costTotal;
+      totalPreorder += r.preorderTotal;
+      activeCount += 1;
+    }
+    return {
+      totalCost: Math.round(totalCost * 100) / 100,
+      totalPreorder: Math.round(totalPreorder * 100) / 100,
+      activeCount,
+    };
+  }, [ledgerRowsWithRunning]);
+
+  // הזמנות קיימות שטרם קושרו ל-payer_id של המשלם הנבחר (למשל #17–#24) — לשיוך מהיר בלחיצה אחת
+  const unlinkedCandidateOrders = useMemo(() => {
+    if (!ledger) return [];
+    const uid = ledger.user.id;
+    const activeFri = globalFriday || getNextFridayISO();
+    return allOrders
+      .filter((o) => {
+        if (o.status === 'cancelled' || o.status === 'deleted_by_vendor') return false;
+        if (o.payer_id === uid || o.user_id === uid) return false;
+        return o.order_type === 'charity' || o.friday_date === activeFri;
+      })
+      .sort((a, b) => (b.order_type === 'charity' ? 1 : 0) - (a.order_type === 'charity' ? 1 : 0) || b.id - a.id);
+  }, [ledger, allOrders, globalFriday]);
+
+  // אתחול טקסט המארז מתבניות המשלם בעת החלפת ספק/משלם
+  useEffect(() => {
+    if (!ledger) return;
+    const tpls = loadRecurringTemplates().filter(
+      (t) => t.payerName.trim() === ledger.user.name.trim() && t.defaultItems.length > 0
+    );
+    if (tpls[0]) {
+      setBulkPkgText(formatPackageContentsText(tpls[0].defaultItems));
+    }
+  }, [ledger?.user.id]);
+
+  const bulkPkgPreview = useMemo(() => {
+    const parsed = parsePackageContentsText(bulkPkgText);
+    const resolved = parsed
+      .map((it) => {
+        const p = matchProductFromText(it.productName, allProducts);
+        return p ? { product_id: p.id, product_name: p.name, quantity: it.quantity } : null;
+      })
+      .filter((x): x is { product_id: number; product_name: string; quantity: number } => Boolean(x));
+    return {
+      parsed,
+      resolved,
+      ...computeOrderCostAndPreorder(resolved, allProducts),
+    };
+  }, [bulkPkgText, allProducts]);
+
+  const handleQuickLinkOrders = async () => {
+    if (!ledger) return;
+    const ids = Object.entries(selectedLinkIds)
+      .filter(([, checked]) => checked)
+      .map(([id]) => Number(id));
+    if (ids.length === 0) {
+      setError('יש לסמן לפחות הזמנה אחת לשיוך');
+      return;
+    }
+    setLinkingOrders(true);
+    setError('');
+    try {
+      for (const oid of ids) {
+        await apiFetch(`/api/orders/${oid}`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            payer_id: ledger.user.id,
+            payer_name: ledger.user.name,
+          }),
+        });
+      }
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+      setSelectedLinkIds({});
+      setQuickLinkOpen(false);
+      await Promise.all([loadLedger(ledger.user.id), loadSuppliers()]);
+      showActionToast(`✓ שויכו ${ids.length} הזמנות אל ${ledger.user.name} בלי למחוק או ליצור מחדש`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה בשיוך ההזמנות');
+    } finally {
+      setLinkingOrders(false);
+    }
+  };
+
+  const handleApplyBulkPackage = async (includeCurrentFriday: boolean) => {
+    if (!ledger) return;
+    if (bulkPkgPreview.resolved.length === 0) {
+      setError('לא זוהו מוצרים תקינים בתבנית המארז (לדוגמה: 3 סאלוף, 2 לחוח, 2 פרנה)');
+      return;
+    }
+    setApplyingBulkPkg(true);
+    setError('');
+    try {
+      const payerName = ledger.user.name.trim();
+      const targetFriday = globalFriday || getNextFridayISO();
+
+      // 1. עדכון תבנית קדימה (לשבועות הבאים)
+      const allTpls = loadRecurringTemplates();
+      const updatedTpls = allTpls.map((t) =>
+        t.payerName.trim() === payerName && t.group === 'kollel'
+          ? { ...t, defaultItems: bulkPkgPreview.parsed }
+          : t
+      );
+      saveRecurringTemplates(updatedTpls);
+
+      // 2. אם נבחר "החל גם לשישי הזה וגם קדימה" — עדכון גורף של כל ההזמנות הפעילות של המשלם לשישי הנוכחי
+      let updatedCount = 0;
+      if (includeCurrentFriday) {
+        const fridayActive = ledger.orders.filter(
+          (o) =>
+            o.friday_date === targetFriday &&
+            o.status !== 'cancelled' &&
+            o.status !== 'deleted_by_vendor'
+        );
+        for (const ord of fridayActive) {
+          await apiFetch(`/api/orders/${ord.id}`, {
+            method: 'PUT',
+            body: JSON.stringify({
+              payer_id: ledger.user.id,
+              payer_name: payerName,
+              items: bulkPkgPreview.resolved.map((r) => ({
+                product_id: r.product_id,
+                quantity: r.quantity,
+              })),
+            }),
+          });
+          updatedCount += 1;
+        }
+        await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+        await Promise.all([loadLedger(ledger.user.id), loadSuppliers()]);
+      }
+
+      showActionToast(
+        includeCurrentFriday
+          ? `✓ תבנית המארז עודכנה קדימה והוחלה במכה אחת על ${updatedCount} הזמנות ל-${formatFridayLabel(targetFriday)}`
+          : `✓ תבנית המארז נשמרה קדימה לשבועות הבאים (הזמנות השבוע לא שונו)`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה בעדכון המארז הגורף');
+    } finally {
+      setApplyingBulkPkg(false);
+    }
+  };
 
   const recentSuppliers = useMemo(() => {
     const rank = new Map<number, number>();
@@ -651,6 +835,149 @@ export function SupplierOrdersPage() {
                 </div>
               )}
 
+              {/* סיכום כפול (עלות מול הזמנה מוקדמת) + שיוך מהיר להזמנות קיימות + עדכון מארז גורף */}
+              <div className="bg-white rounded-3xl border border-[#E8D5BE] shadow-soft p-4 space-y-3">
+                {actionToast && (
+                  <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-extrabold">
+                    {actionToast}
+                  </div>
+                )}
+
+                {/* תצוגת סכומים כפולה: עלות מול הזמנה מוקדמת */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 tabular-nums">
+                  <div className="p-3 rounded-2xl bg-purple-50/80 border border-purple-200">
+                    <div className="text-[11px] font-extrabold text-purple-900">
+                      סה״כ לפי מחיר עלות ({ledgerDualTotals.activeCount} הזמנות פעילות)
+                    </div>
+                    <div className="text-xl font-extrabold text-purple-950 mt-0.5">
+                      {formatILS(ledgerDualTotals.totalCost)}
+                    </div>
+                    <div className="text-[10px] text-purple-800">
+                      הוצאת סחורה בפועל / חיוב המשלם לפי מחירון העלות
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-2xl bg-amber-50/80 border border-amber-200">
+                    <div className="text-[11px] font-extrabold text-amber-950">
+                      סה״כ לפי מחיר הזמנה מוקדמת (שווי לקוח רגיל)
+                    </div>
+                    <div className="text-xl font-extrabold text-amber-900 mt-0.5">
+                      {formatILS(ledgerDualTotals.totalPreorder)}
+                    </div>
+                    <div className="text-[10px] text-amber-800">
+                      כמה לקוח רגיל היה משלם על אותה תכולה בדיוק
+                    </div>
+                  </div>
+                </div>
+
+                {/* עדכון מארז אחד לכל ההזמנות (ולא אחד אחד) */}
+                <div className="p-3 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-slate-900">
+                      עדכון מארז גורף לכל ההזמנות של {ledger.user.name} (הגדרה פעם אחת בלבד)
+                    </span>
+                    <span className="text-[11px] font-bold text-slate-600 tabular-nums">
+                      עלות למארז: <strong className="text-purple-900">{formatILS(bulkPkgPreview.costTotal)}</strong> ·
+                      מוקדמת למארז: <strong className="text-amber-900">{formatILS(bulkPkgPreview.preorderTotal)}</strong>
+                    </span>
+                  </div>
+                  <input
+                    type="text"
+                    value={bulkPkgText}
+                    onChange={(e) => setBulkPkgText(e.target.value)}
+                    placeholder="לדוגמה: 3 סאלוף, 2 לחוח, 2 פרנה"
+                    className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-white text-xs font-bold"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={applyingBulkPkg}
+                      onClick={() => void handleApplyBulkPackage(false)}
+                      className="px-3.5 py-2 rounded-xl border border-purple-300 bg-white hover:bg-purple-50 disabled:opacity-50 text-purple-950 text-xs font-extrabold"
+                    >
+                      החל רק קדימה (תבנית לשבועות הבאים)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={applyingBulkPkg}
+                      onClick={() => void handleApplyBulkPackage(true)}
+                      className="px-3.5 py-2 rounded-xl bg-purple-700 hover:bg-purple-800 disabled:opacity-50 text-white text-xs font-extrabold"
+                    >
+                      {applyingBulkPkg ? 'מעדכן...' : 'החל גם לשישי הזה וגם קדימה'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* שיוך מהיר להזמנות קיימות (#17–#24 וכו') שטרם קושרו למשלם */}
+                {unlinkedCandidateOrders.length > 0 && (
+                  <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-sky-950">
+                        שיוך מהיר: נמצאו {unlinkedCandidateOrders.length} הזמנות קיימות שטרם שויכו ל-{ledger.user.name}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!quickLinkOpen) {
+                            const pre: Record<number, boolean> = {};
+                            for (const o of unlinkedCandidateOrders) {
+                              if (o.order_type === 'charity') pre[o.id] = true;
+                            }
+                            setSelectedLinkIds(pre);
+                          }
+                          setQuickLinkOpen((v) => !v);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-extrabold"
+                      >
+                        {quickLinkOpen ? 'סגור רשימת שיוך' : 'שייך הזמנות קיימות בלחיצה'}
+                      </button>
+                    </div>
+                    {quickLinkOpen && (
+                      <div className="space-y-2 pt-2 border-t border-sky-200">
+                        <div className="max-h-48 overflow-y-auto divide-y divide-sky-100 rounded-xl bg-white border border-sky-200">
+                          {unlinkedCandidateOrders.map((o) => {
+                            const dual = computeOrderCostAndPreorder(o.items || [], allProducts);
+                            return (
+                              <label
+                                key={o.id}
+                                className="px-3 py-2 flex items-center justify-between gap-2 text-xs cursor-pointer hover:bg-sky-50/50"
+                              >
+                                <span className="flex items-center gap-2 min-w-0">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(selectedLinkIds[o.id])}
+                                    onChange={(e) =>
+                                      setSelectedLinkIds((prev) => ({ ...prev, [o.id]: e.target.checked }))
+                                    }
+                                    className="w-4 h-4 accent-sky-700"
+                                  />
+                                  <span className="font-extrabold text-slate-900">#{o.id} {o.recipient_name}</span>
+                                  <span className="text-slate-500">({formatFridayLabel(o.friday_date)})</span>
+                                </span>
+                                <span className="tabular-nums font-bold text-slate-700 shrink-0">
+                                  עלות {formatILS(dual.costTotal)} · מוקדמת {formatILS(dual.preorderTotal)}
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            disabled={linkingOrders}
+                            onClick={() => void handleQuickLinkOrders()}
+                            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold"
+                          >
+                            {linkingOrders
+                              ? 'משייך...'
+                              : `שייך הנבחרות ל-${ledger.user.name} (בלי למחוק או ליצור מחדש)`}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
               {/* כרטיסיות למובייל (< md) במקום טבלה רחבה */}
               <div className="md:hidden space-y-3">
                 {ledgerRowsWithRunning.length === 0 ? (
@@ -667,7 +994,12 @@ export function SupplierOrdersPage() {
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <div className="font-bold text-slate-900">{formatFridayLabel(o.friday_date)}</div>
+                          <div className="font-bold text-slate-900">
+                            {formatFridayLabel(o.friday_date)}
+                            {o.recipient_name && o.recipient_name !== ledger.user.name && (
+                              <span className="mr-1.5 text-purple-800">· {o.recipient_name}</span>
+                            )}
+                          </div>
                           <div className="text-xs text-slate-400 tabular-nums flex items-center gap-1.5 mt-0.5">
                             <span>הזמנה #{o.id}</span>
                             <span
@@ -682,12 +1014,17 @@ export function SupplierOrdersPage() {
                           </div>
                         </div>
                         <div className="text-left tabular-nums space-y-1">
-                          <div className="font-extrabold text-base text-slate-900">
-                            {formatILS(o.total_amount)}
+                          <div className="font-extrabold text-sm text-purple-950">
+                            עלות: {formatILS(o.costTotal)}
                           </div>
-                          <span className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-extrabold border ${payState.badgeCls}`}>
-                            {payState.label}
-                          </span>
+                          <div className="text-[11px] font-bold text-amber-800">
+                            מוקדמת: {formatILS(o.preorderTotal)}
+                          </div>
+                          {o.order_type !== 'charity' && (
+                            <span className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-extrabold border ${payState.badgeCls}`}>
+                              {payState.label}
+                            </span>
+                          )}
                         </div>
                       </div>
 
@@ -768,9 +1105,10 @@ export function SupplierOrdersPage() {
                     <table className="w-full text-sm">
                       <thead>
                         <tr className="bg-[#F3E9DC]/70 text-slate-700 border-b border-[#E8D5BE]">
-                          <th className="text-right py-3 px-4 font-bold">תאריך שישי</th>
+                          <th className="text-right py-3 px-4 font-bold">תאריך שישי / מקבל</th>
                           <th className="text-right py-3 px-4 font-bold">פריטים</th>
-                          <th className="text-left py-3 px-3 font-bold">חיוב הזמנה</th>
+                          <th className="text-left py-3 px-3 font-bold">עלות (חיוב משלם)</th>
+                          <th className="text-left py-3 px-3 font-bold">מחיר מוקדמת</th>
                           <th className="text-left py-3 px-3 font-bold">זכות / החזרה</th>
                           <th className="text-left py-3 px-3 font-bold">שולם בהזמנה</th>
                           <th className="text-left py-3 px-3 font-bold">חוב מצטבר</th>
@@ -785,6 +1123,11 @@ export function SupplierOrdersPage() {
                           <tr key={o.id} className="hover:bg-[#FDFBF7]">
                             <td className="py-3 px-4 font-bold text-slate-900 whitespace-nowrap">
                               <div>{formatFridayLabel(o.friday_date)}</div>
+                              {o.recipient_name && o.recipient_name !== ledger.user.name && (
+                                <div className="text-xs font-extrabold text-purple-900 mt-0.5">
+                                  {o.recipient_name}
+                                </div>
+                              )}
                               <div className="text-[11px] text-slate-400 flex items-center gap-1.5 mt-0.5">
                                 <span>#{o.id}</span>
                                 <span
@@ -799,13 +1142,22 @@ export function SupplierOrdersPage() {
                               </div>
                             </td>
                             <td className="py-3 px-4 text-xs text-slate-700 max-w-xs">
-                              {o.items.map((it) => `${it.quantity} ${it.product_name} (${formatILS(it.unit_price_snapshot)})`).join(' · ')}
+                              {o.items.map((it) => `${it.quantity} ${it.product_name}`).join(' · ')}
                             </td>
-                            <td className="py-3 px-3 text-left font-extrabold text-slate-900">
-                              <div>{formatILS(o.total_amount)}</div>
-                              <span className={`inline-block mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${payState.badgeCls}`}>
-                                {payState.label}
-                              </span>
+                            <td className="py-3 px-3 text-left font-extrabold text-purple-950">
+                              <div>{formatILS(o.order_type === 'charity' ? o.costTotal : o.total_amount)}</div>
+                              {o.order_type !== 'charity' ? (
+                                <span className={`inline-block mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${payState.badgeCls}`}>
+                                  {payState.label}
+                                </span>
+                              ) : (
+                                <span className="inline-block mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-900">
+                                  מסובסד (עלות)
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3 px-3 text-left font-extrabold text-amber-900">
+                              {formatILS(o.preorderTotal)}
                             </td>
                             <td className="py-3 px-3 text-left font-bold text-amber-700">
                               {o.credit_discount > 0 ? formatILS(o.credit_discount) : '—'}

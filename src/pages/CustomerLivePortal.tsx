@@ -122,7 +122,7 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
           whatsapp_footer?: string;
         }>('/api/public/storefront').catch(() => ({
           business_name: APP_BRAND_NAME,
-          admin_whatsapp_phone: '0542452100',
+          admin_whatsapp_phone: '',
           whatsapp_footer: '',
         }));
 
@@ -137,7 +137,7 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
         }
         setSettings({
           business_name: sfRes.business_name || APP_BRAND_NAME,
-          admin_whatsapp_phone: sfRes.admin_whatsapp_phone || '0542452100',
+          admin_whatsapp_phone: sfRes.admin_whatsapp_phone || '',
           default_delivery_fee: 0,
           whatsapp_footer: sfRes.whatsapp_footer || '',
         });

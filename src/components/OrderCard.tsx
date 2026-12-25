@@ -30,11 +30,46 @@ import { formatAuditTimestamp } from '../lib/activityLog';
 import { getPaymentVisualState } from './SupplierInvoiceSheet';
 import type { BusinessSettings, Order, OrderStatus, OrderType } from '../types';
 
-const STATUS_STAGES: Array<{ key: OrderStatus; label: string; activeCls: string; barCls: string; step: number }> = [
-  { key: 'pending', label: 'ממתין', activeCls: 'bg-red-600 text-white border-red-600', barCls: 'bg-red-600', step: 1 },
-  { key: 'received', label: 'התקבל', activeCls: 'bg-blue-600 text-white border-blue-600', barCls: 'bg-blue-600', step: 2 },
-  { key: 'ready', label: 'מוכן למסירה', activeCls: 'bg-orange-500 text-white border-orange-500', barCls: 'bg-orange-500', step: 3 },
-  { key: 'delivered', label: 'נמסר', activeCls: 'bg-emerald-600 text-white border-emerald-600', barCls: 'bg-emerald-600', step: 4 },
+const STATUS_STAGES: Array<{
+  key: OrderStatus;
+  label: string;
+  activeCls: string;
+  barCls: string;
+  pillCls: string;
+  step: number;
+}> = [
+  {
+    key: 'pending',
+    label: 'ממתין',
+    activeCls: 'bg-amber-500 text-white border-amber-500',
+    barCls: 'bg-amber-500',
+    pillCls: 'bg-amber-100 text-amber-900 border-amber-300',
+    step: 1,
+  },
+  {
+    key: 'received',
+    label: 'התקבל',
+    activeCls: 'bg-blue-600 text-white border-blue-600',
+    barCls: 'bg-blue-600',
+    pillCls: 'bg-blue-100 text-blue-900 border-blue-300',
+    step: 2,
+  },
+  {
+    key: 'ready',
+    label: 'מוכן למסירה',
+    activeCls: 'bg-purple-600 text-white border-purple-600',
+    barCls: 'bg-purple-600',
+    pillCls: 'bg-purple-100 text-purple-900 border-purple-300',
+    step: 3,
+  },
+  {
+    key: 'delivered',
+    label: 'נמסר',
+    activeCls: 'bg-emerald-600 text-white border-emerald-600',
+    barCls: 'bg-emerald-600',
+    pillCls: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+    step: 4,
+  },
 ];
 
 interface OrderCardProps {
@@ -246,14 +281,14 @@ export function OrderCard({
         isInactiveOrder
           ? 'border-slate-300 bg-slate-100/80 opacity-75 grayscale'
           : order.status === 'cancel_requested'
-          ? 'border-orange-400 bg-orange-50/30 ring-1 ring-orange-300'
+          ? 'border-orange-400 border-r-4 border-r-orange-500 bg-orange-50/30 ring-1 ring-orange-300'
           : order.status === 'delivered'
-          ? 'border-emerald-200 bg-emerald-50/15'
+          ? 'border-emerald-300 border-r-4 border-r-emerald-600 bg-emerald-50/20'
           : order.status === 'ready'
-          ? 'border-amber-300'
+          ? 'border-purple-300 border-r-4 border-r-purple-600 bg-purple-50/15'
           : order.status === 'received'
-          ? 'border-sky-300'
-          : 'border-[#E8D5BE]/85'
+          ? 'border-blue-300 border-r-4 border-r-blue-600 bg-blue-50/15'
+          : 'border-amber-300 border-r-4 border-r-amber-500 bg-amber-50/10'
       }`}
     >
       <div>
@@ -405,13 +440,20 @@ export function OrderCard({
               order.status === 'awaiting_approval' ? 'pending' : order.status;
             const currentStage =
               STATUS_STAGES.find((s) => s.key === normalizedKey) || STATUS_STAGES[0];
+            const pct = currentStage.step * 25;
             return (
-              <div className="mt-2.5">
-                <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden flex gap-0.5">
+              <div className="mt-3 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-xs font-extrabold tabular-nums">
+                  <span className={`inline-flex items-center px-2 py-0.5 rounded-full border text-[11px] ${currentStage.pillCls}`}>
+                    {currentStage.label}
+                  </span>
+                  <span className="text-slate-700">{pct}%</span>
+                </div>
+                <div className="w-full h-3 rounded-full bg-slate-100 overflow-hidden flex gap-1 p-0.5 border border-slate-200/80">
                   {STATUS_STAGES.map((st) => (
                     <div
                       key={st.key}
-                      className={`flex-1 h-full transition-colors ${
+                      className={`flex-1 h-full rounded-full transition-colors ${
                         st.step <= currentStage.step ? currentStage.barCls : 'bg-slate-200'
                       }`}
                     />

@@ -1,6 +1,8 @@
+import { resolveListPrice } from './pricing';
 import type {
   AdminProduct,
   BusinessSettings,
+  CustomerType,
   FixedExpense,
   Order,
   OrderItem,
@@ -3334,13 +3336,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         .filter((h) => h.product_id === p.id && h.effective_date <= friday_date)
         .sort((a, b) => b.effective_date.localeCompare(a.effective_date) || b.id - a.id)[0];
       const eff = hist || p;
-      const override = userCustomPrices[p.id];
-      const listPrice =
-        tier === 'charity'
-          ? 0
-          : override !== undefined && override >= 0
-          ? Number(override)
-          : eff[tier];
+      const listPrice = resolveListPrice(eff, tier, userCustomPrices, p.id);
       const hasManagerLineOverride =
         isOperator &&
         tier !== 'charity' &&
@@ -3402,6 +3398,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       special_event_label: specialEventLabel,
       source: body.source === 'auto' || me.role === 'supplier' ? 'auto' : 'manual',
       recurring_template_id: recurringTplId,
+      ...(body.payer_id !== undefined ? { payer_id: body.payer_id ? Number(body.payer_id) : null } : {}),
+      ...(body.payer_name !== undefined ? { payer_name: String(body.payer_name || '').trim() || null } : {}),
       delivery_fee,
       credit_discount: finalDiscount,
       fixed_discount,
@@ -3620,7 +3618,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         targetLabel: `הזמנה #${ord.id} — ${ord.recipient_name}`,
         details: body.status ? `סטטוס: ${body.status}` : undefined,
       }, false);
-      saveDb(db);
+      saveDb(db, false);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
       return { ok: true } as T;
     }
 
@@ -3629,6 +3628,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       if (body.friday_date) ord.friday_date = String(body.friday_date).slice(0, 10);
       if (body.recipient_name !== undefined) ord.recipient_name = String(body.recipient_name).trim();
       if (body.notes !== undefined) ord.notes = String(body.notes).trim();
+      if (body.payer_id !== undefined) ord.payer_id = body.payer_id ? Number(body.payer_id) : null;
+      if (body.payer_name !== undefined) ord.payer_name = String(body.payer_name || '').trim() || null;
       if (body.order_type === 'customer' || body.order_type === 'special') {
         ord.order_type = body.order_type;
       }
@@ -3670,8 +3671,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             .filter((h) => h.product_id === p.id && h.effective_date <= ord.friday_date)
             .sort((a, b) => b.effective_date.localeCompare(a.effective_date) || b.id - a.id)[0];
           const eff = hist || p;
-          const override = userCustomPrices[p.id];
-          const listPrice = tier === 'charity' ? 0 : override !== undefined && override >= 0 ? Number(override) : eff[tier];
+          const listPrice = resolveListPrice(eff, tier, userCustomPrices, p.id);
           const hasManagerLineOverride =
             isOperator &&
             tier !== 'charity' &&
@@ -3795,12 +3795,13 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         ord.status = 'deleted_by_vendor';
         ord.cancelled_by = ord.cancelled_by || 'vendor';
         ord.cancelled_at = ord.cancelled_at || new Date().toISOString();
+        ord.updated_at = new Date().toISOString();
         ord.total_amount = 0;
         ord.paid_amount = 0;
         ord.delivery_fee = 0;
         ord.credit_discount = 0;
         saveDb(db, false);
-        await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+        await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
         return { ok: true, softDeleted: true } as T;
       }
 
@@ -3902,6 +3903,9 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       fixed_discount: Math.max(0, Number(body.fixed_discount || 0)),
       discount_note: String(body.discount_note || '').trim(),
       custom_prices: body.custom_prices && typeof body.custom_prices === 'object' ? body.custom_prices : {},
+      ...(['bakery', 'supplier', 'vip_regular', 'regular', 'casual'].includes(String(body.customer_type || ''))
+        ? { customer_type: String(body.customer_type) as CustomerType }
+        : {}),
       notes: String(body.notes || '').trim(),
       created_at: new Date().toISOString().slice(0, 10),
     };
@@ -4021,6 +4025,11 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       if (body.fixed_discount !== undefined) u.fixed_discount = Math.max(0, Number(body.fixed_discount) || 0);
       if (body.discount_note !== undefined) u.discount_note = String(body.discount_note).trim();
       if (body.custom_prices !== undefined && typeof body.custom_prices === 'object') u.custom_prices = body.custom_prices;
+      if (body.customer_type !== undefined) {
+        const ct = String(body.customer_type || '');
+        (u as { customer_type?: string | null }).customer_type =
+          ['bakery', 'supplier', 'vip_regular', 'regular', 'casual'].includes(ct) ? ct : null;
+      }
       if (body.notes !== undefined) u.notes = String(body.notes).trim();
       appendActivityLog({
         actorId: me.id,
@@ -4068,7 +4077,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         user_id: uid,
         notes: String(body.notes || `תשלום מאת ${u.name}`).trim(),
       });
-      saveDb(db);
+      saveDb(db, false);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
       return { ok: true } as T;
     }
     if (action === 'credit' && method === 'POST') {
@@ -4082,12 +4092,36 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         }
       }
       u.balance = round2(u.balance + amt);
-      saveDb(db);
+      saveDb(db, false);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
       return { ok: true } as T;
     }
     if (action === 'ledger' && method === 'GET') {
+      const uNameNorm = String(u.name || '').trim().toLowerCase();
+      const isYairSharafi = /יאיר\s*שרפי|שרפי\s*יאיר/.test(uNameNorm);
+      const subEntityMap = new Map((db.subsidized_entities || []).map((e) => [e.id, e]));
       const orders = db.orders
-        .filter((o) => o.user_id === uid && o.status !== 'deleted_by_vendor')
+        .filter((o) => {
+          if (o.status === 'deleted_by_vendor') return false;
+          if (o.user_id === uid) return true;
+          if (o.payer_id != null && Number(o.payer_id) === uid) return true;
+          if (uNameNorm && String(o.payer_name || '').trim().toLowerCase() === uNameNorm) return true;
+          if (o.order_type === 'charity') {
+            const notesLow = String(o.notes || '').toLowerCase();
+            if (uNameNorm && notesLow.includes(uNameNorm)) return true;
+            const ent = o.subsidized_entity_id ? subEntityMap.get(o.subsidized_entity_id) : undefined;
+            if (ent && uNameNorm && String(ent.name || '').toLowerCase().includes(uNameNorm)) return true;
+            if (
+              isYairSharafi &&
+              (String(o.recurring_template_id || '').startsWith('kollel-') ||
+                String(o.recurring_template_id || '').startsWith('sharafi-') ||
+                (ent && (ent.name.includes('כולל') || ent.name.includes('שרפי'))))
+            ) {
+              return true;
+            }
+          }
+          return false;
+        })
         .sort((a, b) => (b.friday_date || '').localeCompare(a.friday_date || '') || b.id - a.id)
         .map(hydrateOrder);
       const transactions = db.transactions
@@ -4759,7 +4793,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     const payDel = path.match(/^\/api\/subsidized\/payments\/(\d+)$/);
     if (payDel && method === 'DELETE') {
       db.subsidized_payments = payments.filter((p) => p.id !== Number(payDel[1]));
-      saveDb(db);
+      saveDb(db, false);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
       return { ok: true } as T;
     }
   }
@@ -4824,7 +4859,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
           });
         }
       }
-      saveDb(db);
+      saveDb(db, false);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
       return { ok: true } as T;
     }
 
@@ -4890,7 +4926,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     const txDel = path.match(/^\/api\/finance\/transactions\/(\d+)$/);
     if (txDel && method === 'DELETE') {
       db.transactions = db.transactions.filter((t) => t.id !== Number(txDel[1]));
-      saveDb(db);
+      saveDb(db, false);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
       return { ok: true } as T;
     }
 
