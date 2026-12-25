@@ -237,6 +237,7 @@ export interface FridayInventoryItem {
   supplier_qty: number;
   customer_qty: number;
   charity_qty: number;
+  bakery_order_qty?: number;
   ordered_total: number;
   extra_stall_qty: number;
   total_to_bake: number;

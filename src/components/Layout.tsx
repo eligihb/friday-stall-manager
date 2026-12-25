@@ -56,6 +56,7 @@ export type AdminTab =
   | 'products'
   | 'flyer'
   | 'finance'
+  | 'settlements'
   | 'cash-waste'
   | 'profitability'
   | 'eliyah-handoff'
@@ -97,6 +98,7 @@ const TAB_TITLES: Record<AdminTab, string> = {
   products: 'מחירון מוצרים',
   flyer: 'פלייר מחירון',
   finance: 'כספים',
+  settlements: 'התחשבנות והחזרים',
   'cash-waste': 'ניהול שישי',
   profitability: 'תובנות רווחיות',
   'eliyah-handoff': 'העברת לקוחות לאליה',
@@ -203,7 +205,8 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
 
   const isOrdersGroup =
     activeTab === 'customer-orders' || activeTab === 'supplier-orders';
-  const isFinanceGroup = activeTab === 'finance' || activeTab === 'reports';
+  const isFinanceGroup =
+    activeTab === 'finance' || activeTab === 'settlements' || activeTab === 'reports';
   const isMoreGroup =
     activeTab === 'products' || activeTab === 'charity-orders' || activeTab === 'settings';
 
@@ -628,7 +631,7 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
           )}
 
           {isAdmin && isFinanceGroup && (
-            <div className="mt-2.5 grid grid-cols-2 gap-1.5 bg-white/8 p-1 rounded-xl">
+            <div className="mt-2.5 grid grid-cols-3 gap-1.5 bg-white/8 p-1 rounded-xl">
               <button
                 type="button"
                 onClick={() => onSelectTab('finance')}
@@ -637,6 +640,15 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
                 }`}
               >
                 יומן וקופה
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectTab('settlements')}
+                className={`py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                  activeTab === 'settlements' ? 'bg-[#C85A17] text-white' : 'text-slate-300'
+                }`}
+              >
+                התחשבנות
               </button>
               <button
                 type="button"
@@ -768,6 +780,7 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
                 group: 'כספים וניהול',
                 items: [
                   { tab: 'finance' as AdminTab, label: 'כספים', icon: Wallet },
+                  { tab: 'settlements' as AdminTab, label: 'התחשבנות והחזרים', icon: Wallet },
                   { tab: 'profitability' as AdminTab, label: 'תובנות רווחיות', icon: TrendingUp },
                   { tab: 'reports' as AdminTab, label: 'רווח והפסד', icon: BarChart3 },
                   { tab: 'settings' as AdminTab, label: 'הגדרות', icon: Settings },

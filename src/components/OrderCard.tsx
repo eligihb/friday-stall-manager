@@ -83,6 +83,7 @@ interface OrderCardProps {
   onDelete?: (orderId: number, order?: Order) => void | Promise<void>;
   onPermanentDelete?: (orderId: number, order?: Order) => void | Promise<void>;
   onOpenLedger?: (userId: number) => void;
+  accountCreditStatus?: 'paid' | 'debt';
 }
 
 export function OrderCard({
@@ -96,6 +97,7 @@ export function OrderCard({
   onDelete,
   onPermanentDelete,
   onOpenLedger,
+  accountCreditStatus,
 }: OrderCardProps) {
   const { openContactById } = useContactDrawer();
   const { user: currentUser } = useAuth();
@@ -408,6 +410,11 @@ export function OrderCard({
                 {payState.status === 'partial' && (
                   <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-amber-100 text-amber-950">
                     שולם חלקית: {formatILS(order.paid_amount)} מתוך {formatILS(effectiveTotal)}
+                  </span>
+                )}
+                {accountCreditStatus && (
+                  <span className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded ${accountCreditStatus === 'paid' ? 'bg-emerald-100 text-emerald-900' : 'bg-red-100 text-red-900'}`}>
+                    {accountCreditStatus === 'paid' ? 'שולם על החשבון' : 'יתרה שלילית / חוב פתוח'}
                   </span>
                 )}
                 {order.paid_amount > 0 && paymentMeta && (

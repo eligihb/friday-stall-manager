@@ -35,6 +35,10 @@ export interface FridayStallOpsRecord {
   digitalOtherNote: string;
   /** שלב 4: כמות שנותרה בסוף היום לכל מוצר */
   leftoverQty: Record<number, number>;
+  /** הערות ייעודיות לכל מוצר, מופיעות בהודעת המאפייה ובהדפסה */
+  productNotes?: Record<number, string>;
+  /** חיווי זמן השליחה האחרונה למאפייה */
+  lastBakerySentAt?: string | null;
   /** שלב 5: הוצאות חד-פעמיות לאותו יום שישי */
   oneTimeExpenses: OneTimeExpenseItem[];
   /** דריסה נקודתית של סכום הוצאה קבועה ליום שישי ספציפי בלבד (מבלי לשנות את ברירת המחדל) */
@@ -147,6 +151,8 @@ export function createEmptyFridayOps(fridayDate: string): FridayStallOpsRecord {
     digitalOther: 0,
     digitalOtherNote: '',
     leftoverQty: {},
+    productNotes: {},
+    lastBakerySentAt: null,
     oneTimeExpenses: [],
     updatedAt: new Date().toISOString(),
   };
@@ -165,6 +171,8 @@ export function loadFridayOps(fridayDate: string): FridayStallOpsRecord {
     frozenPulledFromDate: existing.frozenPulledFromDate ?? null,
     plannedPreorderQty: existing.plannedPreorderQty || {},
     leftoverQty: existing.leftoverQty || {},
+    productNotes: existing.productNotes || {},
+    lastBakerySentAt: existing.lastBakerySentAt ?? null,
     oneTimeExpenses: Array.isArray(existing.oneTimeExpenses) ? existing.oneTimeExpenses : [],
   };
 }

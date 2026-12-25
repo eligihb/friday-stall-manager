@@ -16,6 +16,7 @@ import { PastOrdersArchivePage } from './pages/PastOrdersArchivePage';
 import { UsersPage } from './pages/UsersPage';
 import { ProductsCatalog } from './pages/ProductsCatalog';
 import { FinancePage } from './pages/FinancePage';
+import { SettlementsPage } from './pages/SettlementsPage';
 import { CashAndWastePage } from './pages/CashAndWastePage';
 import { ProfitabilityInsightsPage } from './pages/ProfitabilityInsightsPage';
 import { EliyahHandoffPage } from './pages/EliyahHandoffPage';
@@ -44,6 +45,7 @@ const VALID_TABS: AdminTab[] = [
   'products',
   'flyer',
   'finance',
+  'settlements',
   'cash-waste',
   'profitability',
   'eliyah-handoff',
@@ -320,6 +322,7 @@ function AppRouter() {
           {adminTab === 'products' && <ProductsCatalog />}
           {adminTab === 'flyer' && <FlyerPage />}
           {adminTab === 'finance' && <FinancePage />}
+          {adminTab === 'settlements' && <SettlementsPage />}
           {adminTab === 'cash-waste' && <CashAndWastePage />}
           {adminTab === 'profitability' && <ProfitabilityInsightsPage />}
           {adminTab === 'eliyah-handoff' && <EliyahHandoffPage onNavigate={setAdminTab} />}

@@ -46,6 +46,7 @@ interface StoredInventory {
   friday_date: string;
   product_id: number;
   extra_stall_qty: number;
+  bakery_order_qty?: number;
 }
 
 interface StoredSubsidizedEntity {
@@ -117,6 +118,7 @@ interface LocalDb {
   catalogRulesV237?: boolean;
   wasteRulesV238?: boolean;
   catalogExactV239?: boolean;
+  catalogPricesV258?: boolean;
   accountsOrderV243?: boolean;
   catalogCleanOrderV248?: boolean;
   catalogFrenaPacksV249?: boolean;
@@ -151,7 +153,7 @@ function createInitialDb(): LocalDb {
     { id: 10, name: 'פרנה', cost_price: 2.3, supplier_price: 2.3, preorder_price: 5.0, customer_price: 5.0, is_active: true },
     { id: 11, name: 'פרנה גדולה', cost_price: 5.0, supplier_price: 9.0, preorder_price: 12.0, customer_price: 12.0, is_active: true },
     { id: 12, name: 'פרנה שום', cost_price: 3.0, supplier_price: 5.0, preorder_price: 6.0, customer_price: 7.0, is_active: true },
-    { id: 13, name: 'סחוג', cost_price: 8.0, supplier_price: 13.5, preorder_price: 15.0, customer_price: 15.0, is_active: true },
+    { id: 13, name: 'סחוג', cost_price: 8.0, supplier_price: 15.0, preorder_price: 15.0, customer_price: 15.0, is_active: true },
     { id: 14, name: "חילבה 250 ג'", cost_price: 5.0, supplier_price: 8.0, preorder_price: 12.0, customer_price: 12.0, is_active: true },
     { id: 15, name: "חילבה 500 ג'", cost_price: 8.0, supplier_price: 8.0, preorder_price: 20.0, customer_price: 20.0, is_active: true },
     { id: 16, name: 'מארז זלביה', cost_price: 7.0, supplier_price: 9.5, preorder_price: 12.0, customer_price: 12.0, is_active: true },
@@ -1218,6 +1220,26 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         prod.waste_percentage = getDefaultWastePercentage(spec.name);
         prod.sort_order = spec.sort_order;
         prod.is_active = true;
+      }
+
+      if (!db.catalogPricesV258) {
+        const exactPrices: Array<{ name: string; supplier_price: number; preorder_price: number; customer_price: number }> = [
+          { name: 'סחוג ירוק / אדום', supplier_price: 15, preorder_price: 15, customer_price: 15 },
+          { name: "חילבה 250 ג'", supplier_price: 12, preorder_price: 12, customer_price: 12 },
+          { name: "חילבה 500 ג'", supplier_price: 20, preorder_price: 20, customer_price: 20 },
+        ];
+        for (const pricing of exactPrices) {
+          const product = db.products.find((candidate) =>
+            candidate.name.includes(pricing.name.includes('סחוג') ? 'סחוג' : pricing.name)
+          );
+          if (product) {
+            product.supplier_price = pricing.supplier_price;
+            product.preorder_price = pricing.preorder_price;
+            product.customer_price = pricing.customer_price;
+          }
+        }
+        db.catalogPricesV258 = true;
+        dbMutated = true;
       }
 
       if (!db.product_price_history) db.product_price_history = [];
@@ -4491,7 +4513,11 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         }
         const extra =
           db.friday_inventory.find((f) => f.friday_date === fri && f.product_id === p.id)?.extra_stall_qty ?? 0;
-        const ordered_total = supplier_qty + customer_qty + charity_qty;
+        const bakery_order_qty = Math.max(
+          0,
+          Number(db.friday_inventory.find((f) => f.friday_date === fri && f.product_id === p.id)?.bakery_order_qty) || 0
+        );
+        const ordered_total = Math.max(supplier_qty + customer_qty + charity_qty, bakery_order_qty);
         return {
           product_id: p.id,
           product_name: p.name,
@@ -4500,6 +4526,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
           supplier_qty,
           customer_qty,
           charity_qty,
+          bakery_order_qty,
           ordered_total,
           extra_stall_qty: extra,
           total_to_bake: ordered_total + extra,
@@ -4514,8 +4541,19 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     const pid = Number(body.product_id);
     const qty = Math.max(0, Math.floor(Number(body.extra_stall_qty || 0)));
     const ex = db.friday_inventory.find((f) => f.friday_date === fri && f.product_id === pid);
-    if (ex) ex.extra_stall_qty = qty;
-    else db.friday_inventory.push({ friday_date: fri, product_id: pid, extra_stall_qty: qty });
+    if (ex) {
+      if (body.extra_stall_qty !== undefined) ex.extra_stall_qty = qty;
+      if (body.bakery_order_qty !== undefined) ex.bakery_order_qty = Math.max(0, Math.floor(Number(body.bakery_order_qty) || 0));
+    } else {
+      db.friday_inventory.push({
+        friday_date: fri,
+        product_id: pid,
+        extra_stall_qty: qty,
+        ...(body.bakery_order_qty !== undefined
+          ? { bakery_order_qty: Math.max(0, Math.floor(Number(body.bakery_order_qty) || 0)) }
+          : {}),
+      });
+    }
     saveDb(db);
     return { ok: true } as T;
   }
