@@ -14,10 +14,11 @@ import { apiFetch } from '../lib/api';
 import { downloadCsv } from '../lib/csvExport';
 import { formatFridayLabel, formatILS } from '../lib/format';
 import { buildWhatsAppShareUrl, formatProductionWhatsApp } from '../lib/whatsappFormat';
+import { loadFridayOps } from '../lib/stallOpsStore';
 import { useFriday } from '../context/FridayContext';
 import { FridaySelector } from '../components/FridaySelector';
 import { TableExportActions } from '../components/TableExportActions';
-import type { BusinessSettings, FridayInventoryItem } from '../types';
+import type { AdminProduct, BusinessSettings, FridayInventoryItem } from '../types';
 
 interface PlanningItem {
   product_id: number;
@@ -85,6 +86,91 @@ export function OrderPlanningPage() {
 
   const [ignoreClosedOrders, setIgnoreClosedOrders] = useState(false);
   const [ignoredRowIds, setIgnoredRowIds] = useState<Record<number, boolean>>({});
+  const [refFridayDate, setRefFridayDate] = useState(() => {
+    const d = new Date(`${fridayDate}T12:00:00`);
+    d.setDate(d.getDate() - 7);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  });
+  const [refInventoryItems, setRefInventoryItems] = useState<FridayInventoryItem[]>([]);
+  const [catalogProducts, setCatalogProducts] = useState<AdminProduct[]>([]);
+  const [addCatalogOpen, setAddCatalogOpen] = useState(false);
+  const [pickedCatalogId, setPickedCatalogId] = useState('');
+  const [pickedCatalogQty, setPickedCatalogQty] = useState('1');
+
+  useEffect(() => {
+    const d = new Date(`${fridayDate}T12:00:00`);
+    if (!Number.isNaN(d.getTime())) {
+      d.setDate(d.getDate() - 7);
+      setRefFridayDate(
+        `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+      );
+    }
+  }, [fridayDate]);
+
+  useEffect(() => {
+    apiFetch<{ items: FridayInventoryItem[] }>(`/api/inventory?friday_date=${refFridayDate}`)
+      .then((r) => setRefInventoryItems(r.items || []))
+      .catch(() => setRefInventoryItems([]));
+  }, [refFridayDate]);
+
+  useEffect(() => {
+    apiFetch<{ products: AdminProduct[] }>('/api/products')
+      .then((r) => setCatalogProducts(r.products || []))
+      .catch(() => {});
+  }, [refreshTick]);
+
+  const refMetricsByProduct = useMemo(() => {
+    const ops = loadFridayOps(refFridayDate);
+    const map = new Map<number, { casualSold: number; leftover: number }>();
+    for (const r of refInventoryItems) {
+      const leftover = Math.max(0, Number(ops.leftoverQty?.[r.product_id] ?? 0));
+      const suppliedExtra = Math.max(
+        r.extra_stall_qty,
+        Math.max(0, Number(ops.supplierOrderedQty?.[r.product_id] ?? 0) - r.ordered_total)
+      );
+      map.set(r.product_id, {
+        casualSold: Math.max(0, suppliedExtra - leftover),
+        leftover,
+      });
+    }
+    return map;
+  }, [refInventoryItems, refFridayDate]);
+
+  const handleAddProductFromCatalog = () => {
+    const pid = Number(pickedCatalogId);
+    const qty = Math.max(0, Math.floor(Number(pickedCatalogQty) || 0));
+    const prod = catalogProducts.find((p) => p.id === pid);
+    if (!prod) return;
+    if (!items.some((it) => it.product_id === pid)) {
+      setItems((prev) => [
+        ...prev,
+        {
+          product_id: prod.id,
+          product_name: prod.name,
+          cost_price: prod.cost_price,
+          customer_price: prod.customer_price,
+          customer_qty: 0,
+          supplier_qty: 0,
+          package_qty: 0,
+          closed_total: 0,
+          extra_stall_qty: qty,
+          has_saved_extra: true,
+          recommended_extra: 0,
+          recommendation_reason: 'נוסף מהמחירון המרכזי',
+          avg_free_sold: 0,
+          last_waste: 0,
+          last_extra: 0,
+          has_history: false,
+          history_weeks_count: 0,
+        },
+      ]);
+    }
+    setExtras((prev) => ({ ...prev, [pid]: (prev[pid] ?? 0) + qty }));
+    setAddCatalogOpen(false);
+    setPickedCatalogId('');
+    setPickedCatalogQty('1');
+    setSavedMsg('');
+  };
 
   const getEffectiveClosed = (it: PlanningItem) =>
     ignoreClosedOrders || ignoredRowIds[it.product_id] ? 0 : it.closed_total;
@@ -248,6 +334,15 @@ export function OrderPlanningPage() {
             }
           />
           <FridaySelector value={fridayDate} onChange={setFridayDate} label="שישי:" />
+          <FridaySelector value={refFridayDate} onChange={setRefFridayDate} label="השווה לשישי:" />
+          <button
+            type="button"
+            onClick={() => setAddCatalogOpen((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white text-xs font-extrabold"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>הוסף מוצר מהמחירון</span>
+          </button>
           <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-[#E8D5BE] text-xs font-extrabold text-slate-800 cursor-pointer">
             <input
               type="checkbox"
@@ -287,6 +382,40 @@ export function OrderPlanningPage() {
           </button>
         </div>
       </div>
+
+      {addCatalogOpen && (
+        <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3.5 flex flex-wrap items-center gap-2">
+          <span className="text-xs font-extrabold text-slate-700">בחר מוצר מהמחירון המרכזי:</span>
+          <select
+            value={pickedCatalogId}
+            onChange={(e) => setPickedCatalogId(e.target.value)}
+            className="flex-1 min-w-[180px] px-3 py-1.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-bold"
+          >
+            <option value="">-- בחר מוצר --</option>
+            {catalogProducts.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} (עלות {formatILS(p.cost_price)})
+              </option>
+            ))}
+          </select>
+          <input
+            type="number"
+            min="0"
+            dir="ltr"
+            value={pickedCatalogQty}
+            onChange={(e) => setPickedCatalogQty(e.target.value)}
+            className="w-20 px-2.5 py-1.5 rounded-xl border border-[#E8D5BE] text-center text-xs font-extrabold tabular-nums"
+          />
+          <button
+            type="button"
+            disabled={!pickedCatalogId}
+            onClick={handleAddProductFromCatalog}
+            className="px-3.5 py-1.5 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-40 text-white text-xs font-extrabold"
+          >
+            הוסף להזמנה
+          </button>
+        </div>
+      )}
 
       {savedMsg && (
         <div className="px-4 py-3 rounded-2xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-extrabold flex items-center gap-2">
@@ -354,6 +483,8 @@ export function OrderPlanningPage() {
                   <th className="py-3 px-2.5 text-center">ספקים</th>
                   <th className="py-3 px-2.5 text-center">פירוק מארזים</th>
                   <th className="py-3 px-3 text-center">סה״כ סגורות</th>
+                  <th className="py-3 px-2.5 text-center bg-sky-50/70">נמכר למזדמנים ({refFridayDate.slice(5)})</th>
+                  <th className="py-3 px-2.5 text-center bg-amber-50/70">נשאר / פחת ({refFridayDate.slice(5)})</th>
                   <th className="py-3 px-3">המלצה למכירה חופשית</th>
                   <th className="py-3 px-3 text-center">תוספת לדוכן (ידני)</th>
                   <th className="py-3 px-4 text-center">סה״כ להזמנה</th>
@@ -386,6 +517,12 @@ export function OrderPlanningPage() {
                       </td>
                       <td className="py-3 px-3 text-center font-extrabold text-slate-900">
                         {effectiveClosed}
+                      </td>
+                      <td className="py-3 px-2.5 text-center bg-sky-50/40 font-bold text-sky-900">
+                        {refMetricsByProduct.get(it.product_id)?.casualSold || '—'}
+                      </td>
+                      <td className="py-3 px-2.5 text-center bg-amber-50/40 font-bold text-amber-900">
+                        {refMetricsByProduct.get(it.product_id)?.leftover || '—'}
                       </td>
                       <td className="py-3 px-3">
                         <div className="flex items-center gap-2">
@@ -467,6 +604,8 @@ export function OrderPlanningPage() {
                   <td className="py-3.5 px-2.5 text-center">{summary.supplierUnits}</td>
                   <td className="py-3.5 px-2.5 text-center text-purple-800">{summary.packageUnits}</td>
                   <td className="py-3.5 px-3 text-center text-slate-900">{summary.closedUnits}</td>
+                  <td className="py-3.5 px-2.5 text-center text-slate-400">—</td>
+                  <td className="py-3.5 px-2.5 text-center text-slate-400">—</td>
                   <td className="py-3.5 px-3 text-slate-500">
                     עלות: {formatILS(summary.totalCost)}
                   </td>

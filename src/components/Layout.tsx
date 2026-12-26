@@ -38,6 +38,7 @@ import {
 } from '../lib/presenceStore';
 import {
   getCloudSyncStatus,
+  startLiveCloudSync,
   subscribeCloudSyncStatus,
   syncWithCloudOnStartupOrPoll,
   type CloudSyncStatusSnapshot,
@@ -132,7 +133,12 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
   );
 
   useEffect(() => {
-    return subscribeCloudSyncStatus(setCloudStatus);
+    const unsubStatus = subscribeCloudSyncStatus(setCloudStatus);
+    const stopLive = startLiveCloudSync();
+    return () => {
+      unsubStatus();
+      stopLive();
+    };
   }, []);
 
   // מנגנון נוכחות בלייב: מעדכן lastSeen כל 45 שניות ובעת מעבר מסך
@@ -168,17 +174,17 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
   const cloudBadge =
     cloudStatus.state === 'synced'
       ? {
-          text: '☁️ מסונכרן לענן',
-          cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40',
+          text: '🟢 מסונכרן',
+          cls: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40',
         }
       : cloudStatus.state === 'syncing'
       ? {
-          text: '🔄 מסנכרן...',
-          cls: 'bg-sky-500/20 text-sky-200 border-sky-400/40',
+          text: '🟡 שומר לענן...',
+          cls: 'bg-amber-500/20 text-amber-200 border-amber-400/40',
         }
       : {
-          text: '⚠️ מצב מקומי בלבד',
-          cls: 'bg-amber-500/20 text-amber-300 border-amber-400/40',
+          text: '🔴 ממתין לרשת / לחץ לסנכרון',
+          cls: 'bg-red-500/20 text-red-200 border-red-400/40',
         };
 
   const openEditProfile = () => {

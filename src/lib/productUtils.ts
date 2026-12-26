@@ -39,3 +39,25 @@ export function isPackageProduct(product: PackageDetectableProduct): boolean {
 
   return false;
 }
+
+/**
+ * כלל הזמנה למאפייה: מוצרים לפי יחידות בלבד (כולל חילבה, סחוג וכו'),
+ * למעט חבילת פיתות פלאפל שמוזמנת כחבילה.
+ */
+export function isFalafelPitaPack(product: { name?: string }): boolean {
+  const n = String(product?.name || '').trim();
+  return n.includes('פלאפל') || (n.includes('פיתות') && n.includes('חביל'));
+}
+
+export function isBakeryOrderProduct(
+  product: PackageDetectableProduct & { is_active?: boolean }
+): boolean {
+  if (!product || product.is_active === false) return false;
+  if (isFalafelPitaPack(product)) return true;
+  if (product.base_product_id) return false;
+  if (product.sale_format === 'pack' || product.sale_format === 'tray') return false;
+  if (String(product.name || '').includes('מארז') || String(product.name || '').includes('מגש')) {
+    return false;
+  }
+  return true;
+}

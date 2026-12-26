@@ -22,6 +22,7 @@ import {
   StickyNote,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { isBakeryOrderProduct } from '../lib/productUtils';
 import { formatFridayLabel, formatILS, getNextFridayISO } from '../lib/format';
 import { isRecurringOrder } from '../lib/orderProgress';
 import { buildWhatsAppShareUrl } from '../lib/whatsappFormat';
@@ -444,7 +445,7 @@ export function CashAndWastePage() {
     const nextPlannedPreorder: Record<number, number> = { ...ops.plannedPreorderQty };
     let importedUnits = 0;
     const updates: Array<Promise<void>> = [];
-    for (const p of products.filter((x) => !x.base_product_id)) {
+    for (const p of products.filter((x) => isBakeryOrderProduct(x))) {
       const sum =
         (nextSources.preorder ? orderSourcesData.maps.preorder.get(p.id) || 0 : 0) +
         (nextSources.subsidized ? orderSourcesData.maps.subsidized.get(p.id) || 0 : 0) +
@@ -474,7 +475,7 @@ export function CashAndWastePage() {
   // --- חישובי שלב 1: טבלת הזמנה קומפקטית (ממיר אוטומטית מארזים/מגשים ליחידות מוצר הבסיס) ---
   const step1Rows = useMemo(() => {
     return products
-      .filter((p) => !p.base_product_id)
+      .filter((p) => isBakeryOrderProduct(p))
       .map((p) => {
         const preorderUnits = loadedSources.preorder ? orderSourcesData.maps.preorder.get(p.id) || 0 : 0;
         const subsidizedUnits = loadedSources.subsidized ? orderSourcesData.maps.subsidized.get(p.id) || 0 : 0;

@@ -1,3 +1,4 @@
+import { createClient } from '@supabase/supabase-js';
 import {
   DEFAULT_SUPABASE_ANON_KEY,
   DEFAULT_SUPABASE_URL,
@@ -887,4 +888,98 @@ export async function pullLatestCloudStateSilently(): Promise<boolean> {
     isSyncInProgress = false;
     return false;
   }
+}
+
+/** דחיפה מיידית (flush) של שינויים ממתינים לפני מעבר אפליקציה / נעילת מסך */
+export function flushPendingCloudPush(): void {
+  if (isApplyingRemoteData) return;
+  const hasPending = pushTimeoutId !== null || pendingPushAfterSync;
+  if (pushTimeoutId) {
+    clearTimeout(pushTimeoutId);
+    pushTimeoutId = null;
+  }
+  if (!hasPending) return;
+  pendingPushAfterSync = false;
+  circuitBreakerTripped = false;
+  void pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true });
+}
+
+/**
+ * סנכרון חי בין מכשירים:
+ * - Supabase Realtime subscription על stall_sync
+ * - משיכה מהירה בחזרה לאפליקציה (visibilitychange / focus)
+ * - דחיפה מיידית (flush) בנעילת מסך / pagehide
+ * - פולינג קל כל 15 שניות כשהמסך פעיל בלבד
+ */
+export function startLiveCloudSync(): () => void {
+  if (typeof window === 'undefined') return () => {};
+
+  const onVisibility = () => {
+    if (document.visibilityState === 'hidden') {
+      flushPendingCloudPush();
+    } else if (document.visibilityState === 'visible') {
+      void pullLatestCloudStateSilently();
+    }
+  };
+  const onPageHide = () => {
+    flushPendingCloudPush();
+  };
+  const onFocus = () => {
+    void pullLatestCloudStateSilently();
+  };
+
+  document.addEventListener('visibilitychange', onVisibility);
+  window.addEventListener('pagehide', onPageHide);
+  window.addEventListener('focus', onFocus);
+
+  const pollId = window.setInterval(() => {
+    if (document.visibilityState === 'visible') {
+      void pullLatestCloudStateSilently();
+    }
+  }, 15000);
+
+  let realtimeClient: ReturnType<typeof createClient> | null = null;
+  let realtimeChannel: ReturnType<ReturnType<typeof createClient>['channel']> | null = null;
+
+  try {
+    const { url, key } = getActiveSupabaseCredentials();
+    if (url && key) {
+      realtimeClient = createClient(url, key, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+      realtimeChannel = realtimeClient
+        .channel('fsm-stall-sync-live')
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'stall_sync',
+            filter: `id=eq.${STALL_SYNC_ROW_ID}`,
+          },
+          () => {
+            // משיכה שקטה מיד עם קבלת אירוע Realtime ממכשיר אחר (אינה דורסת שינוי מקומי ממתין)
+            lastSilentPullAt = 0;
+            void pullLatestCloudStateSilently();
+          }
+        )
+        .subscribe();
+    }
+  } catch {
+    // fallback graceful לפולינג 15 שניות + focus/visibilitychange
+  }
+
+  return () => {
+    document.removeEventListener('visibilitychange', onVisibility);
+    window.removeEventListener('pagehide', onPageHide);
+    window.removeEventListener('focus', onFocus);
+    window.clearInterval(pollId);
+    if (realtimeClient && realtimeChannel) {
+      try {
+        void realtimeClient.removeChannel(realtimeChannel);
+      } catch {
+        // ignore
+      }
+    }
+  };
 }

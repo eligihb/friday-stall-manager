@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
+  ChevronDown,
+  ChevronUp,
   CreditCard,
   Plus,
   Search,
@@ -52,6 +54,27 @@ type ProfileTab = 'orders' | 'ledger' | 'settings';
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
+}
+
+const PAYER_MONTHLY_KEY = 'fsm_payer_monthly_cap_v1';
+
+function loadPayerMonthlyMap(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(PAYER_MONTHLY_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function savePayerMonthlyAmount(userId: number, amount: number): void {
+  try {
+    const map = loadPayerMonthlyMap();
+    map[String(userId)] = Math.max(0, round2(amount));
+    localStorage.setItem(PAYER_MONTHLY_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
 }
 
 export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: UsersDirectoryViewProps) {
@@ -106,6 +129,12 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
   // מודאל מחיקה
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+
+  // רמה 2: בלוקים לפי יום שישי + מודאל פרטי הזמנה מלאים + תשלום חודשי קבוע למשלם
+  const [expandedFridays, setExpandedFridays] = useState<Record<string, boolean>>({});
+  const [inspectOrder, setInspectOrder] = useState<Order | null>(null);
+  const [monthlyPayerMap, setMonthlyPayerMap] = useState<Record<string, number>>(() => loadPayerMonthlyMap());
+  const [monthlyPayerDraft, setMonthlyPayerDraft] = useState('');
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -164,6 +193,15 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
         notes: u.notes || '',
         custom_prices: cp,
       });
+      const mMap = loadPayerMonthlyMap();
+      const defaultMonthly =
+        mMap[String(u.id)] !== undefined
+          ? mMap[String(u.id)]
+          : /יאיר\s*שרפי|שרפי\s*יאיר/.test(u.name || '')
+          ? 600
+          : 0;
+      setMonthlyPayerDraft(String(defaultMonthly));
+      setExpandedFridays({});
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה בטעינת תיק הלקוח');
     } finally {
@@ -330,6 +368,9 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
           method: 'PUT',
           body: JSON.stringify(payload),
         });
+        const nextMonthly = Math.max(0, Number(monthlyPayerDraft) || 0);
+        savePayerMonthlyAmount(targetUser.id, nextMonthly);
+        setMonthlyPayerMap((prev) => ({ ...prev, [String(targetUser.id)]: nextMonthly }));
         showToast('✓ ההגדרות נשמרו');
         await Promise.all([loadData(), loadSelectedProfile(targetUser.id)]);
       } else {
@@ -544,15 +585,156 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                   <div className="p-10 text-center text-xs text-slate-400">
                     אין עדיין הזמנות רשומות.
                   </div>
+                ) : isPayer ? (
+                  /* בלוקים מאוחדים לפי תאריך יום שישי (מהאחרון לישן) */
+                  (() => {
+                    const monthlyFee =
+                      monthlyPayerMap[String(selectedUser.id)] !== undefined
+                        ? monthlyPayerMap[String(selectedUser.id)]
+                        : /יאיר\s*שרפי|שרפי\s*יאיר/.test(selectedUser.name || '')
+                        ? 600
+                        : 0;
+                    const weeklyPayerShare = round2(monthlyFee / 4);
+                    const byFri = new Map<string, Order[]>();
+                    for (const o of profileLedger.orders) {
+                      const list = byFri.get(o.friday_date) || [];
+                      list.push(o);
+                      byFri.set(o.friday_date, list);
+                    }
+                    const fridays = Array.from(byFri.entries()).sort((a, b) =>
+                      b[0].localeCompare(a[0])
+                    );
+
+                    return (
+                      <div className="divide-y divide-[#F1E6D8]">
+                        {fridays.map(([fri, friOrders], idx) => {
+                          const activeFriOrders = friOrders.filter(
+                            (o) => o.status !== 'cancelled' && o.status !== 'deleted_by_vendor'
+                          );
+                          let costSum = 0;
+                          let preorderSum = 0;
+                          for (const o of activeFriOrders) {
+                            const dual = computeOrderCostAndPreorder(o.items || [], products);
+                            costSum += dual.costTotal;
+                            preorderSum += dual.preorderTotal;
+                          }
+                          costSum = round2(costSum);
+                          preorderSum = round2(preorderSum);
+                          const subsidySum = round2(Math.max(0, preorderSum - costSum));
+                          const stallAbsorbs = round2(Math.max(0, costSum - weeklyPayerShare));
+                          const isOpen =
+                            expandedFridays[fri] !== undefined ? expandedFridays[fri] : idx === 0;
+
+                          return (
+                            <div key={fri} className="bg-white">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedFridays((prev) => ({ ...prev, [fri]: !isOpen }))
+                                }
+                                className="w-full px-4 py-3.5 text-right hover:bg-[#FDFBF7] transition-colors space-y-2"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2">
+                                    {isOpen ? (
+                                      <ChevronUp className="w-4 h-4 text-slate-400" />
+                                    ) : (
+                                      <ChevronDown className="w-4 h-4 text-slate-400" />
+                                    )}
+                                    <span className="font-extrabold text-sm text-slate-900">
+                                      {formatFridayLabel(fri)}
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded-full bg-[#FAF6F0] border border-[#E8D5BE] text-[11px] font-bold text-slate-700 tabular-nums">
+                                      {activeFriOrders.length} מארזים / הזמנות
+                                    </span>
+                                  </div>
+                                  <span className="text-xs font-extrabold text-slate-900 tabular-nums">
+                                    עלות {formatILS(costSum)}
+                                  </span>
+                                </div>
+
+                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] tabular-nums pr-6">
+                                  <div className="px-2.5 py-1.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE]">
+                                    <div className="text-slate-500">עלות מארזים</div>
+                                    <div className="font-extrabold text-slate-900">{formatILS(costSum)}</div>
+                                  </div>
+                                  <div className="px-2.5 py-1.5 rounded-xl bg-amber-50/70 border border-amber-200">
+                                    <div className="text-amber-900">שווי מוקדמת</div>
+                                    <div className="font-extrabold text-amber-950">{formatILS(preorderSum)}</div>
+                                  </div>
+                                  <div className="px-2.5 py-1.5 rounded-xl bg-purple-50/70 border border-purple-200">
+                                    <div className="text-purple-900">סבסוד (פער)</div>
+                                    <div className="font-extrabold text-purple-950">{formatILS(subsidySum)}</div>
+                                  </div>
+                                  <div className="px-2.5 py-1.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                                    <div className="text-emerald-900">
+                                      ספיגת דוכן {monthlyFee > 0 ? `(אחרי ₪${monthlyFee}/חודש)` : ''}
+                                    </div>
+                                    <div className="font-extrabold text-emerald-900">{formatILS(stallAbsorbs)}</div>
+                                  </div>
+                                </div>
+                              </button>
+
+                              {isOpen && (
+                                <div className="border-t border-[#F3E9DC] bg-[#FDFBF7] divide-y divide-[#F3E9DC]">
+                                  {friOrders.map((o) => {
+                                    const dual = computeOrderCostAndPreorder(o.items || [], products);
+                                    const isSub = o.order_type === 'charity';
+                                    return (
+                                      <button
+                                        key={o.id}
+                                        type="button"
+                                        onClick={() => setInspectOrder(o)}
+                                        className="w-full px-5 py-2.5 text-right flex flex-wrap items-center justify-between gap-2 hover:bg-white transition-colors"
+                                      >
+                                        <div className="min-w-0">
+                                          <div className="flex items-center gap-1.5 flex-wrap text-xs">
+                                            <span className="font-extrabold text-slate-900">
+                                              {o.recipient_name}
+                                            </span>
+                                            <span className="text-slate-400 tabular-nums">#{o.id}</span>
+                                            <span className="text-slate-500">
+                                              · {ORDER_STATUS_LABELS[o.status]}
+                                            </span>
+                                          </div>
+                                          <div className="text-[11px] text-slate-500 truncate">
+                                            {(o.items || [])
+                                              .map((it) => `${it.quantity} ${it.product_name}`)
+                                              .join(' · ')}
+                                          </div>
+                                        </div>
+                                        <div className="text-left tabular-nums text-xs shrink-0">
+                                          <div className="font-extrabold text-slate-900">
+                                            {isSub ? `עלות ${formatILS(dual.costTotal)}` : formatILS(o.total_amount)}
+                                          </div>
+                                          <div className="text-[10px] text-slate-500">
+                                            {isSub
+                                              ? `מוקדמת ${formatILS(dual.preorderTotal)}`
+                                              : `שולם ${formatILS(o.paid_amount)}`}
+                                          </div>
+                                        </div>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()
                 ) : (
                   <div className="divide-y divide-[#F3E9DC]">
                     {profileLedger.orders.map((o) => {
                       const dual = computeOrderCostAndPreorder(o.items || [], products);
                       const isSub = o.order_type === 'charity';
                       return (
-                        <div
+                        <button
                           key={o.id}
-                          className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-[#FDFBF7]"
+                          type="button"
+                          onClick={() => setInspectOrder(o)}
+                          className="w-full text-right px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-[#FDFBF7]"
                         >
                           <div className="min-w-0 space-y-0.5">
                             <div className="flex items-center gap-2 flex-wrap">
@@ -595,7 +777,7 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                               </>
                             )}
                           </div>
-                        </div>
+                        </button>
                       );
                     })}
                   </div>
@@ -793,6 +975,23 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                     </div>
                   </div>
 
+                  {isPayer && (
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">
+                        תשלום חודשי קבוע של המשלם (₪/חודש — לחישוב ספיגת הדוכן, למשל 600)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        dir="ltr"
+                        value={monthlyPayerDraft}
+                        onChange={(e) => setMonthlyPayerDraft(e.target.value)}
+                        className="w-full sm:w-48 px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm font-bold tabular-nums"
+                      />
+                    </div>
+                  )}
+
                   {products.length > 0 && (
                     <div className="border border-[#E8D5BE] rounded-2xl overflow-hidden">
                       <button
@@ -871,6 +1070,97 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
             )}
           </>
         )}
+
+        {/* מודאל פרטי הזמנה מלאים בלחיצה על כל הזמנה */}
+        <BottomSheet
+          open={Boolean(inspectOrder)}
+          onClose={() => setInspectOrder(null)}
+          title={inspectOrder ? `הזמנה #${inspectOrder.id} — ${inspectOrder.recipient_name}` : ''}
+          subtitle={
+            inspectOrder
+              ? `${formatFridayLabel(inspectOrder.friday_date)} · ${ORDER_STATUS_LABELS[inspectOrder.status]}`
+              : undefined
+          }
+          maxWidthClass="md:max-w-lg"
+        >
+          {inspectOrder && (() => {
+            const dual = computeOrderCostAndPreorder(inspectOrder.items || [], products);
+            const isSub = inspectOrder.order_type === 'charity';
+            return (
+              <div className="space-y-3 text-xs">
+                <div className="rounded-2xl border border-[#E8D5BE] overflow-hidden">
+                  <table className="w-full">
+                    <thead className="bg-[#FAF6F0] text-slate-600 font-extrabold border-b border-[#E8D5BE]">
+                      <tr>
+                        <th className="py-2 px-3 text-right">מוצר</th>
+                        <th className="py-2 px-2 text-center">כמות</th>
+                        <th className="py-2 px-2 text-left">מחיר ליח׳</th>
+                        <th className="py-2 px-3 text-left">סה״כ</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F3E9DC] tabular-nums">
+                      {(inspectOrder.items || []).map((it) => {
+                        const prod = products.find((p) => p.id === it.product_id);
+                        const unitPrice = isSub
+                          ? prod?.cost_price ?? it.cost_price_snapshot ?? 0
+                          : it.unit_price_snapshot;
+                        return (
+                          <tr key={it.id}>
+                            <td className="py-2 px-3 font-bold text-slate-900">{it.product_name}</td>
+                            <td className="py-2 px-2 text-center font-extrabold">{it.quantity}</td>
+                            <td className="py-2 px-2 text-left text-slate-600">{formatILS(unitPrice)}</td>
+                            <td className="py-2 px-3 text-left font-extrabold text-slate-900">
+                              {formatILS(round2(unitPrice * it.quantity))}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="p-3 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] space-y-1.5 tabular-nums">
+                  {isSub ? (
+                    <>
+                      <div className="flex justify-between">
+                        <span className="text-slate-600">סה״כ עלות:</span>
+                        <span className="font-extrabold text-slate-900">{formatILS(dual.costTotal)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-600">שווי מכירה מוקדמת:</span>
+                        <span className="font-extrabold text-amber-900">{formatILS(dual.preorderTotal)}</span>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex justify-between">
+                        <span className="text-slate-600">סה״כ להזמנה:</span>
+                        <span className="font-extrabold text-slate-900">{formatILS(inspectOrder.total_amount)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-600">שולם:</span>
+                        <span className="font-extrabold text-emerald-700">{formatILS(inspectOrder.paid_amount)}</span>
+                      </div>
+                    </>
+                  )}
+                  <div className="flex justify-between">
+                    <span className="text-slate-600">סטטוס:</span>
+                    <span className="font-extrabold text-slate-900">
+                      {ORDER_STATUS_LABELS[inspectOrder.status]}
+                    </span>
+                  </div>
+                </div>
+
+                {inspectOrder.notes && (
+                  <div className="p-3 rounded-2xl bg-white border border-[#E8D5BE] text-slate-700">
+                    <div className="font-extrabold text-slate-500 mb-0.5">הערות:</div>
+                    <div>{inspectOrder.notes}</div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+        </BottomSheet>
 
         {/* מודאל תיעוד תשלום */}
         <BottomSheet

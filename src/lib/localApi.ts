@@ -1,4 +1,5 @@
 import { resolveListPrice } from './pricing';
+import { isBakeryOrderProduct, isFalafelPitaPack } from './productUtils';
 import type {
   AdminProduct,
   BusinessSettings,
@@ -4495,16 +4496,17 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     );
     const orderTypeById = new Map(friOrders.map((o) => [o.id, o.order_type]));
     const items = sortProducts(db.products)
-      .filter((p) => p.is_active && !p.base_product_id)
+      .filter((p) => isBakeryOrderProduct(p))
       .map((p) => {
         let supplier_qty = 0;
         let customer_qty = 0;
         let charity_qty = 0;
         for (const oi of db.order_items) {
           const itemProd = prodMap.get(oi.product_id);
-          const resolvedBaseId = itemProd?.base_product_id || oi.product_id;
-          if (resolvedBaseId !== p.id) continue;
-          const mult = itemProd?.base_product_id ? Math.max(1, Number(itemProd.units_per_pack) || 1) : 1;
+          const isPackRollup = Boolean(itemProd?.base_product_id && !isFalafelPitaPack(itemProd));
+          const resolvedId = isPackRollup ? itemProd!.base_product_id! : oi.product_id;
+          if (resolvedId !== p.id) continue;
+          const mult = isPackRollup ? Math.max(1, Number(itemProd?.units_per_pack) || 1) : 1;
           const totalUnits = oi.quantity * mult;
           const ot = orderTypeById.get(oi.order_id);
           if (ot === 'supplier') supplier_qty += totalUnits;
@@ -4588,14 +4590,18 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       .slice(0, 4);
 
     const items = sortProducts(db.products)
-      .filter((p) => p.is_active)
+      .filter((p) => isBakeryOrderProduct(p))
       .map((p) => {
         let customer_qty = 0;
         let supplier_qty = 0;
         let package_qty = 0;
         for (const oi of db.order_items) {
-          if (oi.product_id !== p.id) continue;
-          const totalUnits = oi.quantity;
+          const itemProd = prodMap.get(oi.product_id);
+          const isPackRollup = Boolean(itemProd?.base_product_id && !isFalafelPitaPack(itemProd));
+          const resolvedId = isPackRollup ? itemProd!.base_product_id! : oi.product_id;
+          if (resolvedId !== p.id) continue;
+          const mult = isPackRollup ? Math.max(1, Number(itemProd?.units_per_pack) || 1) : 1;
+          const totalUnits = oi.quantity * mult;
           const ot = orderTypeById.get(oi.order_id);
           if (ot === 'customer' || ot === 'special') customer_qty += totalUnits;
           else if (ot === 'supplier') supplier_qty += totalUnits;

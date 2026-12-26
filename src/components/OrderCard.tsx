@@ -451,9 +451,25 @@ export function OrderCard({
             return (
               <div className="mt-3 space-y-1.5">
                 <div className="flex items-center justify-between gap-2 text-xs font-extrabold tabular-nums">
-                  <span className={`inline-flex items-center px-2 py-0.5 rounded-full border text-[11px] ${currentStage.pillCls}`}>
-                    {currentStage.label}
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className={`inline-flex items-center px-2 py-0.5 rounded-full border text-[11px] ${currentStage.pillCls}`}>
+                      {currentStage.label}
+                    </span>
+                    {stageFlow.prevStatus && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onCycleStatus(order, stageFlow.prevStatus!);
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-[#E8D5BE] bg-[#FAF6F0] hover:bg-[#F3E9DC] text-slate-700 text-[10px] font-extrabold transition-colors"
+                        title="החזר שלב אחד אחורה"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>החזר שלב</span>
+                      </button>
+                    )}
+                  </div>
                   <span className="text-slate-700">{pct}%</span>
                 </div>
                 <div className="w-full h-3 rounded-full bg-slate-100 overflow-hidden flex gap-1 p-0.5 border border-slate-200/80">
@@ -685,7 +701,7 @@ export function OrderCard({
                 title="החזר שלב אחד אחורה"
               >
                 <RotateCcw className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                <span>↩️ חזור שלב</span>
+                <span>החזר שלב</span>
               </button>
             )}
           </div>
