@@ -53,10 +53,12 @@ export function isBakeryOrderProduct(
   product: PackageDetectableProduct & { is_active?: boolean }
 ): boolean {
   if (!product || product.is_active === false) return false;
+  const n = String(product.name || '').trim();
   if (isFalafelPitaPack(product)) return true;
+  if (n.includes('חילבה') || n.includes('סחוג')) return true;
   if (product.base_product_id) return false;
   if (product.sale_format === 'pack' || product.sale_format === 'tray') return false;
-  if (String(product.name || '').includes('מארז') || String(product.name || '').includes('מגש')) {
+  if (n.includes('מארז') || n.includes('מגש')) {
     return false;
   }
   return true;

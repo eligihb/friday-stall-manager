@@ -207,6 +207,14 @@ export interface SupplierPaymentReport {
   approved_by?: string | null;
 }
 
+export interface TransactionEditHistoryEntry {
+  edited_at: string;
+  edited_by?: string;
+  previous_amount: number;
+  previous_method: PaymentMethod;
+  previous_notes: string;
+}
+
 export interface Transaction {
   id: number;
   date: string;
@@ -218,6 +226,8 @@ export interface Transaction {
   user_id: number | null;
   user_name?: string | null;
   notes: string;
+  /** תיעוד היסטורי של עריכות תשלום בדיעבד */
+  edit_history?: TransactionEditHistoryEntry[];
 }
 
 export interface FixedExpense {

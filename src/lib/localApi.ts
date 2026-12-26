@@ -4085,13 +4085,15 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
       return { ok: true } as T;
     }
-    if (action === 'payment' && method === 'POST') {
+    if ((action === 'payment' || action === 'pay') && method === 'POST') {
       const amt = Number(body.amount);
       if (!amt || amt <= 0) throwErr('יש להזין סכום חיובי', 400);
       u.balance = round2(u.balance + amt);
+      const now = new Date();
+      const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
       db.transactions.push({
         id: db.nextIds.transactions++,
-        date: new Date().toISOString().slice(0, 10),
+        date: body.date ? String(body.date).slice(0, 10) : localToday,
         friday_date: body.friday_date ? String(body.friday_date).slice(0, 10) : null,
         type: 'income',
         category: u.role === 'supplier' ? 'סגירת חוב ספק' : 'תשלום מלקוח',
@@ -4102,7 +4104,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       });
       saveDb(db, false);
       await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
-      return { ok: true } as T;
+      return { ok: true, balance: u.balance } as T;
     }
     if (action === 'credit' && method === 'POST') {
       const amt = Number(body.amount);
@@ -4155,6 +4157,55 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id);
       return { user: sanitizeUser(u), orders, transactions, paymentReports } as T;
     }
+  }
+
+  // --- EDIT HISTORICAL TRANSACTION (עריכת תשלום בדיעבד עם תיעוד היסטורי ועדכון יתרה) ---
+  const txEditMatch = path.match(/^\/api\/transactions\/(\d+)$/);
+  if (txEditMatch && method === 'PUT') {
+    requireAdmin();
+    const txId = Number(txEditMatch[1]);
+    const tx = db.transactions.find((t) => t.id === txId);
+    if (!tx) throwErr('רשומת התשלום לא נמצאה', 404);
+    const nextAmount = Number(body.amount);
+    if (!Number.isFinite(nextAmount) || nextAmount <= 0) {
+      throwErr('יש להזין סכום תשלום חיובי', 400);
+    }
+    const nextMethod = normalizePM(body.payment_method, tx.payment_method);
+    const nextNotes = body.notes !== undefined ? String(body.notes).trim() : tx.notes;
+
+    const history = Array.isArray(tx.edit_history) ? [...tx.edit_history] : [];
+    history.push({
+      edited_at: new Date().toISOString(),
+      edited_by: me.name,
+      previous_amount: tx.amount,
+      previous_method: tx.payment_method,
+      previous_notes: tx.notes || '',
+    });
+
+    const diff = round2(nextAmount - tx.amount);
+    if (tx.user_id && diff !== 0) {
+      const targetUser = db.users.find((u) => u.id === tx.user_id);
+      if (targetUser) {
+        targetUser.balance = round2(targetUser.balance + diff);
+      }
+    }
+
+    tx.amount = round2(nextAmount);
+    tx.payment_method = nextMethod;
+    tx.notes = nextNotes;
+    tx.edit_history = history;
+
+    appendActivityLog({
+      actorId: me.id,
+      actorName: me.name,
+      actorRole: me.role,
+      action: 'עריכת תשלום בדיעבד',
+      targetLabel: `תשלום #${tx.id}`,
+      details: `₪${history[history.length - 1].previous_amount} -> ₪${tx.amount}`,
+    }, false);
+    saveDb(db, false);
+    await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+    return { ok: true, transaction: tx } as T;
   }
 
   // --- SUPPLIER / VENDOR PORTAL & CASH PAYMENT REPORTS ---

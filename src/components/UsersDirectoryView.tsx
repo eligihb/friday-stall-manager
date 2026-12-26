@@ -122,6 +122,26 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
   const [payAmount, setPayAmount] = useState('');
   const [payMethod, setPayMethod] = useState<PaymentMethod>('paybox');
   const [payNotes, setPayNotes] = useState('');
+  const [payError, setPayError] = useState('');
+  const [savingPay, setSavingPay] = useState(false);
+
+  // עריכת תשלום בדיעבד עם אזהרה ותיעוד היסטורי
+  const [editingTx, setEditingTx] = useState<Transaction | null>(null);
+  const [editTxAmount, setEditTxAmount] = useState('');
+  const [editTxMethod, setEditTxMethod] = useState<PaymentMethod>('paybox');
+  const [editTxNotes, setEditTxNotes] = useState('');
+  const [editTxError, setEditTxError] = useState('');
+  const [savingEditTx, setSavingEditTx] = useState(false);
+  const [expandedTxHistoryId, setExpandedTxHistoryId] = useState<number | null>(null);
+
+  // עריכת הזמנה בתוך מודאל פרטי ההזמנה
+  const [editingInspectOrder, setEditingInspectOrder] = useState(false);
+  const [editOrderItems, setEditOrderItems] = useState<
+    Array<{ product_id: number; product_name: string; quantity: number; unit_price: number }>
+  >([]);
+  const [editOrderNotes, setEditOrderNotes] = useState('');
+  const [savingEditOrder, setSavingEditOrder] = useState(false);
+  const [editOrderError, setEditOrderError] = useState('');
 
   // מודאל הזמנה חדשה
   const [quickOrderOpen, setQuickOrderOpen] = useState(false);
@@ -393,7 +413,12 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
     e.preventDefault();
     if (!selectedUser) return;
     const amt = Number(payAmount);
-    if (!amt || amt <= 0) return;
+    if (!amt || amt <= 0) {
+      setPayError('יש להזין סכום תשלום חיובי');
+      return;
+    }
+    setSavingPay(true);
+    setPayError('');
     try {
       await apiFetch(`/api/users/${selectedUser.id}/pay`, {
         method: 'POST',
@@ -406,10 +431,96 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
       setPayOpen(false);
       setPayAmount('');
       setPayNotes('');
+      setPayError('');
       showToast(`✓ נרשם תשלום ${formatILS(amt)}`);
       await Promise.all([loadData(), loadSelectedProfile(selectedUser.id)]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'שגיאה בתיעוד התשלום');
+      setPayError(err instanceof Error ? err.message : 'שגיאה בתיעוד התשלום');
+    } finally {
+      setSavingPay(false);
+    }
+  };
+
+  const openEditTxModal = (tx: Transaction) => {
+    setEditingTx(tx);
+    setEditTxAmount(String(tx.amount));
+    setEditTxMethod(tx.payment_method);
+    setEditTxNotes(tx.notes || '');
+    setEditTxError('');
+  };
+
+  const handleSaveEditTx = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingTx || !selectedUser) return;
+    const amt = Number(editTxAmount);
+    if (!amt || amt <= 0) {
+      setEditTxError('יש להזין סכום תשלום חיובי');
+      return;
+    }
+    setSavingEditTx(true);
+    setEditTxError('');
+    try {
+      await apiFetch(`/api/transactions/${editingTx.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          amount: amt,
+          payment_method: editTxMethod,
+          notes: editTxNotes.trim(),
+        }),
+      });
+      setEditingTx(null);
+      showToast('✓ התשלום עודכן בדיעבד והשינוי תועד בהיסטוריה');
+      await Promise.all([loadData(), loadSelectedProfile(selectedUser.id)]);
+    } catch (err) {
+      setEditTxError(err instanceof Error ? err.message : 'שגיאה בעריכת התשלום');
+    } finally {
+      setSavingEditTx(false);
+    }
+  };
+
+  const startEditInspectOrder = (ord: Order) => {
+    setEditOrderItems(
+      (ord.items || []).map((it) => ({
+        product_id: it.product_id,
+        product_name: it.product_name,
+        quantity: it.quantity,
+        unit_price: it.unit_price_snapshot,
+      }))
+    );
+    setEditOrderNotes(ord.notes || '');
+    setEditOrderError('');
+    setEditingInspectOrder(true);
+  };
+
+  const handleSaveInspectOrderEdit = async () => {
+    if (!inspectOrder || !selectedUser) return;
+    const validItems = editOrderItems.filter((it) => it.quantity > 0);
+    if (validItems.length === 0) {
+      setEditOrderError('חייב להישאר לפחות פריט אחד עם כמות גדולה מ-0');
+      return;
+    }
+    setSavingEditOrder(true);
+    setEditOrderError('');
+    try {
+      await apiFetch(`/api/orders/${inspectOrder.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          notes: editOrderNotes.trim(),
+          items: validItems.map((it) => ({
+            product_id: it.product_id,
+            quantity: it.quantity,
+            unit_price: it.unit_price,
+          })),
+        }),
+      });
+      setEditingInspectOrder(false);
+      setInspectOrder(null);
+      showToast(`✓ הזמנה #${inspectOrder.id} עודכנה וסונכרנה לענן`);
+      await Promise.all([loadData(), loadSelectedProfile(selectedUser.id)]);
+    } catch (err) {
+      setEditOrderError(err instanceof Error ? err.message : 'שגיאה בעדכון ההזמנה');
+    } finally {
+      setSavingEditOrder(false);
     }
   };
 
@@ -474,6 +585,11 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
   if (selectedUser) {
     const balance = Number(selectedUser.balance) || 0;
     const isPayer = isSupplierOrPayer(selectedUser);
+    const isSubsidizedPayer =
+      profileDualTotals.hasSubsidized ||
+      selectedUser.customer_type === 'vip_regular' ||
+      /יאיר\s*שרפי|שרפי\s*יאיר/.test(selectedUser.name || '') ||
+      subsidizedPayerNames.has(selectedUser.name.trim().toLowerCase());
 
     return (
       <div className="space-y-4">
@@ -613,13 +729,20 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                           );
                           let costSum = 0;
                           let preorderSum = 0;
+                          let orderAmountSum = 0;
+                          let paidSum = 0;
                           for (const o of activeFriOrders) {
                             const dual = computeOrderCostAndPreorder(o.items || [], products);
                             costSum += dual.costTotal;
                             preorderSum += dual.preorderTotal;
+                            orderAmountSum += Number(o.total_amount) || 0;
+                            paidSum += Number(o.paid_amount) || 0;
                           }
                           costSum = round2(costSum);
                           preorderSum = round2(preorderSum);
+                          orderAmountSum = round2(orderAmountSum);
+                          paidSum = round2(paidSum);
+                          const friRemaining = round2(Math.max(0, orderAmountSum - paidSum));
                           const subsidySum = round2(Math.max(0, preorderSum - costSum));
                           const stallAbsorbs = round2(Math.max(0, costSum - weeklyPayerShare));
                           const isOpen =
@@ -645,34 +768,53 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                                       {formatFridayLabel(fri)}
                                     </span>
                                     <span className="px-2 py-0.5 rounded-full bg-[#FAF6F0] border border-[#E8D5BE] text-[11px] font-bold text-slate-700 tabular-nums">
-                                      {activeFriOrders.length} מארזים / הזמנות
+                                      {activeFriOrders.length} {isSubsidizedPayer ? 'מארזים / הזמנות' : 'הזמנות'}
                                     </span>
                                   </div>
                                   <span className="text-xs font-extrabold text-slate-900 tabular-nums">
-                                    עלות {formatILS(costSum)}
+                                    {isSubsidizedPayer ? `עלות ${formatILS(costSum)}` : formatILS(orderAmountSum)}
                                   </span>
                                 </div>
 
-                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] tabular-nums pr-6">
-                                  <div className="px-2.5 py-1.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE]">
-                                    <div className="text-slate-500">עלות מארזים</div>
-                                    <div className="font-extrabold text-slate-900">{formatILS(costSum)}</div>
-                                  </div>
-                                  <div className="px-2.5 py-1.5 rounded-xl bg-amber-50/70 border border-amber-200">
-                                    <div className="text-amber-900">שווי מוקדמת</div>
-                                    <div className="font-extrabold text-amber-950">{formatILS(preorderSum)}</div>
-                                  </div>
-                                  <div className="px-2.5 py-1.5 rounded-xl bg-purple-50/70 border border-purple-200">
-                                    <div className="text-purple-900">סבסוד (פער)</div>
-                                    <div className="font-extrabold text-purple-950">{formatILS(subsidySum)}</div>
-                                  </div>
-                                  <div className="px-2.5 py-1.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
-                                    <div className="text-emerald-900">
-                                      ספיגת דוכן {monthlyFee > 0 ? `(אחרי ₪${monthlyFee}/חודש)` : ''}
+                                {isSubsidizedPayer ? (
+                                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] tabular-nums pr-6">
+                                    <div className="px-2.5 py-1.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE]">
+                                      <div className="text-slate-500">עלות מארזים</div>
+                                      <div className="font-extrabold text-slate-900">{formatILS(costSum)}</div>
                                     </div>
-                                    <div className="font-extrabold text-emerald-900">{formatILS(stallAbsorbs)}</div>
+                                    <div className="px-2.5 py-1.5 rounded-xl bg-amber-50/70 border border-amber-200">
+                                      <div className="text-amber-900">שווי מוקדמת</div>
+                                      <div className="font-extrabold text-amber-950">{formatILS(preorderSum)}</div>
+                                    </div>
+                                    <div className="px-2.5 py-1.5 rounded-xl bg-purple-50/70 border border-purple-200">
+                                      <div className="text-purple-900">סבסוד (פער)</div>
+                                      <div className="font-extrabold text-purple-950">{formatILS(subsidySum)}</div>
+                                    </div>
+                                    <div className="px-2.5 py-1.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                                      <div className="text-emerald-900">
+                                        ספיגת דוכן {monthlyFee > 0 ? `(אחרי ₪${monthlyFee}/חודש)` : ''}
+                                      </div>
+                                      <div className="font-extrabold text-emerald-900">{formatILS(stallAbsorbs)}</div>
+                                    </div>
                                   </div>
-                                </div>
+                                ) : (
+                                  <div className="grid grid-cols-3 gap-2 text-[11px] tabular-nums pr-6">
+                                    <div className="px-2.5 py-1.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE]">
+                                      <div className="text-slate-500">סה״כ הזמנה</div>
+                                      <div className="font-extrabold text-slate-900">{formatILS(orderAmountSum)}</div>
+                                    </div>
+                                    <div className="px-2.5 py-1.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                                      <div className="text-emerald-900">שולם</div>
+                                      <div className="font-extrabold text-emerald-800">{formatILS(paidSum)}</div>
+                                    </div>
+                                    <div className="px-2.5 py-1.5 rounded-xl bg-white border border-[#E8D5BE]">
+                                      <div className="text-slate-500">יתרה</div>
+                                      <div className={`font-extrabold ${friRemaining > 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                                        {formatILS(friRemaining)}
+                                      </div>
+                                    </div>
+                                  </div>
+                                )}
                               </button>
 
                               {isOpen && (
@@ -843,21 +985,67 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                     </div>
                   ) : (
                     <div className="divide-y divide-[#F3E9DC] text-xs tabular-nums">
-                      {profileLedger.transactions.map((t) => (
-                        <div key={t.id} className="px-4 py-3 flex items-center justify-between gap-2">
-                          <div>
-                            <span className="font-bold text-slate-900">{t.date}</span>
-                            <span className="text-slate-400 mx-1.5">·</span>
-                            <span className="text-slate-600">
-                              {PAYMENT_METHOD_LABELS[t.payment_method] || t.payment_method}
-                            </span>
-                            {t.notes && <span className="text-slate-500 mr-1.5">({t.notes})</span>}
+                      {profileLedger.transactions.map((t) => {
+                        const hasHistory = Boolean(t.edit_history && t.edit_history.length > 0);
+                        const historyOpen = expandedTxHistoryId === t.id;
+                        return (
+                          <div key={t.id} className="px-4 py-3 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
+                                <span className="font-bold text-slate-900">{t.date}</span>
+                                <span className="text-slate-400">·</span>
+                                <span className="text-slate-600">
+                                  {PAYMENT_METHOD_LABELS[t.payment_method] || t.payment_method}
+                                </span>
+                                {t.notes && <span className="text-slate-500">({t.notes})</span>}
+                                {hasHistory && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedTxHistoryId(historyOpen ? null : t.id)
+                                    }
+                                    className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-300 text-amber-900 text-[10px] font-extrabold hover:bg-amber-100"
+                                    title="לחץ לצפייה בתיעוד ההיסטורי"
+                                  >
+                                    נערך בדיעבד ({t.edit_history!.length})
+                                  </button>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span className="font-extrabold text-emerald-700">
+                                  +{formatILS(t.amount)}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditTxModal(t)}
+                                  className="px-2.5 py-1 rounded-lg border border-[#E8D5BE] bg-[#FAF6F0] hover:bg-[#F3E9DC] text-[11px] font-bold text-slate-700"
+                                >
+                                  ערוך
+                                </button>
+                              </div>
+                            </div>
+
+                            {hasHistory && historyOpen && (
+                              <div className="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-1 text-[11px] text-amber-950">
+                                <div className="font-extrabold">תיעוד היסטורי של עריכות:</div>
+                                {t.edit_history!.map((h, i) => (
+                                  <div key={i} className="flex flex-wrap justify-between gap-2">
+                                    <span>
+                                      ערכים מקוריים: <strong>{formatILS(h.previous_amount)}</strong> ·{' '}
+                                      {PAYMENT_METHOD_LABELS[h.previous_method] || h.previous_method}
+                                      {h.previous_notes ? ` (${h.previous_notes})` : ''}
+                                    </span>
+                                    <span className="text-amber-800">
+                                      נערך ב-{new Date(h.edited_at).toLocaleString('he-IL')}
+                                      {h.edited_by ? ` ע״י ${h.edited_by}` : ''}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
                           </div>
-                          <span className="font-extrabold text-emerald-700">
-                            +{formatILS(t.amount)}
-                          </span>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -1071,10 +1259,14 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
           </>
         )}
 
-        {/* מודאל פרטי הזמנה מלאים בלחיצה על כל הזמנה */}
+        {/* מודאל פרטי הזמנה מלאים + עריכת הזמנה */}
         <BottomSheet
           open={Boolean(inspectOrder)}
-          onClose={() => setInspectOrder(null)}
+          onClose={() => {
+            setInspectOrder(null);
+            setEditingInspectOrder(false);
+            setEditOrderError('');
+          }}
           title={inspectOrder ? `הזמנה #${inspectOrder.id} — ${inspectOrder.recipient_name}` : ''}
           subtitle={
             inspectOrder
@@ -1086,8 +1278,17 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
           {inspectOrder && (() => {
             const dual = computeOrderCostAndPreorder(inspectOrder.items || [], products);
             const isSub = inspectOrder.order_type === 'charity';
+            const editedTotal = round2(
+              editOrderItems.reduce((s, it) => s + (Number(it.quantity) || 0) * (Number(it.unit_price) || 0), 0)
+            );
             return (
               <div className="space-y-3 text-xs">
+                {editOrderError && (
+                  <div className="px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-red-700 font-bold">
+                    {editOrderError}
+                  </div>
+                )}
+
                 <div className="rounded-2xl border border-[#E8D5BE] overflow-hidden">
                   <table className="w-full">
                     <thead className="bg-[#FAF6F0] text-slate-600 font-extrabold border-b border-[#E8D5BE]">
@@ -1099,28 +1300,86 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#F3E9DC] tabular-nums">
-                      {(inspectOrder.items || []).map((it) => {
-                        const prod = products.find((p) => p.id === it.product_id);
-                        const unitPrice = isSub
-                          ? prod?.cost_price ?? it.cost_price_snapshot ?? 0
-                          : it.unit_price_snapshot;
-                        return (
-                          <tr key={it.id}>
-                            <td className="py-2 px-3 font-bold text-slate-900">{it.product_name}</td>
-                            <td className="py-2 px-2 text-center font-extrabold">{it.quantity}</td>
-                            <td className="py-2 px-2 text-left text-slate-600">{formatILS(unitPrice)}</td>
-                            <td className="py-2 px-3 text-left font-extrabold text-slate-900">
-                              {formatILS(round2(unitPrice * it.quantity))}
-                            </td>
-                          </tr>
-                        );
-                      })}
+                      {editingInspectOrder
+                        ? editOrderItems.map((it, idx) => (
+                            <tr key={`${it.product_id}-${idx}`}>
+                              <td className="py-2 px-3 font-bold text-slate-900">{it.product_name}</td>
+                              <td className="py-1.5 px-2 text-center">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  dir="ltr"
+                                  value={it.quantity}
+                                  onChange={(e) => {
+                                    const q = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                                    setEditOrderItems((prev) =>
+                                      prev.map((row, i) => (i === idx ? { ...row, quantity: q } : row))
+                                    );
+                                  }}
+                                  className="w-16 px-2 py-1 rounded-lg border border-[#E8D5BE] text-center font-extrabold"
+                                />
+                              </td>
+                              <td className="py-1.5 px-2 text-left">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="any"
+                                  dir="ltr"
+                                  disabled={isSub}
+                                  value={it.unit_price}
+                                  onChange={(e) => {
+                                    const up = Math.max(0, Number(e.target.value) || 0);
+                                    setEditOrderItems((prev) =>
+                                      prev.map((row, i) => (i === idx ? { ...row, unit_price: up } : row))
+                                    );
+                                  }}
+                                  className="w-20 px-2 py-1 rounded-lg border border-[#E8D5BE] text-left font-bold disabled:bg-slate-100"
+                                />
+                              </td>
+                              <td className="py-2 px-3 text-left font-extrabold text-slate-900">
+                                {formatILS(round2(it.quantity * it.unit_price))}
+                              </td>
+                            </tr>
+                          ))
+                        : (inspectOrder.items || []).map((it) => {
+                            const prod = products.find((p) => p.id === it.product_id);
+                            const unitPrice = isSub
+                              ? prod?.cost_price ?? it.cost_price_snapshot ?? 0
+                              : it.unit_price_snapshot;
+                            return (
+                              <tr key={it.id}>
+                                <td className="py-2 px-3 font-bold text-slate-900">{it.product_name}</td>
+                                <td className="py-2 px-2 text-center font-extrabold">{it.quantity}</td>
+                                <td className="py-2 px-2 text-left text-slate-600">{formatILS(unitPrice)}</td>
+                                <td className="py-2 px-3 text-left font-extrabold text-slate-900">
+                                  {formatILS(round2(unitPrice * it.quantity))}
+                                </td>
+                              </tr>
+                            );
+                          })}
                     </tbody>
                   </table>
                 </div>
 
+                {editingInspectOrder && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">הערות להזמנה</label>
+                    <input
+                      type="text"
+                      value={editOrderNotes}
+                      onChange={(e) => setEditOrderNotes(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs"
+                    />
+                  </div>
+                )}
+
                 <div className="p-3 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] space-y-1.5 tabular-nums">
-                  {isSub ? (
+                  {editingInspectOrder && !isSub ? (
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">סה״כ מחושב חדש:</span>
+                      <span className="font-extrabold text-slate-900">{formatILS(editedTotal)}</span>
+                    </div>
+                  ) : isSub ? (
                     <>
                       <div className="flex justify-between">
                         <span className="text-slate-600">סה״כ עלות:</span>
@@ -1151,12 +1410,42 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                   </div>
                 </div>
 
-                {inspectOrder.notes && (
+                {!editingInspectOrder && inspectOrder.notes && (
                   <div className="p-3 rounded-2xl bg-white border border-[#E8D5BE] text-slate-700">
                     <div className="font-extrabold text-slate-500 mb-0.5">הערות:</div>
                     <div>{inspectOrder.notes}</div>
                   </div>
                 )}
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  {editingInspectOrder ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setEditingInspectOrder(false)}
+                        className="px-3.5 py-2 rounded-xl border border-[#E8D5BE] bg-white text-xs font-bold text-slate-700"
+                      >
+                        ביטול
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingEditOrder}
+                        onClick={() => void handleSaveInspectOrderEdit()}
+                        className="px-4 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-extrabold"
+                      >
+                        {savingEditOrder ? 'שומר...' : 'שמור שינויים'}
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => startEditInspectOrder(inspectOrder)}
+                      className="px-4 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white text-xs font-extrabold"
+                    >
+                      ערוך הזמנה
+                    </button>
+                  )}
+                </div>
               </div>
             );
           })()}
@@ -1165,11 +1454,19 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
         {/* מודאל תיעוד תשלום */}
         <BottomSheet
           open={payOpen}
-          onClose={() => setPayOpen(false)}
+          onClose={() => {
+            setPayOpen(false);
+            setPayError('');
+          }}
           title={`תיעוד תשלום — ${selectedUser.name}`}
           maxWidthClass="md:max-w-md"
         >
           <form onSubmit={handleRecordPayment} className="space-y-3">
+            {payError && (
+              <div className="px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold">
+                {payError}
+              </div>
+            )}
             <div>
               <label className="block text-xs font-bold text-slate-600 mb-1">סכום (₪)</label>
               <input
@@ -1209,9 +1506,76 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
             </div>
             <button
               type="submit"
-              className="w-full py-2.5 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white text-sm font-extrabold"
+              disabled={savingPay}
+              className="w-full py-2.5 rounded-xl bg-[#1E242B] hover:bg-slate-800 disabled:opacity-50 text-white text-sm font-extrabold"
             >
-              שמור תשלום
+              {savingPay ? 'שומר...' : 'שמור תשלום'}
+            </button>
+          </form>
+        </BottomSheet>
+
+        {/* מודאל עריכת תשלום בדיעבד עם אזהרה ותיעוד היסטורי */}
+        <BottomSheet
+          open={Boolean(editingTx)}
+          onClose={() => {
+            setEditingTx(null);
+            setEditTxError('');
+          }}
+          title="עריכת תשלום בדיעבד"
+          subtitle={editingTx ? `תשלום #${editingTx.id} מתאריך ${editingTx.date}` : undefined}
+          maxWidthClass="md:max-w-md"
+        >
+          <form onSubmit={handleSaveEditTx} className="space-y-3">
+            <div className="p-3 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-bold leading-relaxed">
+              ⚠️ שימו לב: מדובר בעריכת תשלום היסטורי שמשנה את יתרת הכרטסת. הערכים המקוריים יישמרו בתיעוד ההיסטורי של התשלום.
+            </div>
+            {editTxError && (
+              <div className="px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold">
+                {editTxError}
+              </div>
+            )}
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1">סכום חדש (₪)</label>
+              <input
+                type="number"
+                required
+                min="0.01"
+                step="any"
+                dir="ltr"
+                value={editTxAmount}
+                onChange={(e) => setEditTxAmount(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-base font-extrabold tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1">אמצעי תשלום</label>
+              <select
+                value={editTxMethod}
+                onChange={(e) => setEditTxMethod(e.target.value as PaymentMethod)}
+                className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm font-bold"
+              >
+                {Object.entries(PAYMENT_METHOD_LABELS).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1">הערה</label>
+              <input
+                type="text"
+                value={editTxNotes}
+                onChange={(e) => setEditTxNotes(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={savingEditTx}
+              className="w-full py-2.5 rounded-xl bg-[#1E242B] hover:bg-slate-800 disabled:opacity-50 text-white text-sm font-extrabold"
+            >
+              {savingEditTx ? 'שומר...' : 'אשר ועדכן תשלום היסטורי'}
             </button>
           </form>
         </BottomSheet>

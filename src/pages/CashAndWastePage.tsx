@@ -594,11 +594,8 @@ export function CashAndWastePage() {
     ops.frozenPulledQty,
   ]);
 
-  // מוצרי רכש מהמאפייה בלבד (ללא ספקים שקונים מאיתנו כמו פיצוחי גיאת)
-  const activeSupplierRows = useMemo(
-    () => step1Rows.filter((r) => r.supplierKey === 'bakery'),
-    [step1Rows]
-  );
+  // כל מוצרי הבסיס הפעילים במחירון המרכזי (כולל חילבה, סחוג וחבילת פיתות פלאפל)
+  const activeSupplierRows = useMemo(() => step1Rows, [step1Rows]);
 
   const activeSupplierFooter = useMemo(() => {
     const totalUnits = activeSupplierRows.reduce((s, r) => s + r.finalOrderedQty, 0);

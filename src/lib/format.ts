@@ -13,12 +13,19 @@ export function formatPercent(value: number): string {
   return `${Math.round(value)}%`;
 }
 
+export function toLocalISODate(d: Date): string {
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
 export function getNextFridayISO(baseDate = new Date()): string {
-  const d = new Date(baseDate);
+  const d = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate(), 12, 0, 0);
   const day = d.getDay();
   const diff = (5 - day + 7) % 7;
   d.setDate(d.getDate() + diff);
-  return d.toISOString().slice(0, 10);
+  return toLocalISODate(d);
 }
 
 export function getUpcomingFridays(count = 6): string[] {
@@ -27,7 +34,7 @@ export function getUpcomingFridays(count = 6): string[] {
   for (let i = 0; i < count; i++) {
     const d = new Date(first);
     d.setDate(first.getDate() + i * 7);
-    list.push(d.toISOString().slice(0, 10));
+    list.push(toLocalISODate(d));
   }
   return list;
 }
@@ -73,7 +80,7 @@ export function getFridaysRange(pastCount = 3, upcomingCount = 6): string[] {
   for (let i = -pastCount; i < upcomingCount; i++) {
     const d = new Date(first);
     d.setDate(first.getDate() + i * 7);
-    list.push(d.toISOString().slice(0, 10));
+    list.push(toLocalISODate(d));
   }
   return list;
 }
@@ -220,13 +227,6 @@ export interface ActiveWeekRange {
   end: Date;
   startIso: string;
   fridayDate: string;
-}
-
-function toLocalISODate(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
 }
 
 /**
