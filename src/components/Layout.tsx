@@ -59,6 +59,7 @@ export type AdminTab =
   | 'settlements'
   | 'cash-waste'
   | 'profitability'
+  | 'insights-briefing'
   | 'eliyah-handoff'
   | 'reports'
   | 'settings';
@@ -82,6 +83,7 @@ const ADMIN_NAV: NavItem[] = [
   { id: 'finance', label: 'כספים', icon: Wallet },
   { id: 'cash-waste', label: 'ניהול שישי', icon: Coins },
   { id: 'profitability', label: 'חישובים ותובנות רווחיות', icon: TrendingUp },
+  { id: 'insights-briefing', label: 'תובנות ותדריך', icon: BarChart3 },
   { id: 'eliyah-handoff', label: 'העברת לקוחות לאליה', icon: Send },
   { id: 'reports', label: 'דוחות וניתוח נתונים', icon: BarChart3 },
   { id: 'settings', label: 'הגדרות ומשתמשים', icon: Settings },
@@ -101,6 +103,7 @@ const TAB_TITLES: Record<AdminTab, string> = {
   settlements: 'התחשבנות והחזרים',
   'cash-waste': 'ניהול שישי',
   profitability: 'תובנות רווחיות',
+  'insights-briefing': 'תובנות ותדריך',
   'eliyah-handoff': 'העברת לקוחות לאליה',
   reports: 'דוחות ורווח והפסד',
   settings: 'הגדרות ומשתמשים',
@@ -782,6 +785,7 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
                   { tab: 'finance' as AdminTab, label: 'כספים', icon: Wallet },
                   { tab: 'settlements' as AdminTab, label: 'התחשבנות והחזרים', icon: Wallet },
                   { tab: 'profitability' as AdminTab, label: 'תובנות רווחיות', icon: TrendingUp },
+                  { tab: 'insights-briefing' as AdminTab, label: 'תובנות ותדריך', icon: BarChart3 },
                   { tab: 'reports' as AdminTab, label: 'רווח והפסד', icon: BarChart3 },
                   { tab: 'settings' as AdminTab, label: 'הגדרות', icon: Settings },
                 ],

@@ -10,7 +10,10 @@ export const ISRAELI_DENOMINATIONS = [
   { value: 2, label: '2 ₪', kind: 'coin' as const, colorCls: 'from-slate-200 to-slate-400 border-slate-400 text-slate-900' },
   { value: 1, label: '1 ₪', kind: 'coin' as const, colorCls: 'from-sky-100 to-slate-300 border-slate-400 text-slate-900' },
   { value: 0.5, label: '0.5 ₪', kind: 'coin' as const, colorCls: 'from-amber-300 to-yellow-600 border-amber-500 text-slate-950' },
+  { value: 0.1, label: '0.1 ₪', kind: 'coin' as const, colorCls: 'from-amber-200 to-yellow-500 border-amber-400 text-slate-950' },
 ];
+
+export const ALLOWED_COIN_VALUES = [0.1, 0.5, 1, 2, 5, 10] as const;
 
 export interface CoinPouchSlot {
   key: string;
@@ -67,17 +70,18 @@ function round2(n: number): number {
 export function loadCoinPouchSlots(): CoinPouchSlot[] {
   try {
     const parsed = JSON.parse(localStorage.getItem(COIN_POUCH_CONFIG_KEY) || 'null') as CoinPouchSlot[] | null;
-    if (!Array.isArray(parsed) || parsed.length !== DEFAULT_COIN_POUCH_SLOTS.length) {
+    if (!Array.isArray(parsed) || parsed.length === 0) {
       return DEFAULT_COIN_POUCH_SLOTS;
     }
-    return DEFAULT_COIN_POUCH_SLOTS.map((slot) => {
-      const saved = parsed.find((entry) => entry.key === slot.key);
-      return {
-        ...slot,
-        value: [0.5, 1, 2, 5, 10].includes(Number(saved?.value)) ? Number(saved?.value) : slot.value,
-        max: Math.max(0, Math.floor(Number(saved?.max ?? slot.max))),
-      };
-    });
+    const allowed = new Set<number>(ALLOWED_COIN_VALUES);
+    const cleaned = parsed
+      .filter((entry) => entry && typeof entry === 'object')
+      .map((entry, idx) => ({
+        key: String(entry.key || `slot-custom-${idx + 1}`),
+        value: allowed.has(Number(entry.value)) ? Number(entry.value) : 1,
+        max: Math.max(0, Math.floor(Number(entry.max) || 0)),
+      }));
+    return cleaned.length > 0 ? cleaned : DEFAULT_COIN_POUCH_SLOTS;
   } catch {
     return DEFAULT_COIN_POUCH_SLOTS;
   }
@@ -198,18 +202,27 @@ export function saveFridayCashRegister(entry: FridayCashRegisterEntry): FridayCa
   const slots = entry.coinPouchSlots || loadCoinPouchSlots();
   const openingFromCounts = computeCountsTotal(entry.openingCounts, slots);
   const closingFromCounts = computeCountsTotal(entry.closingCounts, slots);
-  const openingTotal =
-    entry.openingManualTotal !== null && entry.openingManualTotal >= 0
+  // מניעת דריסה של ספירת שטרות/מטבעות ע"י 0 ישן שנשאר בשדה הידני
+  const effectiveOpeningManual =
+    entry.openingManualTotal !== null &&
+    entry.openingManualTotal >= 0 &&
+    !(entry.openingManualTotal === 0 && openingFromCounts > 0)
       ? round2(entry.openingManualTotal)
-      : openingFromCounts;
-  const closingTotal =
-    entry.closingManualTotal !== null && entry.closingManualTotal >= 0
+      : null;
+  const effectiveClosingManual =
+    entry.closingManualTotal !== null &&
+    entry.closingManualTotal >= 0 &&
+    !(entry.closingManualTotal === 0 && closingFromCounts > 0)
       ? round2(entry.closingManualTotal)
-      : closingFromCounts;
+      : null;
+  const openingTotal = effectiveOpeningManual !== null ? effectiveOpeningManual : openingFromCounts;
+  const closingTotal = effectiveClosingManual !== null ? effectiveClosingManual : closingFromCounts;
   const netCashRevenue = Math.max(0, round2(closingTotal - openingTotal));
 
   const normalized: FridayCashRegisterEntry = {
     ...entry,
+    openingManualTotal: effectiveOpeningManual,
+    closingManualTotal: effectiveClosingManual,
     openingTotal,
     closingTotal,
     netCashRevenue,

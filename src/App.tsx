@@ -19,6 +19,7 @@ import { FinancePage } from './pages/FinancePage';
 import { SettlementsPage } from './pages/SettlementsPage';
 import { CashAndWastePage } from './pages/CashAndWastePage';
 import { ProfitabilityInsightsPage } from './pages/ProfitabilityInsightsPage';
+import { InsightsBriefingPage } from './pages/InsightsBriefingPage';
 import { EliyahHandoffPage } from './pages/EliyahHandoffPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -48,6 +49,7 @@ const VALID_TABS: AdminTab[] = [
   'settlements',
   'cash-waste',
   'profitability',
+  'insights-briefing',
   'eliyah-handoff',
   'reports',
   'settings',
@@ -325,6 +327,7 @@ function AppRouter() {
           {adminTab === 'settlements' && <SettlementsPage />}
           {adminTab === 'cash-waste' && <CashAndWastePage />}
           {adminTab === 'profitability' && <ProfitabilityInsightsPage />}
+          {adminTab === 'insights-briefing' && <InsightsBriefingPage />}
           {adminTab === 'eliyah-handoff' && <EliyahHandoffPage onNavigate={setAdminTab} />}
           {adminTab === 'reports' && <ReportsPage />}
           {adminTab === 'settings' && <SettingsPage />}

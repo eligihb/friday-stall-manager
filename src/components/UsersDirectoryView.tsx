@@ -43,6 +43,8 @@ import type {
 interface UsersDirectoryViewProps {
   /** אופציונלי: הצגת כותרת עמוד מלאה (כשמוצג כטאב עצמאי) */
   showHeader?: boolean;
+  /** אופציונלי: לשונית סינון התחלתית */
+  defaultTab?: DirectoryTab;
 }
 
 type DirectoryTab = 'all' | 'customers' | 'suppliers_payers';
@@ -52,7 +54,7 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewProps) {
+export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: UsersDirectoryViewProps) {
   const [users, setUsers] = useState<User[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [products, setProducts] = useState<AdminProduct[]>([]);
@@ -63,7 +65,7 @@ export function UsersDirectoryView({ showHeader = false }: UsersDirectoryViewPro
 
   // רמה 1: חיפוש + 3 לשוניות סינון בלבד
   const [search, setSearch] = useState('');
-  const [dirTab, setDirTab] = useState<DirectoryTab>('all');
+  const [dirTab, setDirTab] = useState<DirectoryTab>(defaultTab);
 
   // רמה 2: תיק לקוח / ספק + 3 לשוניות נקיות בלבד
   const [selectedUserId, setSelectedUserId] = useState<number | null>(null);

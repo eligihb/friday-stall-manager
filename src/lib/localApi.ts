@@ -4588,17 +4588,14 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       .slice(0, 4);
 
     const items = sortProducts(db.products)
-      .filter((p) => p.is_active && !p.base_product_id)
+      .filter((p) => p.is_active)
       .map((p) => {
         let customer_qty = 0;
         let supplier_qty = 0;
         let package_qty = 0;
         for (const oi of db.order_items) {
-          const itemProd = prodMap.get(oi.product_id);
-          const resolvedBaseId = itemProd?.base_product_id || oi.product_id;
-          if (resolvedBaseId !== p.id) continue;
-          const mult = itemProd?.base_product_id ? Math.max(1, Number(itemProd.units_per_pack) || 1) : 1;
-          const totalUnits = oi.quantity * mult;
+          if (oi.product_id !== p.id) continue;
+          const totalUnits = oi.quantity;
           const ot = orderTypeById.get(oi.order_id);
           if (ot === 'customer' || ot === 'special') customer_qty += totalUnits;
           else if (ot === 'supplier') supplier_qty += totalUnits;

@@ -70,6 +70,7 @@ export function OrderPlanningPage() {
           : it.recommended_extra;
       }
       setExtras(initialExtras);
+      setIgnoredRowIds({});
       setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה בטעינת תכנון ההזמנה');
@@ -82,9 +83,28 @@ export function OrderPlanningPage() {
     void loadData();
   }, [loadData, refreshTick]);
 
+  const [ignoreClosedOrders, setIgnoreClosedOrders] = useState(false);
+  const [ignoredRowIds, setIgnoredRowIds] = useState<Record<number, boolean>>({});
+
+  const getEffectiveClosed = (it: PlanningItem) =>
+    ignoreClosedOrders || ignoredRowIds[it.product_id] ? 0 : it.closed_total;
+
   const setExtraFor = (productId: number, value: number) => {
     const clean = Math.max(0, Math.floor(Number(value) || 0));
     setExtras((prev) => ({ ...prev, [productId]: clean }));
+    setSavedMsg('');
+  };
+
+  const resetRowToZero = (productId: number) => {
+    setExtras((prev) => ({ ...prev, [productId]: 0 }));
+    setIgnoredRowIds((prev) => ({ ...prev, [productId]: true }));
+    setSavedMsg('');
+  };
+
+  const resetAllExtrasToZero = () => {
+    const next: Record<number, number> = {};
+    for (const it of items) next[it.product_id] = 0;
+    setExtras(next);
     setSavedMsg('');
   };
 
@@ -94,6 +114,8 @@ export function OrderPlanningPage() {
       next[it.product_id] = it.recommended_extra;
     }
     setExtras(next);
+    setIgnoreClosedOrders(false);
+    setIgnoredRowIds({});
     setSavedMsg('');
   };
 
@@ -126,20 +148,24 @@ export function OrderPlanningPage() {
     let customerUnits = 0;
     let supplierUnits = 0;
     let packageUnits = 0;
+    let closedUnits = 0;
     let extraUnits = 0;
     let totalCost = 0;
 
     for (const it of items) {
       const ex = extras[it.product_id] ?? 0;
-      const total = it.closed_total + ex;
-      customerUnits += it.customer_qty;
-      supplierUnits += it.supplier_qty;
-      packageUnits += it.package_qty;
+      const closed = getEffectiveClosed(it);
+      const total = closed + ex;
+      if (closed > 0) {
+        customerUnits += it.customer_qty;
+        supplierUnits += it.supplier_qty;
+        packageUnits += it.package_qty;
+      }
+      closedUnits += closed;
       extraUnits += ex;
       totalCost += total * it.cost_price;
     }
 
-    const closedUnits = customerUnits + supplierUnits + packageUnits;
     return {
       customerUnits,
       supplierUnits,
@@ -149,26 +175,27 @@ export function OrderPlanningPage() {
       grandTotalUnits: closedUnits + extraUnits,
       totalCost: Math.round(totalCost * 100) / 100,
     };
-  }, [items, extras]);
+  }, [items, extras, ignoreClosedOrders, ignoredRowIds]);
 
   const whatsappText = useMemo(() => {
     const invItems: FridayInventoryItem[] = items.map((it) => {
       const ex = extras[it.product_id] ?? 0;
+      const closed = getEffectiveClosed(it);
       return {
         product_id: it.product_id,
         product_name: it.product_name,
         cost_price: it.cost_price,
         customer_price: it.customer_price,
-        supplier_qty: it.supplier_qty,
-        customer_qty: it.customer_qty,
-        charity_qty: it.package_qty,
-        ordered_total: it.closed_total,
+        supplier_qty: closed > 0 ? it.supplier_qty : 0,
+        customer_qty: closed > 0 ? it.customer_qty : 0,
+        charity_qty: closed > 0 ? it.package_qty : 0,
+        ordered_total: closed,
         extra_stall_qty: ex,
-        total_to_bake: it.closed_total + ex,
+        total_to_bake: closed + ex,
       };
     });
     return formatProductionWhatsApp(fridayDate, invItems, settings);
-  }, [items, extras, fridayDate, settings]);
+  }, [items, extras, ignoreClosedOrders, ignoredRowIds, fridayDate, settings]);
 
   const whatsappUrl = useMemo(() => buildWhatsAppShareUrl(whatsappText), [whatsappText]);
 
@@ -221,6 +248,26 @@ export function OrderPlanningPage() {
             }
           />
           <FridaySelector value={fridayDate} onChange={setFridayDate} label="שישי:" />
+          <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-[#E8D5BE] text-xs font-extrabold text-slate-800 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={ignoreClosedOrders}
+              onChange={(e) => {
+                setIgnoreClosedOrders(e.target.checked);
+                if (!e.target.checked) setIgnoredRowIds({});
+              }}
+              className="w-4 h-4 accent-[#C85A17]"
+            />
+            <span>הזמנה נקייה (התעלם מהזמנות סגורות)</span>
+          </label>
+          <button
+            type="button"
+            onClick={resetAllExtrasToZero}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-red-50 border border-red-200 text-xs font-extrabold text-red-700"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>אפס תוספות ל-0</span>
+          </button>
           <button
             type="button"
             onClick={applyAllRecommendations}
@@ -315,7 +362,8 @@ export function OrderPlanningPage() {
               <tbody className="divide-y divide-[#F3E9DC] tabular-nums">
                 {items.map((it) => {
                   const extraVal = extras[it.product_id] ?? 0;
-                  const finalTotal = it.closed_total + extraVal;
+                  const effectiveClosed = getEffectiveClosed(it);
+                  const finalTotal = effectiveClosed + extraVal;
                   return (
                     <tr
                       key={it.product_id}
@@ -328,16 +376,16 @@ export function OrderPlanningPage() {
                         </div>
                       </td>
                       <td className="py-3 px-2.5 text-center font-semibold text-slate-700">
-                        {it.customer_qty || '—'}
+                        {effectiveClosed > 0 ? (it.customer_qty || '—') : '—'}
                       </td>
                       <td className="py-3 px-2.5 text-center font-semibold text-slate-700">
-                        {it.supplier_qty || '—'}
+                        {effectiveClosed > 0 ? (it.supplier_qty || '—') : '—'}
                       </td>
                       <td className="py-3 px-2.5 text-center font-semibold text-purple-800">
-                        {it.package_qty || '—'}
+                        {effectiveClosed > 0 ? (it.package_qty || '—') : '—'}
                       </td>
                       <td className="py-3 px-3 text-center font-extrabold text-slate-900">
-                        {it.closed_total}
+                        {effectiveClosed}
                       </td>
                       <td className="py-3 px-3">
                         <div className="flex items-center gap-2">
@@ -386,15 +434,27 @@ export function OrderPlanningPage() {
                         </div>
                       </td>
                       <td className="py-3 px-4 text-center">
-                        <span
-                          className={`inline-block min-w-[44px] px-2.5 py-1 rounded-xl font-extrabold text-sm ${
-                            finalTotal > 0
-                              ? 'bg-[#2B1B12] text-amber-50'
-                              : 'bg-slate-100 text-slate-400'
-                          }`}
-                        >
-                          {finalTotal}
-                        </span>
+                        <div className="inline-flex items-center gap-1.5">
+                          <span
+                            className={`inline-block min-w-[44px] px-2.5 py-1 rounded-xl font-extrabold text-sm ${
+                              finalTotal > 0
+                                ? 'bg-[#2B1B12] text-amber-50'
+                                : 'bg-slate-100 text-slate-400'
+                            }`}
+                          >
+                            {finalTotal}
+                          </span>
+                          {finalTotal > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => resetRowToZero(it.product_id)}
+                              className="px-1.5 py-1 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 text-[10px] font-bold"
+                              title="אפס שורה זו ל-0"
+                            >
+                              0
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );

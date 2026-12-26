@@ -838,7 +838,7 @@ export function CashAndWastePage() {
         ? {
             ...slot,
             [field]: field === 'value'
-              ? ([0.5, 1, 2, 5, 10].includes(value) ? value : slot.value)
+              ? ([0.1, 0.5, 1, 2, 5, 10].includes(value) ? value : slot.value)
               : Math.max(0, Math.floor(value)),
           }
         : slot
@@ -855,6 +855,33 @@ export function CashAndWastePage() {
       coinPouchSlots: nextSlots,
       openingCounts: clampSlotCount(register.openingCounts),
       closingCounts: clampSlotCount(register.closingCounts),
+    }));
+  };
+
+  const addCoinPouchSlot = () => {
+    const nextSlots: CoinPouchSlot[] = [
+      ...coinPouchSlots,
+      { key: `slot-custom-${Date.now()}`, value: 1, max: 20 },
+    ];
+    setCoinPouchSlots(nextSlots);
+    saveCoinPouchSlots(nextSlots);
+    setRegister(saveFridayCashRegister({ ...register, coinPouchSlots: nextSlots }));
+  };
+
+  const removeCoinPouchSlot = (key: string) => {
+    if (coinPouchSlots.length <= 1) return;
+    const nextSlots = coinPouchSlots.filter((s) => s.key !== key);
+    setCoinPouchSlots(nextSlots);
+    saveCoinPouchSlots(nextSlots);
+    const nextOpen = { ...register.openingCounts };
+    const nextClose = { ...register.closingCounts };
+    delete nextOpen[key];
+    delete nextClose[key];
+    setRegister(saveFridayCashRegister({
+      ...register,
+      coinPouchSlots: nextSlots,
+      openingCounts: nextOpen,
+      closingCounts: nextClose,
     }));
   };
 
@@ -2504,48 +2531,95 @@ export function CashAndWastePage() {
         </button>
       </div>
 
-      {/* הגדרות פאוץ׳: מקסימום לכל ערך */}
+      {/* הגדרות פאוץ׳ מטבעות גמיש: הוספה/הסרה של עמודות, בחירת מטבע (0.1..10) וכמות מקסימלית */}
       <BottomSheet
         open={pouchModalOpen}
         onClose={() => setPouchModalOpen(false)}
-        title="הגדרות פאוץ׳"
-        subtitle={`כמות מקסימלית לכל ערך בפאוץ׳ — סה״כ ${formatILS(computeCountsTotal(pouchMax))}`}
+        title="הגדרות פאוץ׳ מטבעות"
+        subtitle={`${coinPouchSlots.length} עמודות · סה״כ פאוץ׳ מלא: ${formatILS(
+          computeCountsTotal(
+            Object.fromEntries(coinPouchSlots.map((s) => [s.key, s.max])),
+            coinPouchSlots
+          )
+        )}`}
       >
         <div className="space-y-3">
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-            {ISRAELI_DENOMINATIONS.map((d) => {
-              const key = String(d.value);
-              return (
-                <label key={key} className="p-2 rounded-xl border border-[#E8D5BE] bg-white space-y-1 block">
-                  <span className="block text-xs font-extrabold text-slate-800">
-                    {d.kind === 'bill' ? 'שטר' : 'מטבע'} ₪{d.value}
-                  </span>
-                  <input
-                    type="number"
-                    inputMode="numeric"
-                    min="0"
-                    dir="ltr"
-                    {...zeroNumProps(pouchMax[key], (raw) => updatePouchMax(key, raw))}
-                    className="w-full px-2 py-1.5 rounded-lg border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm font-bold tabular-nums"
-                  />
-                </label>
-              );
-            })}
+          <div className="space-y-2 max-h-72 overflow-y-auto">
+            {coinPouchSlots.map((slot, idx) => (
+              <div
+                key={slot.key}
+                className="p-2.5 rounded-xl border border-[#E8D5BE] bg-white flex items-center gap-2"
+              >
+                <span className="text-xs font-extrabold text-slate-400 w-6 text-center tabular-nums">
+                  {idx + 1}
+                </span>
+                <select
+                  value={slot.value}
+                  onChange={(e) => updateCoinPouchSlot(slot.key, 'value', Number(e.target.value))}
+                  className="flex-1 px-2 py-1.5 rounded-lg border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-extrabold"
+                >
+                  {[0.1, 0.5, 1, 2, 5, 10].map((val) => (
+                    <option key={val} value={val}>
+                      מטבע {val} ₪
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min="0"
+                  dir="ltr"
+                  {...zeroNumProps(slot.max, (raw) =>
+                    updateCoinPouchSlot(slot.key, 'max', Math.max(0, Math.floor(Number(raw) || 0)))
+                  )}
+                  className="w-20 px-2 py-1.5 rounded-lg border border-[#E8D5BE] bg-[#FDFBF7] text-left text-xs font-extrabold tabular-nums"
+                  title="כמות מקסימלית בעמודה"
+                />
+                <span className="text-[11px] font-bold text-slate-500 w-16 text-left tabular-nums">
+                  {formatILS(round2(slot.value * slot.max))}
+                </span>
+                {coinPouchSlots.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => removeCoinPouchSlot(slot.key)}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
+                    title="הסר עמודה"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            ))}
           </div>
-          <div className="flex flex-wrap justify-between gap-2">
+
+          <button
+            type="button"
+            onClick={addCoinPouchSlot}
+            className="w-full py-2 rounded-xl border border-dashed border-[#C85A17] text-[#C85A17] hover:bg-amber-50 text-xs font-extrabold inline-flex items-center justify-center gap-1"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>הוסף עמודת מטבעות</span>
+          </button>
+
+          <div className="flex flex-wrap justify-between gap-2 pt-1">
             <button
               type="button"
               onClick={() => {
-                setPouchMax({ ...DEFAULT_POUCH_MAX_MAP });
-                try {
-                  localStorage.setItem(POUCH_MAX_STORAGE_KEY, JSON.stringify(DEFAULT_POUCH_MAX_MAP));
-                } catch {
-                  /* ignore */
-                }
+                const defs: CoinPouchSlot[] = [
+                  { key: 'slot-half', value: 0.5, max: 20 },
+                  { key: 'slot-ten', value: 10, max: 20 },
+                  { key: 'slot-five', value: 5, max: 20 },
+                  { key: 'slot-selectable', value: 2, max: 25 },
+                  { key: 'slot-one-a', value: 1, max: 15 },
+                  { key: 'slot-one-b', value: 1, max: 15 },
+                ];
+                setCoinPouchSlots(defs);
+                saveCoinPouchSlots(defs);
+                setRegister(saveFridayCashRegister({ ...register, coinPouchSlots: defs }));
               }}
               className="px-3 py-2 rounded-xl border border-[#E8D5BE] bg-white text-xs font-bold text-slate-700"
             >
-              ברירת מחדל
+              ברירת מחדל (6 עמודות)
             </button>
             <button
               type="button"

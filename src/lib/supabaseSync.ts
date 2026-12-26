@@ -357,6 +357,18 @@ function mergeRemoteAndLocalMainDb(
       ? secondaryDb.order_items
       : [];
 
+    let maxOrderId = Math.max(
+      0,
+      ...baseOrders.map((o) => Number(o.id) || 0),
+      ...secOrders.map((o) => Number(o.id) || 0),
+      ...Array.from(permanentlyDeletedIds).map((id) => Number(id) || 0)
+    );
+    let maxItemId = Math.max(
+      0,
+      ...baseItems.map((i) => Number(i.id) || 0),
+      ...secItems.map((i) => Number(i.id) || 0)
+    );
+
     for (const ord of secOrders) {
       const idStr = String(ord.id);
       if (permanentlyDeletedIds.has(idStr)) continue;
@@ -370,9 +382,38 @@ function mergeRemoteAndLocalMainDb(
           }
         }
       } else {
+        const baseOrd = baseOrders[existingIdx];
+        // זיהוי התנגשות מזהי הזמנה בין שני מכשירים (אותו id אך created_at ולקוח שונים)
+        const baseCreated = String(baseOrd.created_at || '').slice(0, 19);
+        const secCreated = String(ord.created_at || '').slice(0, 19);
+        const baseOwner =
+          (baseOrd.user_id != null ? `u:${baseOrd.user_id}` : '') +
+          '|' +
+          String(baseOrd.recipient_name || baseOrd.customer_name || '').trim().toLowerCase();
+        const secOwner =
+          (ord.user_id != null ? `u:${ord.user_id}` : '') +
+          '|' +
+          String(ord.recipient_name || ord.customer_name || '').trim().toLowerCase();
+        const isIdCollision =
+          Boolean(baseCreated && secCreated) &&
+          baseCreated !== secCreated &&
+          baseOwner !== secOwner;
+
+        if (isIdCollision) {
+          const reassignedId = ++maxOrderId;
+          baseOrderIdxById.set(String(reassignedId), baseOrders.length);
+          baseOrders.push({ ...ord, id: reassignedId });
+          for (const it of secItems) {
+            if (String(it.order_id) === idStr) {
+              baseItems.push({ ...it, id: ++maxItemId, order_id: reassignedId });
+            }
+          }
+          continue;
+        }
+
         // מיזוג לפי חותמת זמן עדכנית יותר (Last-Write-Wins ברמת הזמנה) — מונע דריסת סטטוס/עריכה חדשים בגרסה ישנה
         const secTs = getOrderTs(ord);
-        const baseTs = getOrderTs(baseOrders[existingIdx]);
+        const baseTs = getOrderTs(baseOrd);
         if (secTs > baseTs) {
           baseOrders[existingIdx] = ord;
           const replacementItems = secItems.filter((it) => String(it.order_id) === idStr);
@@ -453,6 +494,8 @@ function mergeRemoteAndLocalMainDb(
 }
 
 let pushTimeoutId: ReturnType<typeof setTimeout> | null = null;
+let retryTimeoutId: ReturnType<typeof setTimeout> | null = null;
+let circuitBreakerFailures = 0;
 let pendingPushAfterSync = false;
 let isSyncInProgress = false;
 let isApplyingRemoteData = false;
@@ -462,6 +505,59 @@ let lastSyncedFingerprint = '';
 let initialHydrationPromise: Promise<boolean> | null = null;
 let lastSilentPullAt = 0;
 
+function mergeCashRegisterRecords(
+  remoteRaw: string,
+  localRaw: string | null
+): string {
+  if (!localRaw) return remoteRaw;
+  try {
+    const remoteObj = JSON.parse(remoteRaw) as Record<string, { updatedAt?: string }>;
+    const localObj = JSON.parse(localRaw) as Record<string, { updatedAt?: string }>;
+    if (!remoteObj || typeof remoteObj !== 'object') return localRaw;
+    if (!localObj || typeof localObj !== 'object') return remoteRaw;
+    const merged: Record<string, { updatedAt?: string }> = { ...remoteObj };
+    for (const [dateKey, localEntry] of Object.entries(localObj)) {
+      const remoteEntry = merged[dateKey];
+      if (!remoteEntry) {
+        merged[dateKey] = localEntry;
+        continue;
+      }
+      const localTs = Date.parse(String(localEntry?.updatedAt || '')) || 0;
+      const remoteTs = Date.parse(String(remoteEntry?.updatedAt || '')) || 0;
+      if (localTs >= remoteTs) {
+        merged[dateKey] = localEntry;
+      }
+    }
+    return JSON.stringify(merged);
+  } catch {
+    return remoteRaw;
+  }
+}
+
+function scheduleCircuitBreakerRecovery(): void {
+  if (retryTimeoutId) return;
+  const delayMs = Math.min(60000, 5000 * Math.pow(2, Math.max(0, circuitBreakerFailures - 1)));
+  retryTimeoutId = setTimeout(() => {
+    retryTimeoutId = null;
+    circuitBreakerTripped = false;
+    void pushLocalStateToCloud({ mergeWithRemoteFirst: true });
+  }, delayMs);
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    if (retryTimeoutId) {
+      clearTimeout(retryTimeoutId);
+      retryTimeoutId = null;
+    }
+    if (circuitBreakerTripped || pendingPushAfterSync) {
+      circuitBreakerTripped = false;
+      circuitBreakerFailures = 0;
+      scheduleCloudPush(true);
+    }
+  });
+}
+
 function applyCloudPayloadToLocalStorage(
   remotePayload: StallSyncPayload,
   mergeLocalAdditions = true
@@ -469,12 +565,36 @@ function applyCloudPayloadToLocalStorage(
   const remoteMap = remotePayload.rawStorage;
   if (!remoteMap || typeof remoteMap !== 'object') return false;
   let changed = false;
+  const hasPendingLocalWrite = pushTimeoutId !== null || pendingPushAfterSync;
+  const localUpdatedTs = Date.parse(String(localStorage.getItem(LOCAL_UPDATED_AT_KEY) || '')) || 0;
+  const remoteUpdatedTs = Date.parse(String(remotePayload.updatedAt || '')) || 0;
+  const localIsNewerThanRemote = localUpdatedTs > 0 && remoteUpdatedTs > 0 && localUpdatedTs > remoteUpdatedTs;
+
   isApplyingRemoteData = true;
   try {
     for (const key of SYNCED_STORAGE_KEYS) {
       const incomingVal = remoteMap[key];
       if (incomingVal === undefined || incomingVal === null) continue;
       const currentVal = localStorage.getItem(key);
+
+      // הגנה מפני דריסה עיוורת של קופה, פאוץ' ומסובסדות כשיש שינוי מקומי חדש יותר או דחיפה ממתינה
+      if (key === 'fsm_cash_register_v1') {
+        if (hasPendingLocalWrite && currentVal) continue;
+        const mergedCash = mergeCashRegisterRecords(incomingVal, currentVal);
+        if (currentVal !== mergedCash) {
+          localStorage.setItem(key, mergedCash);
+          changed = true;
+        }
+        continue;
+      }
+      if (
+        (key === 'fsm_coin_pouch_slots_v1' || key === 'fsm_subsidized_recurring_v1') &&
+        currentVal &&
+        (hasPendingLocalWrite || localIsNewerThanRemote)
+      ) {
+        continue;
+      }
+
       const finalVal =
         key === 'ht_static_db_v1' && mergeLocalAdditions
           ? mergeRemoteAndLocalMainDb(incomingVal, currentVal, false) || incomingVal
@@ -536,6 +656,11 @@ export async function pushLocalStateToCloud(options?: {
 
     lastSyncedFingerprint = computeStorageFingerprint(allAppData.rawStorage);
     circuitBreakerTripped = false;
+    circuitBreakerFailures = 0;
+    if (retryTimeoutId) {
+      clearTimeout(retryTimeoutId);
+      retryTimeoutId = null;
+    }
     try {
       localStorage.setItem(LAST_CLOUD_SYNC_AT_KEY, nowIso);
       localStorage.setItem(LOCAL_UPDATED_AT_KEY, nowIso);
@@ -552,10 +677,12 @@ export async function pushLocalStateToCloud(options?: {
   } catch (err) {
     isSyncInProgress = false;
     circuitBreakerTripped = true;
+    circuitBreakerFailures += 1;
     setSyncStatus({
       state: 'offline',
       lastError: formatSupabaseError(err),
     });
+    scheduleCircuitBreakerRecovery();
     return false;
   }
 }
@@ -564,8 +691,16 @@ export async function pushLocalStateToCloud(options?: {
  * Case 2: Debounced (1.5s) push triggered ONLY by explicit user write actions.
  */
 export function scheduleCloudPush(immediate = false): void {
-  if (isApplyingRemoteData || circuitBreakerTripped) {
+  if (isApplyingRemoteData) {
     return;
+  }
+  // פעולת כתיבה חדשה מאפסת נעילה זמנית של circuitBreaker כדי לא לאבד שינויים
+  if (circuitBreakerTripped) {
+    circuitBreakerTripped = false;
+    if (retryTimeoutId) {
+      clearTimeout(retryTimeoutId);
+      retryTimeoutId = null;
+    }
   }
   if (isSyncInProgress) {
     // לא מאבדים עדכון מקומי שבוצע בזמן סנכרון פעיל — מתזמנים דחיפה מיד עם סיומו
