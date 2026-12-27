@@ -220,6 +220,7 @@ export function CashAndWastePage() {
   } | null>(null);
 
   const [products, setProducts] = useState<AdminProduct[]>([]);
+  const [allProducts, setAllProducts] = useState<AdminProduct[]>([]);
   const [weekOrders, setWeekOrders] = useState<Order[]>([]);
   const [allHistoryOrders, setAllHistoryOrders] = useState<Order[]>([]);
   const [allUsers, setAllUsers] = useState<User[]>([]);
@@ -325,6 +326,7 @@ export function CashAndWastePage() {
         apiFetch<{ transactions: Transaction[] }>('/api/finance/transactions').catch(() => ({ transactions: [] as Transaction[] })),
         apiFetch<{ settings: BusinessSettings }>('/api/settings').catch(() => ({ settings: undefined as unknown as BusinessSettings })),
       ]);
+      setAllProducts(prodRes.products || []);
       setProducts(prodRes.products.filter((p) => p.is_active));
       setAllUsers(usrRes.users || []);
       setAllTransactions(txRes.transactions || []);
@@ -358,7 +360,11 @@ export function CashAndWastePage() {
 
   // --- פירוק הזמנות קיימות של השישי הנוכחי לפי ארבעת מקורות המשיכה ---
   const orderSourcesData = useMemo(() => {
-    const prodById = new Map(products.map((p) => [p.id, p]));
+    const productPool = allProducts.length > 0 ? allProducts : products;
+    const prodById = new Map<number, AdminProduct>(productPool.map((p) => [Number(p.id), p]));
+    const prodByName = new Map<string, AdminProduct>(
+      productPool.map((p) => [String(p.name || '').trim(), p])
+    );
     const maps: Record<LoadOrderSourceKey, Map<number, number>> = {
       preorder: new Map(),
       subsidized: new Map(),
@@ -376,30 +382,44 @@ export function CashAndWastePage() {
     for (const o of weekOrders) {
       const ownerId = o.payer_id != null ? Number(o.payer_id) : o.user_id != null ? Number(o.user_id) : null;
       const owner = ownerId ? userById.get(ownerId) : undefined;
+
+      // סיווג חד-ערכי לפי סדר עדיפות ברור (ללא כפילות):
+      // 1. קבועות מתחדשות (זהה לתגית "מתחדשת אוטומטית" במסך ההזמנות)
+      // 2. הזמנות ספק (ידניות של משתמש role === 'supplier')
+      // 3. הזמנות מיוחדות (מיוחדות / מסובסדות / אירועים שאינן מתחדשת אוטומטית)
+      // 4. הזמנות לקוחות (שאר הלקוחות הפרטיים)
+      const isAutoRecurring = isRecurringOrder(o);
       const isSupplierOrder = o.order_type === 'supplier' || owner?.role === 'supplier';
-      const isSubsidizedOrder =
+      const isSpecialOrSubsidized =
+        o.order_type === 'special' ||
         o.order_type === 'charity' ||
         owner?.default_pricing_mode === 'cost' ||
         owner?.default_pricing_mode === 'custom';
-      const src: LoadOrderSourceKey = isSupplierOrder
-        ? 'giat'
-        : o.order_type === 'special'
-          ? 'special'
-          : isSubsidizedOrder
-            ? 'subsidized'
+
+      const src: LoadOrderSourceKey = isAutoRecurring
+        ? 'subsidized'
+        : isSupplierOrder
+          ? 'giat'
+          : isSpecialOrSubsidized
+            ? 'special'
             : 'preorder';
+
       counts[src].orders += 1;
       for (const it of o.items) {
-        const itemProd = prodById.get(it.product_id);
-        const resolvedBaseId = itemProd?.base_product_id || it.product_id;
+        const rawQty = Number(it.quantity || 0);
+        // ספירת היחידות בצ'יפים זהה 1:1 למסך ההזמנות (ללא ניפוח מכפיל מארזים)
+        counts[src].units += rawQty;
+        const itemProd =
+          prodById.get(Number(it.product_id)) ||
+          (it.product_name ? prodByName.get(String(it.product_name).trim()) : undefined);
+        const resolvedBaseId = Number(itemProd?.base_product_id || itemProd?.id || it.product_id);
         const mult = itemProd?.base_product_id ? Math.max(1, Number(itemProd.units_per_pack) || 1) : 1;
-        const units = Number(it.quantity || 0) * mult;
-        maps[src].set(resolvedBaseId, (maps[src].get(resolvedBaseId) || 0) + units);
-        counts[src].units += units;
+        const bakeryUnits = rawQty * mult;
+        maps[src].set(resolvedBaseId, (maps[src].get(resolvedBaseId) || 0) + bakeryUnits);
       }
     }
     return { maps, counts };
-  }, [products, weekOrders]);
+  }, [products, allProducts, weekOrders, allUsers]);
 
   // --- פירוק מלא של 6 רכיבי "שבוע שעבר" (מלאי קודם, מוקדמות, קבועות, יאיר שרפי, נחמה גיאת, מזדמנים) ---
   const prevWeekData = useMemo(() => {
@@ -509,13 +529,15 @@ export function CashAndWastePage() {
 
   // --- חישובי שלב 1: טבלת הזמנה קומפקטית (ממיר אוטומטית מארזים/מגשים ליחידות מוצר הבסיס) ---
   const step1Rows = useMemo(() => {
+    const hasManualOverrides = Object.values(ops.supplierOrderedQty || {}).some((v) => Number(v) > 0);
     return products
       .filter((p) => isBakeryOrderProduct(p))
       .map((p) => {
-        const preorderUnits = loadedSources.preorder ? orderSourcesData.maps.preorder.get(p.id) || 0 : 0;
-        const subsidizedUnits = loadedSources.subsidized ? orderSourcesData.maps.subsidized.get(p.id) || 0 : 0;
-        const giatUnits = loadedSources.giat ? orderSourcesData.maps.giat.get(p.id) || 0 : 0;
-        const specialUnits = loadedSources.special ? orderSourcesData.maps.special.get(p.id) || 0 : 0;
+        const pid = Number(p.id);
+        const preorderUnits = loadedSources.preorder ? orderSourcesData.maps.preorder.get(pid) || 0 : 0;
+        const subsidizedUnits = loadedSources.subsidized ? orderSourcesData.maps.subsidized.get(pid) || 0 : 0;
+        const giatUnits = loadedSources.giat ? orderSourcesData.maps.giat.get(pid) || 0 : 0;
+        const specialUnits = loadedSources.special ? orderSourcesData.maps.special.get(pid) || 0 : 0;
         const recurringQty = subsidizedUnits + giatUnits + specialUnits;
         const fridayQty = preorderUnits;
         const closedTotal = preorderUnits + recurringQty;
@@ -580,7 +602,7 @@ export function CashAndWastePage() {
         const recommendedTotal = closedTotal + recommendedExtra;
         // כמות הזמנה סופית תואמת 1:1 לסכום הקטגוריות שסומנו בבורר המשיכה (ללא ניפוח סמוי של 15% מהמלצה)
         const finalOrderedQty =
-          ops.supplierOrderedQty[p.id] !== undefined
+          hasManualOverrides && ops.supplierOrderedQty[p.id] !== undefined
             ? ops.supplierOrderedQty[p.id]
             : closedTotal;
 
@@ -2176,10 +2198,10 @@ export function CashAndWastePage() {
                             </div>
                             <div className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] font-semibold text-slate-500">
                               {[
-                                ['הזמנות מוקדמות', r.fridayQty],
-                                ['הזמנות מסובסדות', r.subsidizedQty],
-                                ['נחמה גיאת', r.giatQty],
-                                ['מכירה מיוחדת', r.specialQty],
+                                ['הזמנות לקוחות', r.fridayQty],
+                                ['קבועות מתחדשות', r.subsidizedQty],
+                                ['הזמנות ספק', r.giatQty],
+                                ['הזמנות מיוחדות', r.specialQty],
                                 ['מלאי שלא נמכר', r.prevLeftover],
                               ]
                                 .filter(([, quantity]) => Number(quantity) > 0)
