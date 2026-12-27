@@ -4159,11 +4159,40 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     }
   }
 
-  // --- EDIT HISTORICAL TRANSACTION (עריכת תשלום בדיעבד עם תיעוד היסטורי ועדכון יתרה) ---
-  const txEditMatch = path.match(/^\/api\/transactions\/([^/]+)\/?$/);
-  if (txEditMatch && (method === 'PUT' || method === 'PATCH')) {
+  // --- EDIT OR DELETE TRANSACTION (עריכה בדיעבד / מחיקת תנועה ותשלום כולל עדכון יתרה וסנכרון מיידי) ---
+  const txActionMatch = path.match(/^\/api\/(?:finance\/)?transactions\/([^/]+)\/?$/);
+  if (txActionMatch && method === 'DELETE') {
     requireAdmin();
-    const txIdRaw = decodeURIComponent(txEditMatch[1]);
+    const txIdRaw = decodeURIComponent(txActionMatch[1]);
+    const tx = db.transactions.find((t) => String(t.id) === txIdRaw);
+    if (!tx) throwErr('רשומת התשלום/תנועה לא נמצאה', 404);
+
+    // עדכון יתרת המשתמש/ספק בעת מחיקת תשלום/סגירת חוב
+    if (tx.user_id != null && tx.type === 'income') {
+      const targetUser = db.users.find((u) => String(u.id) === String(tx.user_id));
+      if (targetUser) {
+        targetUser.balance = round2(targetUser.balance - (Number(tx.amount) || 0));
+      }
+    }
+
+    db.transactions = db.transactions.filter((t) => String(t.id) !== txIdRaw);
+    appendActivityLog({
+      actorId: me.id,
+      actorName: me.name,
+      actorRole: me.role,
+      action: 'מחיקת תנועה/תשלום',
+      targetLabel: `תנועה #${tx.id} — ${tx.category || ''}`,
+      details: `₪${tx.amount}`,
+    }, false);
+    saveDb(db, false);
+    // mergeWithRemoteFirst: false כדי שהתנועה שנמחקה לא תחזור מהענן
+    await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+    return { ok: true, deletedId: tx.id } as T;
+  }
+
+  if (txActionMatch && (method === 'PUT' || method === 'PATCH')) {
+    requireAdmin();
+    const txIdRaw = decodeURIComponent(txActionMatch[1]);
     const tx = db.transactions.find((t) => String(t.id) === txIdRaw);
     if (!tx) throwErr('רשומת התשלום לא נמצאה', 404);
     const nextAmount = Number(body.amount);

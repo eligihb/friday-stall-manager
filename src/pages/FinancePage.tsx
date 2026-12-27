@@ -492,9 +492,14 @@ export function FinancePage() {
 
   const handleConfirmDeleteTx = async (id: number) => {
     setDeleteTxId(null);
-    await apiFetch(`/api/finance/transactions/${id}`, { method: 'DELETE' });
-    showToast('התנועה נמחקה מהיומן');
-    await loadAll();
+    setError('');
+    try {
+      await apiFetch(`/api/transactions/${id}`, { method: 'DELETE' });
+      showToast('✓ התנועה נמחקה והיתרה עודכנה');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה במחיקת התנועה');
+    }
   };
 
   const handleSaveFixed = async (e: React.FormEvent) => {
@@ -520,15 +525,25 @@ export function FinancePage() {
   };
 
   const toggleFixed = async (id: number) => {
-    await apiFetch(`/api/finance/fixed-expenses/${id}/toggle`, { method: 'PATCH' });
-    await loadAll();
+    setError('');
+    try {
+      await apiFetch(`/api/finance/fixed-expenses/${id}/toggle`, { method: 'PATCH' });
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה בעדכון ההוצאה הקבועה');
+    }
   };
 
   const handleConfirmDeleteFixed = async (id: number) => {
     setDeleteFixedId(null);
-    await apiFetch(`/api/finance/fixed-expenses/${id}`, { method: 'DELETE' });
-    showToast('ההוצאה הקבועה נמחקה');
-    await loadAll();
+    setError('');
+    try {
+      await apiFetch(`/api/finance/fixed-expenses/${id}`, { method: 'DELETE' });
+      showToast('ההוצאה הקבועה נמחקה');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה במחיקת ההוצאה הקבועה');
+    }
   };
 
   const exportTransactionsCsv = () => {

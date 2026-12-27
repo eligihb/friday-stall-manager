@@ -133,6 +133,9 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
   const [editTxError, setEditTxError] = useState('');
   const [savingEditTx, setSavingEditTx] = useState(false);
   const [expandedTxHistoryId, setExpandedTxHistoryId] = useState<number | null>(null);
+  const [deletingTx, setDeletingTx] = useState<Transaction | null>(null);
+  const [deletingTxBusy, setDeletingTxBusy] = useState(false);
+  const [deleteTxError, setDeleteTxError] = useState('');
 
   // עריכת הזמנה בתוך מודאל פרטי ההזמנה
   const [editingInspectOrder, setEditingInspectOrder] = useState(false);
@@ -475,6 +478,22 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
       setEditTxError(err instanceof Error ? err.message : 'שגיאה בעריכת התשלום');
     } finally {
       setSavingEditTx(false);
+    }
+  };
+
+  const handleConfirmDeleteTx = async () => {
+    if (!deletingTx || !selectedUser) return;
+    setDeletingTxBusy(true);
+    setDeleteTxError('');
+    try {
+      await apiFetch(`/api/transactions/${deletingTx.id}`, { method: 'DELETE' });
+      setDeletingTx(null);
+      showToast('✓ התשלום נמחק והיתרה עודכנה');
+      await Promise.all([loadData(), loadSelectedProfile(selectedUser.id)]);
+    } catch (err) {
+      setDeleteTxError(err instanceof Error ? err.message : 'שגיאה במחיקת התשלום');
+    } finally {
+      setDeletingTxBusy(false);
     }
   };
 
@@ -1021,6 +1040,16 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                                   className="px-2.5 py-1 rounded-lg border border-[#E8D5BE] bg-[#FAF6F0] hover:bg-[#F3E9DC] text-[11px] font-bold text-slate-700"
                                 >
                                   ערוך
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDeleteTxError('');
+                                    setDeletingTx(t);
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg border border-red-200 bg-white hover:bg-red-50 text-[11px] font-bold text-red-600"
+                                >
+                                  מחק
                                 </button>
                               </div>
                             </div>
@@ -1578,6 +1607,46 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
               {savingEditTx ? 'שומר...' : 'אשר ועדכן תשלום היסטורי'}
             </button>
           </form>
+        </BottomSheet>
+
+        {/* מודאל אישור מחיקת תשלום היסטורי */}
+        <BottomSheet
+          open={Boolean(deletingTx)}
+          onClose={() => {
+            setDeletingTx(null);
+            setDeleteTxError('');
+          }}
+          title="מחיקת תשלום היסטורי"
+          subtitle={deletingTx ? `תשלום #${deletingTx.id} · ${formatILS(deletingTx.amount)}` : undefined}
+          maxWidthClass="md:max-w-sm"
+        >
+          <div className="space-y-3">
+            <div className="p-3 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-bold leading-relaxed">
+              ⚠️ מחיקת תנועה היסטורית תעדכן את היתרה — האם להמשיך?
+            </div>
+            {deleteTxError && (
+              <div className="px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold">
+                {deleteTxError}
+              </div>
+            )}
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeletingTx(null)}
+                className="px-4 py-2 rounded-xl border border-[#E8D5BE] text-xs font-bold text-slate-700"
+              >
+                ביטול
+              </button>
+              <button
+                type="button"
+                disabled={deletingTxBusy}
+                onClick={() => void handleConfirmDeleteTx()}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-extrabold"
+              >
+                {deletingTxBusy ? 'מוחק...' : 'מחק ועדכן יתרה'}
+              </button>
+            </div>
+          </div>
         </BottomSheet>
 
         {/* מודאל הזמנה חדשה */}
