@@ -165,8 +165,14 @@ export function CustomerOrdersPage() {
     transactions: Transaction[];
   } | null>(null);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const hasLoadedOrdersOnceRef = React.useRef(false);
+  const lastLoadedFridayRef = React.useRef(fridayDate);
+
+  const loadData = useCallback(async (silent = false) => {
+    const isFridaySwitch = lastLoadedFridayRef.current !== fridayDate;
+    if (!silent && (!hasLoadedOrdersOnceRef.current || isFridaySwitch)) {
+      setLoading(true);
+    }
     try {
       const allTypesQs = new URLSearchParams();
       if (fridayDate) allTypesQs.set('friday_date', fridayDate);
@@ -190,6 +196,8 @@ export function CustomerOrdersPage() {
       setAllNonAdminUsers(usrRes.users.filter((u) => u.role !== 'admin'));
       setUsers(usrRes.users.filter((u) => u.role === 'customer'));
       setBizSettings(setRes.settings);
+      hasLoadedOrdersOnceRef.current = true;
+      lastLoadedFridayRef.current = fridayDate;
       setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה בטעינת ההזמנות');
@@ -202,15 +210,15 @@ export function CustomerOrdersPage() {
     setRefreshingCloud(true);
     try {
       await ensureInitialCloudHydration(true);
-      await loadData();
+      await loadData(true);
     } finally {
       setRefreshingCloud(false);
     }
   };
 
   useEffect(() => {
-    loadData();
-  }, [loadData, refreshTick]);
+    void loadData(hasLoadedOrdersOnceRef.current && lastLoadedFridayRef.current === fridayDate);
+  }, [loadData, refreshTick, fridayDate]);
 
   const customerStatsMap = useMemo(() => {
     const map = new Map<number, { count: number; totalSpent: number; lastDate: string }>();

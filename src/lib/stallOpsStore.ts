@@ -15,12 +15,21 @@ export interface OneTimeExpenseItem {
   amount: number;
 }
 
+export interface ManualBakeryItem {
+  id: string;
+  name: string;
+  qty: number;
+  costPrice: number;
+}
+
 export interface FridayStallOpsRecord {
   fridayDate: string;
   /** שלב 1: כמות סופית שהוזמנה לספק לכל מוצר (משמש את המנוע הלומד בשבוע הבא) */
   supplierOrderedQty: Record<number, number>;
   /** שלב 1: תוספת חופשית לדוכן בלבד (נפרדת לחלוטין מהכמות שנמשכה מההזמנות) */
   freeExtraByProduct?: Record<string, number>;
+  /** שלב 1: פריטים ידניים חד-פעמיים שנוספו להזמנת המאפייה */
+  manualBakeryItems?: ManualBakeryItem[];
   /** מלאי ידני נוסף שהוזן לדוכן */
   manualAddedQty?: Record<number, number>;
   /** משיכת מלאי קפוא משישי קודם (ידנית בלבד — מסומן ב-*) */

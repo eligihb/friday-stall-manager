@@ -660,6 +660,7 @@ export interface BakeryOpsInput {
   bakeryOrderStatus?: 'draft' | 'sent' | 'picked_up';
   bakeryPickedUpAt?: string | null;
   supplierOrderedQty: Record<number, number>;
+  manualBakeryItems?: Array<{ id: string; name: string; qty: number; costPrice: number }>;
 }
 
 export interface BakeryLedgerItemBreakdown {
@@ -731,6 +732,21 @@ export function computeBakeryLedger(params: {
       items.push({
         productId: pid,
         productName: prod.name,
+        quantity: qty,
+        unitCost,
+        lineTotal,
+      });
+    }
+
+    for (const mItem of ops.manualBakeryItems || []) {
+      const qty = Math.max(0, Number(mItem.qty) || 0);
+      if (qty <= 0) continue;
+      const unitCost = round2(Math.max(0, Number(mItem.costPrice) || 0));
+      const lineTotal = round2(qty * unitCost);
+      chargeSum += lineTotal;
+      items.push({
+        productId: -1,
+        productName: mItem.name,
         quantity: qty,
         unitCost,
         lineTotal,

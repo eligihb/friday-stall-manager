@@ -25,7 +25,6 @@ import {
 import { IconTooltipButton } from '../components/ui/IconTooltipButton';
 import { printHtmlReport } from '../lib/printReport';
 import { apiFetch } from '../lib/api';
-import { isBakeryOrderProduct } from '../lib/productUtils';
 import { formatFridayLabel, formatILS, getFridayTimeframeStyle, getNextFridayISO } from '../lib/format';
 import { isRecurringOrder } from '../lib/orderProgress';
 import { buildWhatsAppShareUrl } from '../lib/whatsappFormat';
@@ -246,6 +245,13 @@ export function CashAndWastePage() {
   const [bakeryQuickQtyOpen, setBakeryQuickQtyOpen] = useState(false);
   const [bakeryQuickQtyDraft, setBakeryQuickQtyDraft] = useState<Record<number, number>>({});
   const [bakeryLedgerOpen, setBakeryLedgerOpen] = useState(false);
+  const [addBakeryItemOpen, setAddBakeryItemOpen] = useState(false);
+  const [addBakeryItemMode, setAddBakeryItemMode] = useState<'catalog' | 'manual'>('catalog');
+  const [addCatalogProdId, setAddCatalogProdId] = useState('');
+  const [addCatalogQty, setAddCatalogQty] = useState('1');
+  const [addManualName, setAddManualName] = useState('');
+  const [addManualQty, setAddManualQty] = useState('1');
+  const [addManualCost, setAddManualCost] = useState('');
   const [bakeryProfile, setBakeryProfile] = useState<BakeryProfile | null>(null);
   const [step1MenuOpen, setStep1MenuOpen] = useState(false);
   const [toast, setToast] = useState('');
@@ -315,8 +321,14 @@ export function CashAndWastePage() {
     setRecurringExpenses(loadRecurringWeeklyExpenses());
   }, [fridayDate]);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const hasLoadedOnceRef = React.useRef(false);
+  const lastLoadedFridayRef = React.useRef(fridayDate);
+
+  const loadData = useCallback(async (silent = false) => {
+    const isFridaySwitch = lastLoadedFridayRef.current !== fridayDate;
+    if (!silent && (!hasLoadedOnceRef.current || isFridaySwitch)) {
+      setLoading(true);
+    }
     try {
       const [prodRes, ordRes, allOrdRes, usrRes, txRes, setRes] = await Promise.all([
         apiFetch<{ products: AdminProduct[] }>('/api/products'),
@@ -326,8 +338,11 @@ export function CashAndWastePage() {
         apiFetch<{ transactions: Transaction[] }>('/api/finance/transactions').catch(() => ({ transactions: [] as Transaction[] })),
         apiFetch<{ settings: BusinessSettings }>('/api/settings').catch(() => ({ settings: undefined as unknown as BusinessSettings })),
       ]);
-      setAllProducts(prodRes.products || []);
-      setProducts(prodRes.products.filter((p) => p.is_active));
+      const sortedAllProducts = [...(prodRes.products || [])].sort(
+        (a, b) => (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0)
+      );
+      setAllProducts(sortedAllProducts);
+      setProducts(sortedAllProducts.filter((p) => p.is_active));
       setAllUsers(usrRes.users || []);
       setAllTransactions(txRes.transactions || []);
       if (setRes.settings?.bakeryProfile) {
@@ -346,6 +361,8 @@ export function CashAndWastePage() {
           (o) => o.status !== 'cancelled' && o.status !== 'deleted_by_vendor'
         )
       );
+      hasLoadedOnceRef.current = true;
+      lastLoadedFridayRef.current = fridayDate;
       setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה בטעינת נתוני הדוכן');
@@ -355,8 +372,8 @@ export function CashAndWastePage() {
   }, [fridayDate]);
 
   useEffect(() => {
-    void loadData();
-  }, [loadData, refreshTick]);
+    void loadData(hasLoadedOnceRef.current && lastLoadedFridayRef.current === fridayDate);
+  }, [loadData, refreshTick, fridayDate]);
 
   // --- פירוק הזמנות קיימות של השישי הנוכחי לפי ארבעת מקורות המשיכה ---
   const orderSourcesData = useMemo(() => {
@@ -568,7 +585,7 @@ export function CashAndWastePage() {
     const nextPlannedPreorder: Record<number, number> = { ...ops.plannedPreorderQty };
     let importedUnits = 0;
     const updates: Array<Promise<void>> = [];
-    for (const p of products.filter((x) => isBakeryOrderProduct(x))) {
+    for (const p of products) {
       const sum =
         (nextSources.preorder ? orderSourcesData.maps.preorder.get(p.id) || 0 : 0) +
         (nextSources.subsidized ? orderSourcesData.maps.subsidized.get(p.id) || 0 : 0) +
@@ -595,12 +612,21 @@ export function CashAndWastePage() {
     showToast(`נמשכו ${importedUnits} פריטים`);
   };
 
-  // --- חישובי שלב 1: טבלת הזמנה קומפקטית (הפרדה מלאה בין "נמשך" ל-"תוספת חופשית") ---
+  // --- חישובי שלב 1: טבלת הזמנה קומפקטית — כל המוצרים הפעילים מהמחירון בדיוק לפי סדר המחירון (כולל זלביה ומוצרים שנוספו מהמחירון) ---
   const step1Rows = useMemo(() => {
     const lockedStatus = ops.bakeryOrderStatus === 'sent' || ops.bakeryOrderStatus === 'picked_up';
-    return products
-      .filter((p) => isBakeryOrderProduct(p))
-      .map((p) => {
+    const extraIncludedIds = new Set<number>();
+    for (const [k, v] of Object.entries(ops.freeExtraByProduct || {})) {
+      if (Number(v) > 0) extraIncludedIds.add(Number(k));
+    }
+    for (const [k, v] of Object.entries(ops.supplierOrderedQty || {})) {
+      if (Number(v) > 0) extraIncludedIds.add(Number(k));
+    }
+    const basePool = allProducts.length > 0 ? allProducts : products;
+    const orderedCatalog = basePool.filter(
+      (p) => p.is_active || extraIncludedIds.has(Number(p.id))
+    );
+    return orderedCatalog.map((p) => {
         const pid = Number(p.id);
         const preorderUnits = loadedSources.preorder ? orderSourcesData.maps.preorder.get(pid) || 0 : 0;
         const subsidizedUnits = loadedSources.subsidized ? orderSourcesData.maps.subsidized.get(pid) || 0 : 0;
@@ -759,6 +785,7 @@ export function CashAndWastePage() {
       });
   }, [
     products,
+    allProducts,
     loadedSources,
     orderSourcesData,
     prevOps,
@@ -770,16 +797,24 @@ export function CashAndWastePage() {
     ops.frozenPulledQty,
   ]);
 
-  // כל מוצרי הבסיס הפעילים במחירון המרכזי (כולל חילבה, סחוג וחבילת פיתות פלאפל)
+  // כל המוצרים הפעילים במחירון המרכזי בדיוק לפי סדר המחירון
   const activeSupplierRows = useMemo(() => step1Rows, [step1Rows]);
+  const manualBakeryItems = ops.manualBakeryItems || [];
 
   const activeSupplierFooter = useMemo(() => {
+    const manualUnits = manualBakeryItems.reduce((s, m) => s + Math.max(0, Number(m.qty) || 0), 0);
+    const manualCost = manualBakeryItems.reduce(
+      (s, m) => s + Math.max(0, Number(m.qty) || 0) * Math.max(0, Number(m.costPrice) || 0),
+      0
+    );
     const totalPulledUnits = activeSupplierRows.reduce((s, r) => s + r.closedTotal, 0);
-    const totalFreeExtraUnits = activeSupplierRows.reduce((s, r) => s + r.freeExtraQty, 0);
-    const totalUnits = activeSupplierRows.reduce((s, r) => s + r.finalOrderedQty, 0);
+    const totalFreeExtraUnits =
+      activeSupplierRows.reduce((s, r) => s + r.freeExtraQty, 0) + manualUnits;
+    const totalUnits = activeSupplierRows.reduce((s, r) => s + r.finalOrderedQty, 0) + manualUnits;
     const prevTotalUnits = activeSupplierRows.reduce((s, r) => s + r.prevOrderedQty, 0);
     const totalCost = round2(
-      activeSupplierRows.reduce((s, r) => s + r.finalOrderedQty * r.product.cost_price, 0)
+      activeSupplierRows.reduce((s, r) => s + r.finalOrderedQty * r.product.cost_price, 0) +
+        manualCost
     );
     const totalDiffPct =
       prevTotalUnits > 0 ? Math.round(((totalUnits - prevTotalUnits) / prevTotalUnits) * 100) : null;
@@ -791,7 +826,7 @@ export function CashAndWastePage() {
       totalCost,
       totalDiffPct,
     };
-  }, [activeSupplierRows]);
+  }, [activeSupplierRows, manualBakeryItems]);
 
   // --- ניתוח רווחים באחוזים (ProfitBreakdownModal) ---
   const profitBreakdown = useMemo(() => {
@@ -848,6 +883,50 @@ export function CashAndWastePage() {
     void persistBakeryOrderQty(productId, combined).catch((err: unknown) =>
       setError(err instanceof Error ? err.message : 'שגיאה בסנכרון ההזמנה למלאי')
     );
+  };
+
+  const handleAddCatalogBakeryItem = () => {
+    const pid = Number(addCatalogProdId);
+    const qty = Math.max(1, Math.round(Number(addCatalogQty) || 0));
+    if (!pid || qty <= 0) return;
+    const existingRow = step1Rows.find((r) => Number(r.product.id) === pid);
+    const closedTotal = existingRow?.closedTotal || 0;
+    const prevFree = Math.max(0, Number(ops.freeExtraByProduct?.[String(pid)] ?? 0) || 0);
+    updateFreeExtraQty(pid, closedTotal, prevFree + qty);
+    setAddBakeryItemOpen(false);
+    setAddCatalogProdId('');
+    setAddCatalogQty('1');
+    showToast('✓ המוצר מהמחירון נוסף להזמנת המאפייה');
+  };
+
+  const handleAddManualBakeryItem = () => {
+    const name = addManualName.trim();
+    const qty = Math.max(1, Math.round(Number(addManualQty) || 0));
+    const costPrice = round2(Math.max(0, Number(addManualCost) || 0));
+    if (!name || qty <= 0) return;
+    const nextItems = [
+      ...(ops.manualBakeryItems || []),
+      { id: `manual-${Date.now()}`, name, qty, costPrice },
+    ];
+    setOps(saveFridayOps({ ...ops, manualBakeryItems: nextItems }));
+    setAddBakeryItemOpen(false);
+    setAddManualName('');
+    setAddManualQty('1');
+    setAddManualCost('');
+    showToast(`✓ "${name}" (${qty} יח׳) נוסף להזמנת המאפייה`);
+  };
+
+  const updateManualBakeryItemQty = (id: string, nextQty: number) => {
+    const safe = Math.max(0, Math.round(nextQty));
+    const nextItems = (ops.manualBakeryItems || []).map((m) =>
+      m.id === id ? { ...m, qty: safe } : m
+    );
+    setOps(saveFridayOps({ ...ops, manualBakeryItems: nextItems }));
+  };
+
+  const removeManualBakeryItem = (id: string) => {
+    const nextItems = (ops.manualBakeryItems || []).filter((m) => m.id !== id);
+    setOps(saveFridayOps({ ...ops, manualBakeryItems: nextItems }));
   };
 
   const updateManualAddedQty = (productId: number, nextVal: number) => {
@@ -936,6 +1015,7 @@ export function CashAndWastePage() {
 
   const openBakeryWhatsAppPreview = () => {
     const rows = activeSupplierRows.filter((r) => r.finalOrderedQty > 0);
+    const activeManuals = manualBakeryItems.filter((m) => (Number(m.qty) || 0) > 0);
     const nextOrdered = { ...ops.supplierOrderedQty };
     const nextPlanned = { ...ops.plannedPreorderQty };
     for (const r of activeSupplierRows) {
@@ -944,17 +1024,23 @@ export function CashAndWastePage() {
     }
     setOps(saveFridayOps({ ...ops, supplierOrderedQty: nextOrdered, plannedPreorderQty: nextPlanned }));
 
+    const itemLines: string[] = [
+      ...rows.map((r) => {
+        const note = (ops.productNotes || {})[r.product.id]?.trim();
+        return `• ${r.product.name}: ${r.finalOrderedQty}${note ? ` — הערה: ${note}` : ''}`;
+      }),
+      ...activeManuals.map((m) => `• ${m.name}: ${m.qty}`),
+    ];
+    const totalWaUnits =
+      rows.reduce((s, r) => s + r.finalOrderedQty, 0) +
+      activeManuals.reduce((s, m) => s + Math.max(0, Number(m.qty) || 0), 0);
+
     const lines: string[] = [
       `הזמנה למאפייה — ${formatFridayLabel(fridayDate)}`,
       `━━━━━━━━━━━━`,
-      ...(rows.length > 0
-        ? rows.map((r) => {
-            const note = (ops.productNotes || {})[r.product.id]?.trim();
-            return `• ${r.product.name}: ${r.finalOrderedQty}${note ? ` — הערה: ${note}` : ''}`;
-          })
-        : ['• אין פריטים בכמות מעל 0']),
+      ...(itemLines.length > 0 ? itemLines : ['• אין פריטים בכמות מעל 0']),
       `━━━━━━━━━━━━`,
-      `סה״כ יחידות: ${rows.reduce((s, r) => s + r.finalOrderedQty, 0)}`,
+      `סה״כ יחידות: ${totalWaUnits}`,
     ];
     setWhatsappPreviewText(lines.join('\n'));
     setWhatsappGeneralNote('');
@@ -1872,12 +1958,34 @@ export function CashAndWastePage() {
       {step === 1 && isBakeryLocked && (
         <div className="space-y-3">
           {(() => {
-            const lockedRows = products
-              .filter((p) => (Number(ops.supplierOrderedQty[p.id]) || 0) > 0)
-              .map((p) => {
-                const qty = Math.max(0, Number(ops.supplierOrderedQty[p.id]) || 0);
-                return { product: p, qty, cost: round2(qty * (Number(p.cost_price) || 0)) };
-              });
+            const lockedCatalogPool = allProducts.length > 0 ? allProducts : products;
+            const lockedRows = [
+              ...lockedCatalogPool
+                .filter((p) => (Number(ops.supplierOrderedQty[p.id]) || 0) > 0)
+                .map((p) => {
+                  const qty = Math.max(0, Number(ops.supplierOrderedQty[p.id]) || 0);
+                  return {
+                    key: `prod-${p.id}`,
+                    name: p.name,
+                    unitCost: Number(p.cost_price) || 0,
+                    qty,
+                    cost: round2(qty * (Number(p.cost_price) || 0)),
+                  };
+                }),
+              ...manualBakeryItems
+                .filter((m) => (Number(m.qty) || 0) > 0)
+                .map((m) => {
+                  const qty = Math.max(0, Number(m.qty) || 0);
+                  const unitCost = Math.max(0, Number(m.costPrice) || 0);
+                  return {
+                    key: m.id,
+                    name: `${m.name} (ידני)`,
+                    unitCost,
+                    qty,
+                    cost: round2(qty * unitCost),
+                  };
+                }),
+            ];
             const totalUnits = lockedRows.reduce((s, r) => s + r.qty, 0);
             const totalCost = round2(lockedRows.reduce((s, r) => s + r.cost, 0));
 
@@ -1928,7 +2036,7 @@ export function CashAndWastePage() {
                       periodLabel={`תקופה: ${formatFridayLabel(fridayDate)}`}
                       filename={`bakery-order-${fridayDate}.csv`}
                       headers={['מוצר', 'כמות', 'עלות ליח׳ (₪)', 'סה״כ עלות (₪)']}
-                      rows={lockedRows.map((r) => [r.product.name, r.qty, r.product.cost_price, r.cost])}
+                      rows={lockedRows.map((r) => [r.name, r.qty, r.unitCost, r.cost])}
                       summaryRow={['סה״כ', totalUnits, '', totalCost]}
                     />
                     <button
@@ -1963,8 +2071,8 @@ export function CashAndWastePage() {
                     <div className="p-6 text-center text-slate-400">לא הוזנו כמויות בהזמנה זו.</div>
                   ) : (
                     lockedRows.map((r) => (
-                      <div key={r.product.id} className="px-4 py-2.5 flex items-center justify-between gap-2">
-                        <span className="font-extrabold text-slate-900">{r.product.name}</span>
+                      <div key={r.key} className="px-4 py-2.5 flex items-center justify-between gap-2">
+                        <span className="font-extrabold text-slate-900">{r.name}</span>
                         <div className="flex items-center gap-4">
                           <span className="px-2.5 py-0.5 rounded-lg bg-[#FAF6F0] border border-[#E8D5BE] font-extrabold text-slate-900">
                             {r.qty} יח׳
@@ -2008,7 +2116,7 @@ export function CashAndWastePage() {
                     type="button"
                     onClick={() => {
                       const draft: Record<number, number> = {};
-                      for (const p of products.filter((pr) => isBakeryOrderProduct(pr))) {
+                      for (const p of products) {
                         draft[p.id] = Math.max(0, Number(ops.supplierOrderedQty[p.id]) || 0);
                       }
                       setBakeryQuickQtyDraft(draft);
@@ -2058,9 +2166,7 @@ export function CashAndWastePage() {
                   </button>
                 </div>
                 <div className="overflow-y-auto divide-y divide-[#F1E6D8] flex-1">
-                  {products
-                    .filter((p) => isBakeryOrderProduct(p))
-                    .map((p) => {
+                  {products.map((p) => {
                       const q = bakeryQuickQtyDraft[p.id] ?? 0;
                       return (
                         <div key={p.id} className="py-2 flex items-center justify-between gap-2 text-xs">
@@ -2153,6 +2259,15 @@ export function CashAndWastePage() {
 
               <div className="flex items-center gap-1.5 relative">
                 <IconTooltipButton
+                  icon={<Plus className="w-4 h-4 text-[#C85A17]" />}
+                  tooltip="הוסף מוצר מהמחירון / ידני"
+                  size="md"
+                  onClick={() => {
+                    setAddBakeryItemMode('catalog');
+                    setAddBakeryItemOpen(true);
+                  }}
+                />
+                <IconTooltipButton
                   icon={<Send className="w-4 h-4 text-[#16A34A]" />}
                   tooltip="שלח הזמנת מאפייה בוואטסאפ"
                   variant="success"
@@ -2164,14 +2279,24 @@ export function CashAndWastePage() {
                   tooltip="הדפסת הזמנת מאפייה"
                   size="md"
                   onClick={() => {
-                    const printRows = step1Rows
-                      .filter((r) => r.finalOrderedQty > 0)
-                      .map((r) => [
-                        r.product.name,
-                        r.finalOrderedQty,
-                        r.product.cost_price,
-                        round2(r.finalOrderedQty * r.product.cost_price),
-                      ]);
+                    const printRows = [
+                      ...step1Rows
+                        .filter((r) => r.finalOrderedQty > 0)
+                        .map((r) => [
+                          r.product.name,
+                          r.finalOrderedQty,
+                          r.product.cost_price,
+                          round2(r.finalOrderedQty * r.product.cost_price),
+                        ]),
+                      ...manualBakeryItems
+                        .filter((m) => (Number(m.qty) || 0) > 0)
+                        .map((m) => [
+                          `${m.name} (ידני)`,
+                          m.qty,
+                          m.costPrice,
+                          round2(m.qty * m.costPrice),
+                        ]),
+                    ];
                     printHtmlReport({
                       title: 'הזמנת רכש למאפייה',
                       periodLabel: `תקופה: ${formatFridayLabel(fridayDate)}`,
@@ -2308,7 +2433,10 @@ export function CashAndWastePage() {
           {loading ? (
             <div className="py-8 text-center text-xs text-slate-500">טוען מוצרים...</div>
           ) : (
-            <div className="bg-white rounded-2xl border border-[#E8D5BE] overflow-hidden">
+            <div
+              className="bg-white rounded-2xl border border-[#E8D5BE] overflow-hidden"
+              style={{ overflowAnchor: 'none' }}
+            >
               <div className="overflow-x-auto">
                 <table className="w-full text-right text-xs">
                   <thead className="bg-[#FAF6F0] border-b border-[#E8D5BE] text-[11px] font-bold text-slate-600">
@@ -2553,8 +2681,197 @@ export function CashAndWastePage() {
                         </React.Fragment>
                       );
                     })}
+                    {manualBakeryItems.map((m) => (
+                      <tr key={m.id} className="bg-amber-50/40 hover:bg-amber-50/70">
+                        <td className="py-2 px-3">
+                          <div className="font-bold text-sm text-slate-900 flex items-center gap-1.5 flex-wrap">
+                            <span>{m.name}</span>
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-extrabold">
+                              ידני
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => removeManualBakeryItem(m.id)}
+                              className="w-6 h-6 rounded-lg border border-red-200 bg-white text-red-500 hover:bg-red-50 inline-flex items-center justify-center"
+                              title="הסר מוצר ידני"
+                              aria-label={`הסר ${m.name}`}
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                          <div className="mt-0.5 text-[11px] font-semibold text-slate-500 tabular-nums">
+                            עלות ליח׳: {formatILS(m.costPrice)} · סה״כ: {formatILS(round2(m.qty * m.costPrice))}
+                          </div>
+                        </td>
+                        <td className="py-2 px-2 text-center text-slate-400">—</td>
+                        <td className="py-2 px-2">
+                          <div className="flex items-center justify-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => updateManualBakeryItemQty(m.id, Math.max(0, m.qty - 1))}
+                              className="w-7 h-7 rounded-lg bg-[#FAF6F0] border border-[#E8D5BE] flex items-center justify-center"
+                            >
+                              <Minus className="w-3 h-3" />
+                            </button>
+                            <input
+                              type="number"
+                              inputMode="numeric"
+                              min="0"
+                              dir="ltr"
+                              value={m.qty > 0 ? m.qty : ''}
+                              placeholder="0"
+                              onFocus={(e) => e.currentTarget.select()}
+                              onChange={(e) => {
+                                const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
+                                updateManualBakeryItemQty(m.id, Math.max(0, Number(cleaned) || 0));
+                              }}
+                              className="w-11 h-7 text-center rounded-lg border border-[#E8D5BE] bg-white text-xs font-extrabold tabular-nums"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => updateManualBakeryItemQty(m.id, m.qty + 1)}
+                              className="w-7 h-7 rounded-lg bg-[#C85A17] text-white flex items-center justify-center"
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </td>
+                        <td className="py-2 px-2 text-left text-[11px] text-slate-400">חדש</td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
+              </div>
+            </div>
+          )}
+
+          {/* מודאל הוספת מוצר מהמחירון (כולל מוסתרים) או מוצר ידני חד-פעמי */}
+          {addBakeryItemOpen && (
+            <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-3">
+              <div className="w-full max-w-sm bg-white rounded-3xl border border-[#E8D5BE] p-4 space-y-3 shadow-xl">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-sm font-extrabold text-slate-900">הוסף מוצר להזמנת המאפייה</h4>
+                  <button
+                    type="button"
+                    onClick={() => setAddBakeryItemOpen(false)}
+                    className="text-slate-500 font-bold px-2"
+                  >
+                    ✕
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 bg-[#FAF6F0] p-1 rounded-xl border border-[#E8D5BE]">
+                  <button
+                    type="button"
+                    onClick={() => setAddBakeryItemMode('catalog')}
+                    className={`py-1.5 rounded-lg text-xs font-extrabold transition-colors ${
+                      addBakeryItemMode === 'catalog'
+                        ? 'bg-[#1E242B] text-white'
+                        : 'text-slate-600 hover:bg-white'
+                    }`}
+                  >
+                    מהמחירון
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAddBakeryItemMode('manual')}
+                    className={`py-1.5 rounded-lg text-xs font-extrabold transition-colors ${
+                      addBakeryItemMode === 'manual'
+                        ? 'bg-[#1E242B] text-white'
+                        : 'text-slate-600 hover:bg-white'
+                    }`}
+                  >
+                    מוצר ידני חד-פעמי
+                  </button>
+                </div>
+
+                {addBakeryItemMode === 'catalog' ? (
+                  <div className="space-y-2.5 text-xs">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">בחר מוצר (כולל מוסתרים/מיוחדים)</label>
+                      <select
+                        value={addCatalogProdId}
+                        onChange={(e) => setAddCatalogProdId(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] font-bold text-slate-900"
+                      >
+                        <option value="">-- בחר מוצר מהמחירון --</option>
+                        {(allProducts.length > 0 ? allProducts : products).map((p) => (
+                          <option key={p.id} value={String(p.id)}>
+                            {p.name} {p.is_active ? '' : '(מוסתר)'} — עלות {formatILS(p.cost_price)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">כמות להוספה</label>
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min="1"
+                        dir="ltr"
+                        value={addCatalogQty}
+                        onChange={(e) => setAddCatalogQty(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] font-extrabold text-center"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!addCatalogProdId || Number(addCatalogQty) <= 0}
+                      onClick={handleAddCatalogBakeryItem}
+                      className="w-full py-2.5 rounded-xl bg-[#C85A17] hover:bg-[#b24d12] disabled:opacity-50 text-white text-xs font-extrabold"
+                    >
+                      הוסף להזמנת המאפייה
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5 text-xs">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">שם המוצר</label>
+                      <input
+                        type="text"
+                        value={addManualName}
+                        onChange={(e) => setAddManualName(e.target.value)}
+                        placeholder="למשל: זלביה מיוחדת / מאפה חד-פעמי"
+                        className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] font-bold"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">כמות</label>
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          min="1"
+                          dir="ltr"
+                          value={addManualQty}
+                          onChange={(e) => setAddManualQty(e.target.value)}
+                          className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] font-extrabold text-center"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">עלות ליחידה (₪)</label>
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          min="0"
+                          step="0.5"
+                          dir="ltr"
+                          value={addManualCost}
+                          onChange={(e) => setAddManualCost(e.target.value)}
+                          placeholder="0"
+                          className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] font-extrabold text-center"
+                        />
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!addManualName.trim() || Number(addManualQty) <= 0}
+                      onClick={handleAddManualBakeryItem}
+                      className="w-full py-2.5 rounded-xl bg-[#C85A17] hover:bg-[#b24d12] disabled:opacity-50 text-white text-xs font-extrabold"
+                    >
+                      הוסף מוצר ידני להזמנה
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}
