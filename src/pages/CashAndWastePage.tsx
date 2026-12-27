@@ -63,7 +63,7 @@ import {
   type StallSupplierKey,
 } from '../lib/stallOpsStore';
 import { pushLocalStateToCloud } from '../lib/supabaseSync';
-import { computeFridayPnL, formatIsraeliWhatsAppPhone } from '../lib/accountingEngine';
+import { computeBakeryLedger, computeFridayPnL, formatIsraeliWhatsAppPhone } from '../lib/accountingEngine';
 import { ReportExportBar } from '../components/ReportExportBar';
 import { BakeryLedgerModal } from '../components/BakeryLedgerModal';
 import type { AdminProduct, BakeryProfile, BusinessSettings, Order, Transaction, User } from '../types';
@@ -205,6 +205,19 @@ export function CashAndWastePage() {
   const [whatsappPreviewOpen, setWhatsappPreviewOpen] = useState(false);
   const [whatsappPreviewText, setWhatsappPreviewText] = useState('');
   const [whatsappGeneralNote, setWhatsappGeneralNote] = useState('');
+  const [waIncludePrices, setWaIncludePrices] = useState(true);
+  const [waBalanceOverride, setWaBalanceOverride] = useState<number | null>(null);
+  const [waBalanceEditing, setWaBalanceEditing] = useState(false);
+  const [waBalanceEditKind, setWaBalanceEditKind] = useState<'debt' | 'credit'>('debt');
+  const [waBalanceEditAmount, setWaBalanceEditAmount] = useState('');
+  const [waBalanceEditReason, setWaBalanceEditReason] = useState('');
+  const [waLedgerSyncPrompt, setWaLedgerSyncPrompt] = useState<{
+    prevBalance: number;
+    nextBalance: number;
+    diff: number;
+    reason: string;
+  } | null>(null);
+  const [waSyncingLedger, setWaSyncingLedger] = useState(false);
   const [dateSendConfirmed, setDateSendConfirmed] = useState(false);
   const [printModalOpen, setPrintModalOpen] = useState(false);
   const [printMode, setPrintMode] = useState<'full' | 'compact' | null>(null);
@@ -1013,9 +1026,74 @@ export function CashAndWastePage() {
     });
   };
 
-  const openBakeryWhatsAppPreview = () => {
+  const bakeryLedgerOpenBalance = useMemo(() => {
+    const opsByFriday = loadStallOpsState().byFriday || {};
+    const ledger = computeBakeryLedger({
+      opsByFriday,
+      products: allProducts.length > 0 ? allProducts : products,
+      transactions: allTransactions,
+    });
+    return round2(ledger.openBalance);
+  }, [allProducts, products, allTransactions, ops]);
+
+  const buildBakeryWhatsAppMessage = (includePrices: boolean, effectiveBalance: number): string => {
     const rows = activeSupplierRows.filter((r) => r.finalOrderedQty > 0);
     const activeManuals = manualBakeryItems.filter((m) => (Number(m.qty) || 0) > 0);
+    const totalWaUnits =
+      rows.reduce((s, r) => s + r.finalOrderedQty, 0) +
+      activeManuals.reduce((s, m) => s + Math.max(0, Number(m.qty) || 0), 0);
+    const orderCost = round2(
+      rows.reduce((s, r) => s + r.finalOrderedQty * (Number(r.product.cost_price) || 0), 0) +
+        activeManuals.reduce(
+          (s, m) => s + Math.max(0, Number(m.qty) || 0) * Math.max(0, Number(m.costPrice) || 0),
+          0
+        )
+    );
+
+    const fmtNum = (n: number) => round2(n).toFixed(2);
+    const itemLines: string[] = [
+      ...rows.map((r) => {
+        const note = (ops.productNotes || {})[r.product.id]?.trim();
+        const unitCost = round2(Number(r.product.cost_price) || 0);
+        const lineTotal = round2(r.finalOrderedQty * unitCost);
+        if (includePrices) {
+          return `• ${r.product.name}: ${r.finalOrderedQty} יח' × ₪${fmtNum(unitCost)} = ₪${fmtNum(lineTotal)}${note ? ` — הערה: ${note}` : ''}`;
+        }
+        return `• ${r.product.name}: ${r.finalOrderedQty} יח'${note ? ` — הערה: ${note}` : ''}`;
+      }),
+      ...activeManuals.map((m) => {
+        const qty = Math.max(0, Number(m.qty) || 0);
+        const unitCost = round2(Math.max(0, Number(m.costPrice) || 0));
+        const lineTotal = round2(qty * unitCost);
+        if (includePrices) {
+          return `• ${m.name}: ${qty} יח' × ₪${fmtNum(unitCost)} = ₪${fmtNum(lineTotal)}`;
+        }
+        return `• ${m.name}: ${qty} יח'`;
+      }),
+    ];
+
+    const footerLines: string[] = [`סה״כ יחידות: ${totalWaUnits}`];
+    if (includePrices) {
+      footerLines.push(`סה״כ עלות הזמנה: ₪${fmtNum(orderCost)}`);
+      if (effectiveBalance > 0) {
+        footerLines.push(`חוב קודם למאפייה: +₪${fmtNum(effectiveBalance)}`);
+      } else if (effectiveBalance < 0) {
+        footerLines.push(`זיכוי קודם מהמאפייה: -₪${fmtNum(Math.abs(effectiveBalance))}`);
+      }
+      const grandTotal = round2(orderCost + effectiveBalance);
+      footerLines.push(`סה״כ לתשלום כולל יתרה: ₪${fmtNum(grandTotal)}`);
+    }
+
+    return [
+      `הזמנה למאפייה — ${formatFridayLabel(fridayDate)}`,
+      `━━━━━━━━━━━━`,
+      ...(itemLines.length > 0 ? itemLines : ['• אין פריטים בכמות מעל 0']),
+      `━━━━━━━━━━━━`,
+      ...footerLines,
+    ].join('\n');
+  };
+
+  const openBakeryWhatsAppPreview = () => {
     const nextOrdered = { ...ops.supplierOrderedQty };
     const nextPlanned = { ...ops.plannedPreorderQty };
     for (const r of activeSupplierRows) {
@@ -1024,28 +1102,79 @@ export function CashAndWastePage() {
     }
     setOps(saveFridayOps({ ...ops, supplierOrderedQty: nextOrdered, plannedPreorderQty: nextPlanned }));
 
-    const itemLines: string[] = [
-      ...rows.map((r) => {
-        const note = (ops.productNotes || {})[r.product.id]?.trim();
-        return `• ${r.product.name}: ${r.finalOrderedQty}${note ? ` — הערה: ${note}` : ''}`;
-      }),
-      ...activeManuals.map((m) => `• ${m.name}: ${m.qty}`),
-    ];
-    const totalWaUnits =
-      rows.reduce((s, r) => s + r.finalOrderedQty, 0) +
-      activeManuals.reduce((s, m) => s + Math.max(0, Number(m.qty) || 0), 0);
-
-    const lines: string[] = [
-      `הזמנה למאפייה — ${formatFridayLabel(fridayDate)}`,
-      `━━━━━━━━━━━━`,
-      ...(itemLines.length > 0 ? itemLines : ['• אין פריטים בכמות מעל 0']),
-      `━━━━━━━━━━━━`,
-      `סה״כ יחידות: ${totalWaUnits}`,
-    ];
-    setWhatsappPreviewText(lines.join('\n'));
+    setWaIncludePrices(true);
+    setWaBalanceOverride(null);
+    setWaBalanceEditing(false);
+    setWaLedgerSyncPrompt(null);
+    setWhatsappPreviewText(buildBakeryWhatsAppMessage(true, bakeryLedgerOpenBalance));
     setWhatsappGeneralNote('');
     setDateSendConfirmed(false);
     setWhatsappPreviewOpen(true);
+  };
+
+  const handleApplyManualWaBalance = () => {
+    const rawAmt = round2(Math.max(0, Number(waBalanceEditAmount) || 0));
+    const nextSigned = waBalanceEditKind === 'debt' ? rawAmt : -rawAmt;
+    const diff = round2(nextSigned - bakeryLedgerOpenBalance);
+    setWaBalanceOverride(nextSigned);
+    setWaBalanceEditing(false);
+    setWhatsappPreviewText(buildBakeryWhatsAppMessage(waIncludePrices, nextSigned));
+    if (Math.abs(diff) >= 0.01) {
+      setWaLedgerSyncPrompt({
+        prevBalance: bakeryLedgerOpenBalance,
+        nextBalance: nextSigned,
+        diff,
+        reason: waBalanceEditReason.trim(),
+      });
+    } else {
+      setWaLedgerSyncPrompt(null);
+    }
+  };
+
+  const handleSyncWaBalanceToLedger = async () => {
+    if (!waLedgerSyncPrompt) return;
+    setWaSyncingLedger(true);
+    try {
+      const { diff, reason } = waLedgerSyncPrompt;
+      const absDiff = round2(Math.abs(diff));
+      const baseNote = `התאמת יתרה ידנית מהזמנת מאפייה ${fridayDate}${reason ? ` — ${reason}` : ''}`;
+      if (diff > 0) {
+        // היתרה גדלה (חוב נוסף למאפייה) -> תנועת התאמת חיוב למאפייה
+        await apiFetch('/api/finance/transactions', {
+          method: 'POST',
+          body: JSON.stringify({
+            type: 'income',
+            category: 'התאמת חיוב — מאפייה',
+            amount: absDiff,
+            date: fridayDate,
+            friday_date: fridayDate,
+            notes: `[מאפייה][חיוב] ${baseNote}`,
+          }),
+        });
+      } else {
+        // היתרה קטנה (זיכוי / תשלום נוסף למאפייה) -> תנועת זיכוי למאפייה
+        await apiFetch('/api/finance/transactions', {
+          method: 'POST',
+          body: JSON.stringify({
+            type: 'expense',
+            category: 'התאמת יתרה — מאפייה',
+            amount: absDiff,
+            date: fridayDate,
+            friday_date: fridayDate,
+            notes: `[מאפייה] ${baseNote}`,
+          }),
+        });
+      }
+      await loadData(true);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+      setWaBalanceOverride(null);
+      setWaLedgerSyncPrompt(null);
+      showToast('✓ היתרה עודכנה גם בכרטסת המאפייה ובהנהלת החשבונות');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה בעדכון כרטסת המאפייה');
+    } finally {
+      setWaSyncingLedger(false);
+    }
   };
 
   const sendBakeryWhatsApp = () => {
@@ -3860,6 +3989,178 @@ export function CashAndWastePage() {
               </label>
             </div>
           )}
+          {/* כרטיס סיכום עלויות ויתרת מאפייה + עריכה ידנית */}
+          {(() => {
+            const effectiveBalance =
+              waBalanceOverride !== null ? waBalanceOverride : bakeryLedgerOpenBalance;
+            const orderCost = activeSupplierFooter.totalCost;
+            const grandTotal = round2(orderCost + effectiveBalance);
+            return (
+              <div className="rounded-2xl border border-[#E8D5BE] bg-[#FAF6F0] p-3 space-y-2 text-xs tabular-nums">
+                <div className="flex items-center justify-between font-bold text-slate-700">
+                  <span>סה״כ עלות הזמנה ({activeSupplierFooter.totalUnits} יח׳):</span>
+                  <span className="font-extrabold text-slate-900">{formatILS(orderCost)}</span>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className={`font-bold ${
+                        effectiveBalance > 0
+                          ? 'text-red-700'
+                          : effectiveBalance < 0
+                            ? 'text-emerald-700'
+                            : 'text-slate-600'
+                      }`}
+                    >
+                      {effectiveBalance > 0
+                        ? `חוב קודם למאפייה: +${formatILS(effectiveBalance)}`
+                        : effectiveBalance < 0
+                          ? `זיכוי קודם מהמאפייה: -${formatILS(Math.abs(effectiveBalance))}`
+                          : 'יתרה קודמת מול המאפייה: ₪0.00'}
+                    </span>
+                    {waBalanceOverride !== null && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-extrabold">
+                        נערך ידנית
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWaBalanceEditKind(effectiveBalance < 0 ? 'credit' : 'debt');
+                      setWaBalanceEditAmount(
+                        effectiveBalance !== 0 ? String(round2(Math.abs(effectiveBalance))) : ''
+                      );
+                      setWaBalanceEditReason('');
+                      setWaBalanceEditing((v) => !v);
+                    }}
+                    className="px-2 py-1 rounded-lg bg-white border border-[#E8D5BE] hover:bg-amber-50 text-slate-700 text-[11px] font-extrabold inline-flex items-center gap-1 shrink-0"
+                    title="עריכה ידנית של יתרת המאפייה"
+                  >
+                    <Edit3 className="w-3 h-3 text-[#C85A17]" />
+                    <span>עריכה ידנית</span>
+                  </button>
+                </div>
+
+                {waBalanceEditing && (
+                  <div className="rounded-xl border border-amber-300 bg-white p-2.5 space-y-2">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setWaBalanceEditKind('debt')}
+                        className={`py-1.5 rounded-lg text-[11px] font-extrabold border ${
+                          waBalanceEditKind === 'debt'
+                            ? 'bg-red-600 text-white border-red-600'
+                            : 'bg-slate-50 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        חוב למאפייה (+)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setWaBalanceEditKind('credit')}
+                        className={`py-1.5 rounded-lg text-[11px] font-extrabold border ${
+                          waBalanceEditKind === 'credit'
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-slate-50 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        זיכוי מהמאפייה (-)
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        min="0"
+                        step="0.5"
+                        dir="ltr"
+                        value={waBalanceEditAmount}
+                        onChange={(e) => setWaBalanceEditAmount(e.target.value)}
+                        placeholder="סכום (₪)"
+                        className="px-2.5 py-1.5 rounded-lg border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-extrabold text-center"
+                      />
+                      <input
+                        type="text"
+                        value={waBalanceEditReason}
+                        onChange={(e) => setWaBalanceEditReason(e.target.value)}
+                        placeholder="סיבה קצרה (אופציונלי)"
+                        className="px-2.5 py-1.5 rounded-lg border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-bold"
+                      />
+                    </div>
+                    <div className="flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setWaBalanceEditing(false)}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 text-slate-600 text-[11px] font-bold"
+                      >
+                        ביטול
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleApplyManualWaBalance}
+                        className="px-3 py-1 rounded-lg bg-[#1E242B] text-white text-[11px] font-extrabold"
+                      >
+                        החל יתרה
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="pt-1.5 border-t border-[#E8D5BE] flex items-center justify-between text-sm font-black text-slate-950">
+                  <span>סה״כ לתשלום כולל יתרה:</span>
+                  <span>{formatILS(grandTotal)}</span>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* שאלה לסנכרון העריכה הידנית לכרטסת המאפייה */}
+          {waLedgerSyncPrompt && (
+            <div className="rounded-2xl border-2 border-amber-400 bg-amber-50 p-3 space-y-2.5 text-xs text-amber-950">
+              <div className="font-extrabold leading-relaxed">
+                שינית ידנית את היתרה מול המאפייה (הפרש של {formatILS(Math.abs(waLedgerSyncPrompt.diff))}).
+                האם לתקן ולעדכן את זה גם בהנהלת החשבונות (כרטסת מאפייה)?
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={waSyncingLedger}
+                  onClick={() => void handleSyncWaBalanceToLedger()}
+                  className="px-3 py-1.5 rounded-xl bg-[#1E242B] hover:bg-slate-800 disabled:opacity-50 text-white font-extrabold"
+                >
+                  {waSyncingLedger ? 'מעדכן...' : 'כן — עדכן גם בהנהלת החשבונות'}
+                </button>
+                <button
+                  type="button"
+                  disabled={waSyncingLedger}
+                  onClick={() => setWaLedgerSyncPrompt(null)}
+                  className="px-3 py-1.5 rounded-xl bg-white border border-amber-300 hover:bg-amber-100 text-amber-950 font-extrabold"
+                >
+                  לא — רק בהודעה זו
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* מתג הצגת מחירים ויתרה בהודעת הוואטסאפ */}
+          <label className="flex items-center gap-2 text-xs font-extrabold text-slate-700 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={waIncludePrices}
+              onChange={(e) => {
+                const nextInclude = e.target.checked;
+                setWaIncludePrices(nextInclude);
+                const effBal =
+                  waBalanceOverride !== null ? waBalanceOverride : bakeryLedgerOpenBalance;
+                setWhatsappPreviewText(buildBakeryWhatsAppMessage(nextInclude, effBal));
+              }}
+              className="w-4 h-4 accent-[#C85A17]"
+            />
+            <span>כלול מחירים ויתרה בהודעת הוואטסאפ</span>
+          </label>
+
           <div>
             <label className="block text-xs font-bold text-slate-600 mb-1">הודעה שתישלח</label>
             <textarea

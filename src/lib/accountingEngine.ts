@@ -770,8 +770,19 @@ export function computeBakeryLedger(params: {
     });
   }
 
-  // 2. תשלומים / זיכויים למאפייה מתוך transactions
+  // 2. תשלומים / זיכויים / התאמות חיוב למאפייה מתוך transactions
+  const isBakeryChargeAdjTx = (t: Transaction): boolean => {
+    const cat = String(t.category || '').trim();
+    const notes = String(t.notes || '').trim();
+    return (
+      notes.includes('[מאפייה][חיוב]') ||
+      (cat.includes('התאמת חיוב') &&
+        (cat.includes('מאפייה') || cat.includes('מאפיה') || notes.includes('[מאפייה]')))
+    );
+  };
+
   const isBakeryPaymentTx = (t: Transaction): boolean => {
+    if (isBakeryChargeAdjTx(t)) return false;
     const cat = String(t.category || '').trim();
     const notes = String(t.notes || '').trim();
     if (t.type === 'expense') {
@@ -785,10 +796,24 @@ export function computeBakeryLedger(params: {
   };
 
   for (const t of transactions || []) {
-    if (!isBakeryPaymentTx(t)) continue;
     const amt = round2(Number(t.amount) || 0);
     if (amt <= 0) continue;
     const dt = t.date || t.friday_date || '';
+    if (isBakeryChargeAdjTx(t)) {
+      rawEntries.push({
+        id: `bakery-tx-${t.id}`,
+        date: dt,
+        fridayDate: t.friday_date || null,
+        sortKey: `${dt}|1|${String(t.id).padStart(8, '0')}`,
+        kind: 'charge',
+        label: t.notes || t.category || 'התאמת חיוב למאפייה',
+        sublabel: t.category,
+        amount: amt,
+        tx: t,
+      });
+      continue;
+    }
+    if (!isBakeryPaymentTx(t)) continue;
     rawEntries.push({
       id: `bakery-tx-${t.id}`,
       date: dt,
