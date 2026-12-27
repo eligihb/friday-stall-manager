@@ -3232,6 +3232,49 @@ export function CashAndWastePage() {
               setRegister(saveFridayCashRegister({ ...register, coinPouchSlots: nextSlots }));
             }}
             onResetStage={() => resetCashCounts('closing')}
+            digitalTotal={digitalTotal}
+            digitalContent={
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {DIGITAL_METHODS.map((m) => {
+                    const entries = getDigitalEntries(m.field);
+                    return (
+                      <div key={m.field} className="space-y-1">
+                        <label className="block text-[11px] font-bold text-slate-600">{m.label}</label>
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          min="0"
+                          step="any"
+                          dir="ltr"
+                          {...zeroNumProps(ops[m.field], (raw) => updateDigitalField(m.field, raw))}
+                          className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm font-bold tabular-nums"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReceiptLabel('');
+                            setReceiptAmount('');
+                            setReceiptModal(m.field);
+                          }}
+                          className="w-full px-2 py-1 rounded-lg bg-[#FFF7ED] border border-[#E8D5BE] hover:bg-[#FDEBD3] text-[11px] font-extrabold text-[#C85A17] inline-flex items-center justify-center gap-1"
+                        >
+                          <Plus className="w-3 h-3" />
+                          <span>הזנה מהירה{entries.length > 0 ? ` (${entries.length})` : ''}</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+                <input
+                  type="text"
+                  value={ops.digitalOtherNote}
+                  onChange={(e) => updateDigitalField('digitalOtherNote', e.target.value)}
+                  placeholder="הערה לתקבול אחר (אופציונלי)"
+                  className="w-full px-3 py-1.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs"
+                />
+              </>
+            }
           />
 
           <div className="flex flex-wrap justify-end gap-2">
@@ -3253,49 +3296,6 @@ export function CashAndWastePage() {
               <Lock className="w-3.5 h-3.5" />
               <span>{register.isClosed ? 'עדכן סגירת קופה' : 'סגור ונעל קופה'}</span>
             </button>
-          </div>
-
-          {/* תקבולים נוספים: ביט, פייבוקס, העברה בנקאית, אחר */}
-          <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3.5 space-y-2.5">
-            <div className="text-xs font-extrabold text-slate-800">תקבולים נוספים</div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              {DIGITAL_METHODS.map((m) => {
-                const entries = getDigitalEntries(m.field);
-                return (
-                  <div key={m.field} className="space-y-1">
-                    <label className="block text-[11px] font-bold text-slate-600">{m.label}</label>
-                    <input
-                      type="number"
-                      inputMode="decimal"
-                      min="0"
-                      step="any"
-                      dir="ltr"
-                      {...zeroNumProps(ops[m.field], (raw) => updateDigitalField(m.field, raw))}
-                      className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm font-bold tabular-nums"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setReceiptLabel('');
-                        setReceiptAmount('');
-                        setReceiptModal(m.field);
-                      }}
-                      className="w-full px-2 py-1 rounded-lg bg-[#FFF7ED] border border-[#E8D5BE] hover:bg-[#FDEBD3] text-[11px] font-extrabold text-[#C85A17] inline-flex items-center justify-center gap-1"
-                    >
-                      <Plus className="w-3 h-3" />
-                      <span>הזנה מהירה{entries.length > 0 ? ` (${entries.length})` : ''}</span>
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-            <input
-              type="text"
-              value={ops.digitalOtherNote}
-              onChange={(e) => updateDigitalField('digitalOtherNote', e.target.value)}
-              placeholder="הערה לתקבול אחר (אופציונלי)"
-              className="w-full px-3 py-1.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs"
-            />
           </div>
         </div>
       )}

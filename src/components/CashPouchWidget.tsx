@@ -10,6 +10,7 @@ import {
   Trash2,
   RotateCcw,
   Mail,
+  Smartphone,
 } from 'lucide-react';
 import {
   ALLOWED_COIN_VALUES,
@@ -29,85 +30,58 @@ export interface CashPouchWidgetProps {
   onChangeNotes: (nextNotes: string) => void;
   onChangeSlots: (nextSlots: CoinPouchSlot[]) => void;
   onResetStage: () => void;
+  /** אופציונלי (בשלב 3 סגירה): סה״כ דיגיטל + תוכן שדות ביט/פייבוקס/העברה/אחר בתוך שורת אקורדיון #3 */
+  digitalTotal?: number;
+  digitalContent?: React.ReactNode;
 }
+
+type AccordionSection = 'coins' | 'bills' | 'digital' | null;
+
+const BASE_URL = import.meta.env.BASE_URL || '/';
 
 const BILL_DENOMS: Array<{
   value: number;
-  label: string;
-  bg: string;
-  accent: string;
-  ink: string;
-  border: string;
+  img: string;
+  accentBg: string;
 }> = [
-  { value: 20, label: '20 ₪', bg: 'linear-gradient(135deg,#e86a82,#b52a45)', accent: '#fbd0da', ink: '#5c0f20', border: '#e11d48' },
-  { value: 50, label: '50 ₪', bg: 'linear-gradient(135deg,#4eb574,#1c7040)', accent: '#c7ecd2', ink: '#0b3d20', border: '#16a34a' },
-  { value: 100, label: '100 ₪', bg: 'linear-gradient(135deg,#e29b4d,#9c571d)', accent: '#f6dcb5', ink: '#4a2508', border: '#d97706' },
-  { value: 200, label: '200 ₪', bg: 'linear-gradient(135deg,#558dd6,#1b4d9c)', accent: '#bcd6f5', ink: '#0b2a5c', border: '#2563eb' },
+  { value: 20, img: `${BASE_URL}money/bill-20.jpg`, accentBg: '#be123c' },
+  { value: 50, img: `${BASE_URL}money/bill-50.jpg`, accentBg: '#15803d' },
+  { value: 100, img: `${BASE_URL}money/bill-100.jpg`, accentBg: '#b45309' },
+  { value: 200, img: `${BASE_URL}money/bill-200.jpg`, accentBg: '#1d4ed8' },
 ];
+
+const COIN_IMAGE_MAP: Record<string, string> = {
+  '0.5': `${BASE_URL}money/coin-0.5.png`,
+  '1': `${BASE_URL}money/coin-1.png`,
+  '2': `${BASE_URL}money/coin-2.png`,
+  '5': `${BASE_URL}money/coin-5.png`,
+  '10': `${BASE_URL}money/coin-10.png`,
+};
 
 function round2(n: number): number {
   return Math.round((Number(n) || 0) * 100) / 100;
 }
 
-function IsraeliCoinSvg({ value }: { value: number }) {
-  const isTen = value === 10;
-  const isHalf = value === 0.5 || value === 0.1;
-  const label = value < 1 ? `${Math.round(value * 100)}אג` : `${value}₪`;
+function CoinVisual({ value }: { value: number }) {
+  const src = COIN_IMAGE_MAP[String(value)];
+  if (src) {
+    return (
+      <img
+        src={src}
+        alt={`${value} ₪`}
+        loading="lazy"
+        className="w-8 h-8 object-contain rounded-full drop-shadow-sm select-none pointer-events-none"
+      />
+    );
+  }
+  const label = value < 1 ? `${Math.round(value * 100)}אג` : `₪${value}`;
   return (
-    <svg viewBox="0 0 40 40" className="w-8 h-8 shrink-0 drop-shadow-sm" aria-hidden>
-      {isTen ? (
-        <>
-          <circle cx="20" cy="20" r="18.5" fill="#d4d8df" stroke="#94a3b8" strokeWidth="1.5" />
-          <circle cx="20" cy="20" r="12.5" fill="#eab308" stroke="#b45309" strokeWidth="1.2" />
-          <text x="20" y="24" textAnchor="middle" fontSize="11" fontWeight="900" fill="#422006">
-            10
-          </text>
-        </>
-      ) : isHalf ? (
-        <>
-          <circle cx="20" cy="20" r="18.5" fill="#f59e0b" stroke="#b45309" strokeWidth="1.5" />
-          <circle cx="20" cy="20" r="15" fill="none" stroke="#fef3c7" strokeWidth="1" strokeDasharray="2 2" />
-          <text x="20" y="23.5" textAnchor="middle" fontSize="9.5" fontWeight="900" fill="#451a03">
-            {label}
-          </text>
-        </>
-      ) : (
-        <>
-          <circle cx="20" cy="20" r="18.5" fill="#e2e8f0" stroke="#64748b" strokeWidth="1.5" />
-          <circle cx="20" cy="20" r="14.5" fill="none" stroke="#cbd5e1" strokeWidth="1.2" />
-          <text x="20" y="24" textAnchor="middle" fontSize="11.5" fontWeight="900" fill="#1e293b">
-            {value}
-          </text>
-        </>
-      )}
-    </svg>
-  );
-}
-
-function IsraeliBanknoteSvg({ bill }: { bill: (typeof BILL_DENOMS)[number] }) {
-  return (
-    <div
-      className="relative w-full aspect-[2.05/1] rounded-lg overflow-hidden shadow-sm border border-white/40 select-none"
-      style={{ background: bill.bg }}
-      aria-hidden
+    <span
+      dir="ltr"
+      className="w-8 h-8 rounded-full bg-amber-100 border border-amber-400 text-amber-950 text-[10px] font-black inline-flex items-center justify-center shrink-0"
     >
-      <svg viewBox="0 0 110 54" className="absolute inset-0 w-full h-full">
-        <circle cx="28" cy="27" r="16" fill={bill.accent} opacity="0.5" />
-        <circle cx="28" cy="23" r="6.5" fill={bill.ink} opacity="0.32" />
-        <path d="M15 41 Q28 31 41 41" fill={bill.ink} opacity="0.28" />
-        <rect x="50" y="6" width="2.2" height="42" fill={bill.accent} opacity="0.6" />
-        <path d="M60 44 L102 44" stroke={bill.accent} strokeWidth="1.2" opacity="0.7" />
-        <text x="102" y="23" textAnchor="end" fontSize="17" fontWeight="900" fill="#fff">
-          {bill.value}
-        </text>
-        <text x="102" y="36" textAnchor="end" fontSize="7.2" fontWeight="700" fill={bill.accent}>
-          שקלים חדשים
-        </text>
-        <text x="7" y="11" fontSize="6.5" fontWeight="900" fill="#fff" opacity="0.9">
-          ₪{bill.value}
-        </text>
-      </svg>
-    </div>
+      {label}
+    </span>
   );
 }
 
@@ -121,14 +95,20 @@ export function CashPouchWidget({
   onChangeNotes,
   onChangeSlots,
   onResetStage,
+  digitalTotal,
+  digitalContent,
 }: CashPouchWidgetProps) {
-  const [pouchCollapsed, setPouchCollapsed] = useState(false);
-  const [billsCollapsed, setBillsCollapsed] = useState(false);
+  // אקורדיון: שורה אחת בלבד פתוחה בכל רגע (מתחיל סגור = אפס גלילה!)
+  const [openSection, setOpenSection] = useState<AccordionSection>(null);
   const [configOpen, setConfigOpen] = useState(false);
   const [customCoinValueInput, setCustomCoinValueInput] = useState('');
   const [bouncingCoinKey, setBouncingCoinKey] = useState<string | null>(null);
   const [flyingBill, setFlyingBill] = useState<{ id: number; value: number; bg: string } | null>(null);
   const [envelopePulse, setEnvelopePulse] = useState(false);
+
+  const toggleSection = (sec: Exclude<AccordionSection, null>) => {
+    setOpenSection((cur) => (cur === sec ? null : sec));
+  };
 
   const pouchTotal = useMemo(() => {
     let sum = 0;
@@ -197,12 +177,12 @@ export function CashPouchWidget({
     const nextCounts = { ...counts, [key]: cur + 1 };
     emitWithSameAdjustment(nextCounts);
     const animId = Date.now();
-    setFlyingBill({ id: animId, value: bill.value, bg: bill.bg });
+    setFlyingBill({ id: animId, value: bill.value, bg: bill.accentBg });
     setEnvelopePulse(true);
-    window.setTimeout(() => setEnvelopePulse(false), 360);
+    window.setTimeout(() => setEnvelopePulse(false), 340);
     window.setTimeout(() => {
       setFlyingBill((curFly) => (curFly?.id === animId ? null : curFly));
-    }, 440);
+    }, 420);
   };
 
   const handleSubBill = (billValue: number) => {
@@ -262,276 +242,333 @@ export function CashPouchWidget({
   );
 
   return (
-    <div className="space-y-2.5">
+    <div className="space-y-2">
       {/* CSS Keyframes לאנימציית שטר עף למעטפה וקפיצת מטבע */}
       <style>{`
         @keyframes fsmBillFly {
-          0% { transform: translateY(18px) scale(0.95) rotate(-4deg); opacity: 0.95; }
-          60% { transform: translateY(-20px) scale(0.7) rotate(6deg); opacity: 0.9; }
-          100% { transform: translateY(-38px) scale(0.25) rotate(12deg); opacity: 0; }
+          0% { transform: translateY(16px) scale(0.95) rotate(-4deg); opacity: 0.95; }
+          60% { transform: translateY(-18px) scale(0.7) rotate(6deg); opacity: 0.9; }
+          100% { transform: translateY(-34px) scale(0.25) rotate(12deg); opacity: 0; }
         }
         @keyframes fsmCoinPop {
           0% { transform: scale(1); }
           45% { transform: translateY(-4px) scale(1.14); }
           100% { transform: scale(1); }
         }
-        .fsm-bill-fly { animation: fsmBillFly 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+        .fsm-bill-fly { animation: fsmBillFly 400ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
         .fsm-coin-pop { animation: fsmCoinPop 260ms ease-out; }
       `}</style>
 
-      {/* ==================== 1. פאוץ׳ מטבעות (מלבן קומפקטי מתכווץ) ==================== */}
-      {pouchCollapsed ? (
-        <button
-          type="button"
-          onClick={() => setPouchCollapsed(false)}
-          className="w-full px-3.5 py-2.5 rounded-2xl bg-amber-50/90 hover:bg-amber-100/80 border border-amber-300 flex items-center justify-between gap-2 text-xs transition-colors"
+      {/* ==================== אקורדיון 1: מטבעות (פאוץ׳) ==================== */}
+      <div className="bg-white rounded-2xl border border-[#E8D5BE] overflow-hidden shadow-sm">
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => toggleSection('coins')}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              toggleSection('coins');
+            }
+          }}
+          className={`px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+            openSection === 'coins' ? 'bg-amber-50/80 border-b border-[#E8D5BE]' : 'hover:bg-[#FFFBF5]'
+          }`}
         >
-          <span className="inline-flex items-center gap-2 font-extrabold text-amber-950">
-            <Coins className="w-4 h-4 text-amber-600 shrink-0" />
-            <span>פאוץ׳ מטבעות: {formatILS(pouchTotal)}</span>
-          </span>
-          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-800">
-            <span>לחץ לעריכה</span>
-            <ChevronDown className="w-3.5 h-3.5" />
-          </span>
-        </button>
-      ) : (
-        <div className="bg-white rounded-2xl border border-[#E8D5BE] overflow-hidden shadow-sm">
-          {/* כותרת ופעולות מהירות */}
-          <div className="px-3 py-2 bg-[#FAF6F0] border-b border-[#E8D5BE] flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-900">
-              <Coins className="w-4 h-4 text-[#C85A17]" />
-              <span>פאוץ׳ מטבעות ({stage === 'opening' ? 'פתיחה' : 'סגירה'})</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={handleFillFullPouch}
-                className="px-2.5 py-1.5 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-[11px] font-extrabold inline-flex items-center gap-1 shadow-sm"
-                title={`ממלא את כל ${coinPouchSlots.length} העמודות (${formatILS(fullPouchMaxTotal)})`}
-              >
-                <Coins className="w-3.5 h-3.5" />
-                <span>טען פאוץ׳ מלא</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfigOpen(true)}
-                className="p-1.5 rounded-xl bg-white hover:bg-amber-50 border border-[#E8D5BE] text-slate-700"
-                title="הגדרות פאוץ׳ מטבעות (עמודות, ערכים ומקסימום)"
-                aria-label="הגדרות פאוץ׳ מטבעות"
-              >
-                <Settings className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={onResetStage}
-                className="p-1.5 rounded-xl bg-white hover:bg-red-50 border border-[#E8D5BE] text-slate-500 hover:text-red-600"
-                title="אפס ספירה"
-                aria-label="אפס ספירה"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-              </button>
-            </div>
+          <div className="flex items-center gap-2 min-w-0">
+            <Coins className="w-4 h-4 text-[#C85A17] shrink-0" />
+            <span className="text-xs font-extrabold text-slate-900 truncate">מטבעות (פאוץ׳)</span>
+            <span dir="ltr" className="text-xs font-black text-[#C85A17] tabular-nums shrink-0">
+              {formatILS(pouchTotal)}
+            </span>
           </div>
 
-          {/* מלבן קומפקטי של כל עמודות הפאוץ׳ יחד */}
-          <div className="p-2.5 grid grid-cols-3 sm:grid-cols-6 gap-1.5">
-            {coinPouchSlots.map((slot) => {
-              const qty = Math.max(0, Number(counts[slot.key]) || 0);
-              const sub = round2(qty * slot.value);
-              const isBouncing = bouncingCoinKey === slot.key;
-              return (
-                <div
-                  key={slot.key}
-                  className="rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] p-1.5 flex flex-col items-center gap-1 text-center"
-                >
-                  <button
-                    type="button"
-                    onClick={() => handleUpdateCoin(slot.key, qty + 1, true)}
-                    className={`cursor-pointer focus:outline-none ${isBouncing ? 'fsm-coin-pop' : ''}`}
-                    title={`הוסף מטבע ${slot.value}₪`}
+          <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              onClick={handleFillFullPouch}
+              className="px-2 py-1 rounded-lg bg-[#C85A17] hover:bg-[#A9440F] text-white text-[10px] font-extrabold shadow-sm"
+              title={`טען פאוץ׳ מלא (${formatILS(fullPouchMaxTotal)})`}
+            >
+              טען פאוץ׳
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfigOpen(true)}
+              className="p-1.5 rounded-lg bg-[#FAF6F0] hover:bg-amber-100 border border-[#E8D5BE] text-slate-700"
+              title="הגדרות פאוץ׳ מטבעות"
+              aria-label="הגדרות פאוץ׳ מטבעות"
+            >
+              <Settings className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onResetStage}
+              className="p-1.5 rounded-lg bg-[#FAF6F0] hover:bg-red-50 border border-[#E8D5BE] text-slate-500 hover:text-red-600"
+              title="אפס ספירה"
+              aria-label="אפס ספירה"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => toggleSection('coins')}
+              className="p-1 text-slate-400"
+              aria-label="פתח או סגור פאוץ׳ מטבעות"
+            >
+              {openSection === 'coins' ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </button>
+          </div>
+        </div>
+
+        {openSection === 'coins' && (
+          <div>
+            <div className="p-2.5 grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+              {coinPouchSlots.map((slot) => {
+                const qty = Math.max(0, Number(counts[slot.key]) || 0);
+                const sub = round2(qty * slot.value);
+                const isBouncing = bouncingCoinKey === slot.key;
+                return (
+                  <div
+                    key={slot.key}
+                    className="rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] p-1.5 flex flex-col items-center gap-1 text-center"
                   >
-                    <IsraeliCoinSvg value={slot.value} />
-                  </button>
-                  <div className="flex items-center justify-center gap-1 w-full">
-                    <button
-                      type="button"
-                      onClick={() => handleUpdateCoin(slot.key, Math.max(0, qty - 1))}
-                      className="w-6 h-6 rounded-lg bg-white border border-[#E8D5BE] flex items-center justify-center text-slate-700 active:scale-95"
-                      aria-label={`הפחת מטבע ${slot.value}₪`}
-                    >
-                      <Minus className="w-3 h-3" />
-                    </button>
-                    <input
-                      type="number"
-                      inputMode="numeric"
-                      min="0"
-                      dir="ltr"
-                      value={qty > 0 ? qty : ''}
-                      placeholder="0"
-                      onFocus={(e) => e.currentTarget.select()}
-                      onChange={(e) => {
-                        const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
-                        handleUpdateCoin(slot.key, Math.max(0, Number(cleaned) || 0));
-                      }}
-                      className="w-9 h-6 text-center rounded-md border border-[#E8D5BE] bg-white text-[11px] font-extrabold tabular-nums"
-                    />
                     <button
                       type="button"
                       onClick={() => handleUpdateCoin(slot.key, qty + 1, true)}
-                      className="w-6 h-6 rounded-lg bg-[#C85A17] text-white flex items-center justify-center active:scale-95"
-                      aria-label={`הוסף מטבע ${slot.value}₪`}
+                      className={`cursor-pointer focus:outline-none ${isBouncing ? 'fsm-coin-pop' : ''}`}
+                      title={`הוסף מטבע ₪${slot.value}`}
                     >
-                      <Plus className="w-3 h-3" />
+                      <CoinVisual value={slot.value} />
                     </button>
+                    <span dir="ltr" className="text-[10px] font-extrabold text-slate-700">
+                      ₪{slot.value}
+                    </span>
+                    <div className="flex items-center justify-center gap-1 w-full">
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateCoin(slot.key, Math.max(0, qty - 1))}
+                        className="w-6 h-6 rounded-lg bg-white border border-[#E8D5BE] flex items-center justify-center text-slate-700 active:scale-95"
+                        aria-label={`הפחת מטבע ${slot.value}`}
+                      >
+                        <Minus className="w-3 h-3" />
+                      </button>
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min="0"
+                        dir="ltr"
+                        value={qty > 0 ? qty : ''}
+                        placeholder="0"
+                        onFocus={(e) => e.currentTarget.select()}
+                        onChange={(e) => {
+                          const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
+                          handleUpdateCoin(slot.key, Math.max(0, Number(cleaned) || 0));
+                        }}
+                        className="w-8 h-6 text-center rounded-md border border-[#E8D5BE] bg-white text-[11px] font-extrabold tabular-nums"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateCoin(slot.key, qty + 1, true)}
+                        className="w-6 h-6 rounded-lg bg-[#C85A17] text-white flex items-center justify-center active:scale-95"
+                        aria-label={`הוסף מטבע ${slot.value}`}
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    </div>
+                    <div dir="ltr" className="text-[10px] font-bold text-slate-600 tabular-nums">
+                      {formatILS(sub)}
+                    </div>
                   </div>
-                  <div className="text-[10px] font-bold text-slate-600 tabular-nums leading-tight">
-                    {qty}×{slot.value} = <strong className="text-slate-900">{formatILS(sub)}</strong>
-                  </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
+            <div className="px-3 py-2 bg-[#FAF6F0] border-t border-[#E8D5BE] flex items-center justify-between text-xs">
+              <span className="font-extrabold text-slate-800 tabular-nums">
+                סה״כ פאוץ׳: <span className="text-[#C85A17]">{formatILS(pouchTotal)}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setOpenSection(null)}
+                className="px-3 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1 shadow-sm"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>הכנס</span>
+              </button>
+            </div>
           </div>
+        )}
+      </div>
 
-          {/* שורת סיכום פאוץ׳ + כפתור הכנס (מכווץ אוטומטית) */}
-          <div className="px-3 py-2 bg-[#FAF6F0] border-t border-[#E8D5BE] flex items-center justify-between gap-2 text-xs">
-            <span className="font-extrabold text-slate-800 tabular-nums">
-              סה״כ פאוץ׳ מטבעות: <span className="text-[#C85A17]">{formatILS(pouchTotal)}</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => setPouchCollapsed(true)}
-              className="px-3 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1 shadow-sm"
-            >
-              <Check className="w-3.5 h-3.5" />
-              <span>הכנס</span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* ==================== 2. מעטפת שטרות עם SVG ריאליסטי ואנימציה ==================== */}
-      {billsCollapsed ? (
+      {/* ==================== אקורדיון 2: שטרות (מעטפה) ==================== */}
+      <div className="bg-white rounded-2xl border border-[#E8D5BE] overflow-hidden shadow-sm">
         <button
           type="button"
-          onClick={() => setBillsCollapsed(false)}
-          className="w-full px-3.5 py-2.5 rounded-2xl bg-emerald-50/90 hover:bg-emerald-100/80 border border-emerald-300 flex items-center justify-between gap-2 text-xs transition-colors"
+          onClick={() => toggleSection('bills')}
+          className={`w-full px-3 py-2.5 flex items-center justify-between gap-2 text-right transition-colors ${
+            openSection === 'bills' ? 'bg-emerald-50/70 border-b border-[#E8D5BE]' : 'hover:bg-[#FFFBF5]'
+          }`}
         >
-          <span className="inline-flex items-center gap-2 font-extrabold text-emerald-950">
-            <Mail className="w-4 h-4 text-emerald-700 shrink-0" />
-            <span>
-              מעטפת שטרות: {formatILS(billsSummary.sum)} ({billsSummary.count} שטרות)
-            </span>
-          </span>
-          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800">
-            <span>לחץ לעריכה</span>
-            <ChevronDown className="w-3.5 h-3.5" />
-          </span>
-        </button>
-      ) : (
-        <div className="bg-white rounded-2xl border border-[#E8D5BE] overflow-hidden shadow-sm">
-          {/* כותרת + מעטפה אינטראקטיבית */}
-          <div className="px-3 py-2 bg-[#FAF6F0] border-b border-[#E8D5BE] flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-extrabold text-slate-900">
-              <div
-                className={`relative w-8 h-8 rounded-xl bg-emerald-100 border border-emerald-300 flex items-center justify-center text-emerald-800 transition-transform ${
-                  envelopePulse ? 'scale-115 bg-emerald-200' : ''
-                }`}
-              >
-                <Mail className="w-4 h-4" />
-                {flyingBill && (
-                  <span
-                    key={flyingBill.id}
-                    className="fsm-bill-fly pointer-events-none absolute -bottom-2 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded text-[9px] font-black text-white shadow-md whitespace-nowrap"
-                    style={{ background: flyingBill.bg }}
-                  >
-                    +₪{flyingBill.value}
-                  </span>
-                )}
-              </div>
-              <div>
-                <div>מעטפת שטרות — לחץ על שטר להכנסה</div>
-                <div className="text-[11px] font-bold text-emerald-700 tabular-nums">
-                  במעטפה: {billsSummary.count} שטרות · {formatILS(billsSummary.sum)}
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setBillsCollapsed(true)}
-              className="p-1 text-slate-400 hover:text-slate-600"
-              title="כווץ"
+          <div className="flex items-center gap-2 min-w-0">
+            <div
+              className={`relative w-6 h-6 rounded-lg bg-emerald-100 border border-emerald-300 flex items-center justify-center text-emerald-800 shrink-0 transition-transform ${
+                envelopePulse ? 'scale-115 bg-emerald-200' : ''
+              }`}
             >
-              <ChevronUp className="w-4 h-4" />
-            </button>
-          </div>
-
-          {/* 4 שטרות ישראליים ריאליסטיים */}
-          <div className="p-2.5 grid grid-cols-2 sm:grid-cols-4 gap-2">
-            {BILL_DENOMS.map((bill) => {
-              const qty = Math.max(0, Number(counts[String(bill.value)]) || 0);
-              const sub = round2(qty * bill.value);
-              return (
-                <div
-                  key={bill.value}
-                  className="rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] p-1.5 space-y-1.5"
+              <Mail className="w-3.5 h-3.5" />
+              {flyingBill && (
+                <span
+                  key={flyingBill.id}
+                  dir="ltr"
+                  className="fsm-bill-fly pointer-events-none absolute -bottom-2 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded text-[9px] font-black text-white shadow-md whitespace-nowrap"
+                  style={{ background: flyingBill.bg }}
                 >
-                  <button
-                    type="button"
-                    onClick={() => handleAddBill(bill)}
-                    className="w-full block active:scale-95 transition-transform cursor-pointer focus:outline-none"
-                    title={`לחץ להכניס שטר ${bill.value}₪ למעטפה`}
+                  +₪{flyingBill.value}
+                </span>
+              )}
+            </div>
+            <span className="text-xs font-extrabold text-slate-900 truncate">שטרות (מעטפה)</span>
+            <span dir="ltr" className="text-xs font-black text-emerald-700 tabular-nums shrink-0">
+              {formatILS(billsSummary.sum)}
+            </span>
+            {billsSummary.count > 0 && (
+              <span className="px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-900 text-[10px] font-extrabold tabular-nums">
+                {billsSummary.count} שטרות
+              </span>
+            )}
+          </div>
+          {openSection === 'bills' ? (
+            <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+          ) : (
+            <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+          )}
+        </button>
+
+        {openSection === 'bills' && (
+          <div>
+            {/* 4 שטרות אמיתיים וקומפקטיים (2x2 במובייל, 4 בשורה בדסקטופ, גובה מקסימלי 60px) */}
+            <div className="p-2.5 grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {BILL_DENOMS.map((bill) => {
+                const qty = Math.max(0, Number(counts[String(bill.value)]) || 0);
+                const sub = round2(qty * bill.value);
+                return (
+                  <div
+                    key={bill.value}
+                    className="rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] p-1.5 space-y-1.5"
                   >
-                    <IsraeliBanknoteSvg bill={bill} />
-                  </button>
-                  <div className="flex items-center justify-between gap-1 text-[11px] tabular-nums">
-                    <button
-                      type="button"
-                      disabled={qty <= 0}
-                      onClick={() => handleSubBill(bill.value)}
-                      className="w-6 h-6 rounded-lg bg-white border border-[#E8D5BE] disabled:opacity-40 flex items-center justify-center text-slate-700"
-                      aria-label={`הפחת שטר ${bill.value}₪`}
-                    >
-                      <Minus className="w-3 h-3" />
-                    </button>
-                    <span className="font-extrabold text-slate-900">
-                      ×{qty} <span className="text-slate-500 font-semibold">({formatILS(sub)})</span>
-                    </span>
                     <button
                       type="button"
                       onClick={() => handleAddBill(bill)}
-                      className="w-6 h-6 rounded-lg bg-emerald-600 text-white flex items-center justify-center"
-                      aria-label={`הוסף שטר ${bill.value}₪`}
+                      className="relative w-full h-[58px] rounded-lg overflow-hidden bg-slate-100 border border-slate-200/80 flex items-center justify-center active:scale-95 transition-transform cursor-pointer"
+                      title={`לחץ להכניס שטר ₪${bill.value}`}
                     >
-                      <Plus className="w-3 h-3" />
+                      <img
+                        src={bill.img}
+                        alt={`שטר ${bill.value} ₪`}
+                        loading="lazy"
+                        className="w-full h-full object-contain select-none pointer-events-none"
+                      />
+                      <span
+                        dir="ltr"
+                        className="absolute top-0.5 left-0.5 px-1.5 py-0.5 rounded bg-black/70 text-white text-[10px] font-black leading-none"
+                      >
+                        ₪{bill.value}
+                      </span>
                     </button>
+                    <div className="flex items-center justify-between gap-1 text-[11px] tabular-nums">
+                      <button
+                        type="button"
+                        disabled={qty <= 0}
+                        onClick={() => handleSubBill(bill.value)}
+                        className="w-6 h-6 rounded-lg bg-white border border-[#E8D5BE] disabled:opacity-40 flex items-center justify-center text-slate-700"
+                        aria-label={`הפחת שטר ${bill.value}`}
+                      >
+                        <Minus className="w-3 h-3" />
+                      </button>
+                      <span dir="ltr" className="font-extrabold text-slate-900">
+                        {qty}× <span className="text-slate-500 font-semibold">({formatILS(sub)})</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleAddBill(bill)}
+                        className="w-6 h-6 rounded-lg bg-emerald-600 text-white flex items-center justify-center"
+                        aria-label={`הוסף שטר ${bill.value}`}
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    </div>
                   </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
+            <div className="px-3 py-2 bg-[#FAF6F0] border-t border-[#E8D5BE] flex items-center justify-between text-xs">
+              <span className="font-extrabold text-slate-800 tabular-nums">
+                סה״כ במעטפה: <span className="text-emerald-700">{formatILS(billsSummary.sum)}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setOpenSection(null)}
+                className="px-3 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1 shadow-sm"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>הכנס</span>
+              </button>
+            </div>
           </div>
+        )}
+      </div>
 
-          {/* שורת סיכום שטרות + הכנס */}
-          <div className="px-3 py-2 bg-[#FAF6F0] border-t border-[#E8D5BE] flex items-center justify-between gap-2 text-xs">
-            <span className="font-extrabold text-slate-800 tabular-nums">
-              סה״כ במעטפת שטרות: <span className="text-emerald-700">{formatILS(billsSummary.sum)}</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => setBillsCollapsed(true)}
-              className="px-3 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1 shadow-sm"
-            >
-              <Check className="w-3.5 h-3.5" />
-              <span>הכנס</span>
-            </button>
-          </div>
+      {/* ==================== אקורדיון 3: דיגיטל (ביט / פייבוקס / העברה / אחר — בשלב 3) ==================== */}
+      {digitalContent && (
+        <div className="bg-white rounded-2xl border border-[#E8D5BE] overflow-hidden shadow-sm">
+          <button
+            type="button"
+            onClick={() => toggleSection('digital')}
+            className={`w-full px-3 py-2.5 flex items-center justify-between gap-2 text-right transition-colors ${
+              openSection === 'digital' ? 'bg-sky-50/70 border-b border-[#E8D5BE]' : 'hover:bg-[#FFFBF5]'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Smartphone className="w-4 h-4 text-sky-700 shrink-0" />
+              <span className="text-xs font-extrabold text-slate-900 truncate">
+                דיגיטל (ביט / פייבוקס / העברה / אחר)
+              </span>
+              <span dir="ltr" className="text-xs font-black text-sky-800 tabular-nums shrink-0">
+                {formatILS(digitalTotal || 0)}
+              </span>
+            </div>
+            {openSection === 'digital' ? (
+              <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+            )}
+          </button>
+
+          {openSection === 'digital' && (
+            <div>
+              <div className="p-3 space-y-2.5">{digitalContent}</div>
+              <div className="px-3 py-2 bg-[#FAF6F0] border-t border-[#E8D5BE] flex items-center justify-between text-xs">
+                <span className="font-extrabold text-slate-800 tabular-nums">
+                  סה״כ דיגיטל: <span className="text-sky-800">{formatILS(digitalTotal || 0)}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setOpenSection(null)}
+                  className="px-3 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1 shadow-sm"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>הכנס</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
-      {/* ==================== 3. התאמה / תוספת ידנית (+/- ₪) + סיכום כולל ==================== */}
-      <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3 space-y-2.5 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="font-extrabold text-slate-800">התאמה / תוספת ידנית (+/- ₪)</span>
+      {/* ==================== התאמה ידנית (+/- ₪) + סיכום כולל ==================== */}
+      <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3 space-y-2 text-xs">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-extrabold text-slate-800">התאמה ידנית (+/- ₪)</span>
           <div className="flex items-center gap-1.5">
             <input
               type="number"
@@ -539,9 +576,9 @@ export function CashPouchWidget({
               step="1"
               dir="ltr"
               value={manualAdjustment !== 0 ? manualAdjustment : ''}
-              placeholder="0 (למשל +16 או -10)"
+              placeholder="0"
               onChange={(e) => handleAdjustmentChange(e.target.value)}
-              className="w-36 px-2.5 py-1.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-center font-extrabold tabular-nums"
+              className="w-24 px-2.5 py-1.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-center font-extrabold tabular-nums"
             />
             {manualAdjustment !== 0 && (
               <button
@@ -559,11 +596,10 @@ export function CashPouchWidget({
           type="text"
           value={notes}
           onChange={(e) => onChangeNotes(e.target.value)}
-          placeholder="הערה קצרה להתאמה / קופה (אופציונלי)"
+          placeholder="הערה קצרה (אופציונלי)"
           className="w-full px-3 py-1.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-semibold"
         />
 
-        {/* שורת סיכום כולל בזמן אמת */}
         <div className="pt-2 border-t border-[#E8D5BE] flex flex-wrap items-center justify-between gap-2 tabular-nums">
           <span className="text-[11px] font-bold text-slate-600">
             פאוץ׳ {formatILS(pouchTotal)} + שטרות {formatILS(billsSummary.sum)}
@@ -618,10 +654,10 @@ export function CashPouchWidget({
                     >
                       {ALLOWED_COIN_VALUES.map((v) => (
                         <option key={v} value={String(v)}>
-                          {v} ₪
+                          ₪{v}
                         </option>
                       ))}
-                      {!isPreset && <option value="custom">{slot.value} ₪ (מותאם)</option>}
+                      {!isPreset && <option value="custom">₪{slot.value} (מותאם)</option>}
                     </select>
                     <label className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600">
                       <span>מקס׳:</span>
@@ -654,7 +690,6 @@ export function CashPouchWidget({
               })}
             </div>
 
-            {/* הוספת עמודה רגילה או מטבע מותאם אישית */}
             <div className="pt-2 border-t border-[#E8D5BE] space-y-2 text-xs">
               <div className="flex items-center gap-1.5">
                 <input
@@ -665,7 +700,7 @@ export function CashPouchWidget({
                   dir="ltr"
                   value={customCoinValueInput}
                   onChange={(e) => setCustomCoinValueInput(e.target.value)}
-                  placeholder="ערך מטבע מותאם (₪)"
+                  placeholder="מטבע מותאם (₪)"
                   className="flex-1 px-2.5 py-1.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-center font-bold"
                 />
                 <button
