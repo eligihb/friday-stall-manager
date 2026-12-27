@@ -3949,7 +3949,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     return { id: user.id, user: sanitizeUser(user) } as T;
   }
 
-  const userAction = path.match(/^\/api\/users\/([^/]+)(?:\/(payment|credit|ledger|reset-password))?$/);
+  const userAction = path.match(/^\/api\/users\/([^/]+)(?:\/(pay|payment|credit|ledger|reset-password))?\/?$/);
   if (userAction) {
     requireAdmin();
     const uidRaw = decodeURIComponent(userAction[1]);
@@ -4160,11 +4160,11 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
   }
 
   // --- EDIT HISTORICAL TRANSACTION (עריכת תשלום בדיעבד עם תיעוד היסטורי ועדכון יתרה) ---
-  const txEditMatch = path.match(/^\/api\/transactions\/(\d+)$/);
-  if (txEditMatch && method === 'PUT') {
+  const txEditMatch = path.match(/^\/api\/transactions\/([^/]+)\/?$/);
+  if (txEditMatch && (method === 'PUT' || method === 'PATCH')) {
     requireAdmin();
-    const txId = Number(txEditMatch[1]);
-    const tx = db.transactions.find((t) => t.id === txId);
+    const txIdRaw = decodeURIComponent(txEditMatch[1]);
+    const tx = db.transactions.find((t) => String(t.id) === txIdRaw);
     if (!tx) throwErr('רשומת התשלום לא נמצאה', 404);
     const nextAmount = Number(body.amount);
     if (!Number.isFinite(nextAmount) || nextAmount <= 0) {
@@ -4183,8 +4183,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     });
 
     const diff = round2(nextAmount - tx.amount);
-    if (tx.user_id && diff !== 0) {
-      const targetUser = db.users.find((u) => u.id === tx.user_id);
+    if (tx.user_id != null && diff !== 0) {
+      const targetUser = db.users.find((u) => String(u.id) === String(tx.user_id));
       if (targetUser) {
         targetUser.balance = round2(targetUser.balance + diff);
       }
