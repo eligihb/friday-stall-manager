@@ -518,10 +518,10 @@ export function OrderCard({
                           onCycleStatus(order, stageFlow.prevStatus!);
                         }}
                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-[#E8D5BE] bg-[#FAF6F0] hover:bg-[#F3E9DC] text-slate-700 text-[10px] font-extrabold transition-colors"
-                        title="החזר שלב אחד אחורה"
+                        title="שנה סטטוס"
                       >
                         <RotateCcw className="w-3 h-3" />
-                        <span>החזר שלב</span>
+                        <span>שנה סטטוס</span>
                       </button>
                     )}
                   </div>
@@ -751,7 +751,7 @@ export function OrderCard({
             {stageFlow.prevStatus && (
               <IconTooltipButton
                 icon={<RotateCcw className="w-4 h-4 text-slate-600" />}
-                tooltip="החזר שלב אחד אחורה"
+                tooltip="שנה סטטוס"
                 size="md"
                 onClick={() => onCycleStatus(order, stageFlow.prevStatus!)}
                 className="min-h-[42px] w-[42px]"

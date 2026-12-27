@@ -67,6 +67,7 @@ import { computeBakeryLedger, computeFridayPnL, formatIsraeliWhatsAppPhone } fro
 import { ReportExportBar } from '../components/ReportExportBar';
 import { BakeryLedgerModal } from '../components/BakeryLedgerModal';
 import { PnLDrilldownModal, type PnLDrilldownTrack } from '../components/PnLDrilldownModal';
+import { CashPouchWidget } from '../components/CashPouchWidget';
 import type { AdminProduct, BakeryProfile, BusinessSettings, Order, Transaction, User } from '../types';
 
 const STEPS = [
@@ -3111,7 +3112,32 @@ export function CashAndWastePage() {
             </div>
           </div>
 
-          {renderCashBlocksCounter('opening')}
+          <CashPouchWidget
+            stage="opening"
+            counts={register.openingCounts}
+            manualTotal={register.openingManualTotal}
+            notes={register.openingNotes || ''}
+            coinPouchSlots={coinPouchSlots}
+            onChangeCountsAndManual={(nextCounts, nextManualTotal) => {
+              setRegister(
+                saveFridayCashRegister({
+                  ...register,
+                  coinPouchSlots,
+                  openingCounts: nextCounts,
+                  openingManualTotal: nextManualTotal,
+                })
+              );
+            }}
+            onChangeNotes={(nextNotes) => {
+              setRegister(saveFridayCashRegister({ ...register, openingNotes: nextNotes }));
+            }}
+            onChangeSlots={(nextSlots) => {
+              setCoinPouchSlots(nextSlots);
+              saveCoinPouchSlots(nextSlots);
+              setRegister(saveFridayCashRegister({ ...register, coinPouchSlots: nextSlots }));
+            }}
+            onResetStage={() => resetCashCounts('opening')}
+          />
           <div className="flex justify-end">
             <button
               type="button"
@@ -3180,8 +3206,33 @@ export function CashAndWastePage() {
             </div>
           </div>
 
-          {/* ספירת מזומן בסגירה (בלוקים + נעילה ברישום ידני) */}
-          {renderCashBlocksCounter('closing')}
+          {/* ספירת מזומן בסגירה: פאוץ׳ מטבעות + מעטפת שטרות + התאמה ידנית */}
+          <CashPouchWidget
+            stage="closing"
+            counts={register.closingCounts}
+            manualTotal={register.closingManualTotal}
+            notes={register.closingNotes || ''}
+            coinPouchSlots={coinPouchSlots}
+            onChangeCountsAndManual={(nextCounts, nextManualTotal) => {
+              setRegister(
+                saveFridayCashRegister({
+                  ...register,
+                  coinPouchSlots,
+                  closingCounts: nextCounts,
+                  closingManualTotal: nextManualTotal,
+                })
+              );
+            }}
+            onChangeNotes={(nextNotes) => {
+              setRegister(saveFridayCashRegister({ ...register, closingNotes: nextNotes }));
+            }}
+            onChangeSlots={(nextSlots) => {
+              setCoinPouchSlots(nextSlots);
+              saveCoinPouchSlots(nextSlots);
+              setRegister(saveFridayCashRegister({ ...register, coinPouchSlots: nextSlots }));
+            }}
+            onResetStage={() => resetCashCounts('closing')}
+          />
 
           <div className="flex flex-wrap justify-end gap-2">
             <button
