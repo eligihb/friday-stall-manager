@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {
+  computeBakeryLedger,
   computeFridayPnL,
   computeOrderFinancials,
   computeUserLedger,
@@ -452,4 +453,62 @@ const pastNow = new Date(2026, 11, 27, 10, 0, 0); // 2026-12-27 10:00
   console.log('✓ Test 7 passed: adjusting picked-up bakery quantity immediately updates soldCogs (250->300) and netProfit (650->600)');
 }
 
-console.log('\n✅ All 7 accountingEngine verification tests passed!');
+// ============================================================================
+// תרחיש 8: computeBakeryLedger — הזמנת מאפייה שנמשכה + שינוי כמות + תשלום חלקי -> openBalance מדויק
+// ============================================================================
+{
+  const bakeryTxs: Transaction[] = [
+    {
+      id: 901,
+      date: '2026-12-26',
+      friday_date: '2026-12-25',
+      type: 'expense',
+      category: 'תשלום למאפייה',
+      payment_method: 'transfer',
+      amount: 150,
+      user_id: null,
+      notes: 'העברה חלקית למאפייה',
+    },
+  ];
+
+  // א. 100 לחוח * 2.5 = 250 ש"ח חובה, שולם 150 -> יתרה פתוחה 100
+  const l1 = computeBakeryLedger({
+    opsByFriday: {
+      '2026-12-25': {
+        fridayDate: '2026-12-25',
+        bakeryOrderStatus: 'picked_up',
+        supplierOrderedQty: { 1: 100 },
+      },
+      '2027-01-01': {
+        fridayDate: '2027-01-01',
+        bakeryOrderStatus: 'draft', // טיוטה לא נספרת בחיוב!
+        supplierOrderedQty: { 1: 50 },
+      },
+    },
+    products,
+    transactions: bakeryTxs,
+  });
+  assert.equal(l1.totalCharges, 250);
+  assert.equal(l1.totalPaid, 150);
+  assert.equal(l1.openBalance, 100);
+  assert.equal(l1.entries.length, 2);
+
+  // ב. שינוי כמות בהזמנה שנמשכה (100 -> 120 לחוח = 300 ש"ח) -> openBalance מתעדכן מיד ל-150
+  const l2 = computeBakeryLedger({
+    opsByFriday: {
+      '2026-12-25': {
+        fridayDate: '2026-12-25',
+        bakeryOrderStatus: 'picked_up',
+        supplierOrderedQty: { 1: 120 },
+      },
+    },
+    products,
+    transactions: bakeryTxs,
+  });
+  assert.equal(l2.totalCharges, 300);
+  assert.equal(l2.totalPaid, 150);
+  assert.equal(l2.openBalance, 150);
+  console.log('✓ Test 8 passed: computeBakeryLedger (picked_up + qty adjustment + partial payment -> exact openBalance)');
+}
+
+console.log('\n✅ All 8 accountingEngine verification tests passed!');

@@ -61,9 +61,10 @@ import {
   type StallSupplierKey,
 } from '../lib/stallOpsStore';
 import { pushLocalStateToCloud } from '../lib/supabaseSync';
-import { computeFridayPnL } from '../lib/accountingEngine';
+import { computeFridayPnL, formatIsraeliWhatsAppPhone } from '../lib/accountingEngine';
 import { ReportExportBar } from '../components/ReportExportBar';
-import type { AdminProduct, Order, Transaction, User } from '../types';
+import { BakeryLedgerModal } from '../components/BakeryLedgerModal';
+import type { AdminProduct, BakeryProfile, BusinessSettings, Order, Transaction, User } from '../types';
 
 const STEPS = [
   { id: 1, short: 'הזמנה' },
@@ -240,6 +241,8 @@ export function CashAndWastePage() {
   const [bakeryEditWarnOpen, setBakeryEditWarnOpen] = useState(false);
   const [bakeryQuickQtyOpen, setBakeryQuickQtyOpen] = useState(false);
   const [bakeryQuickQtyDraft, setBakeryQuickQtyDraft] = useState<Record<number, number>>({});
+  const [bakeryLedgerOpen, setBakeryLedgerOpen] = useState(false);
+  const [bakeryProfile, setBakeryProfile] = useState<BakeryProfile | null>(null);
   const [toast, setToast] = useState('');
   const [error, setError] = useState('');
 
@@ -310,16 +313,20 @@ export function CashAndWastePage() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [prodRes, ordRes, allOrdRes, usrRes, txRes] = await Promise.all([
+      const [prodRes, ordRes, allOrdRes, usrRes, txRes, setRes] = await Promise.all([
         apiFetch<{ products: AdminProduct[] }>('/api/products'),
         apiFetch<{ orders: Order[] }>(`/api/orders?friday_date=${encodeURIComponent(fridayDate)}`),
         apiFetch<{ orders: Order[] }>('/api/orders').catch(() => ({ orders: [] as Order[] })),
         apiFetch<{ users: User[] }>('/api/users').catch(() => ({ users: [] as User[] })),
         apiFetch<{ transactions: Transaction[] }>('/api/finance/transactions').catch(() => ({ transactions: [] as Transaction[] })),
+        apiFetch<{ settings: BusinessSettings }>('/api/settings').catch(() => ({ settings: undefined as unknown as BusinessSettings })),
       ]);
       setProducts(prodRes.products.filter((p) => p.is_active));
       setAllUsers(usrRes.users || []);
       setAllTransactions(txRes.transactions || []);
+      if (setRes.settings?.bakeryProfile) {
+        setBakeryProfile(setRes.settings.bakeryProfile);
+      }
       setWeekOrders(
         (ordRes.orders || []).filter(
           (o) => o.status !== 'cancelled' && o.status !== 'deleted_by_vendor'
@@ -801,9 +808,12 @@ export function CashAndWastePage() {
     const generalNote = whatsappGeneralNote.trim();
     const message = generalNote ? `${whatsappPreviewText}\n\nהערה כללית:\n${generalNote}` : whatsappPreviewText;
     const sentAt = new Date().toISOString();
-    setOps(saveFridayOps({ ...ops, lastBakerySentAt: sentAt }));
+    setOps(saveFridayOps({ ...ops, lastBakerySentAt: sentAt, bakeryWhatsappSentAt: sentAt }));
     setWhatsappPreviewOpen(false);
-    const url = buildWhatsAppShareUrl(message, sup.phone || undefined);
+    const phone972 = formatIsraeliWhatsAppPhone(bakeryProfile?.phone || sup.phone);
+    const url = phone972
+      ? `https://wa.me/${phone972}?text=${encodeURIComponent(message)}`
+      : buildWhatsAppShareUrl(message, sup.phone || undefined);
     window.open(url, '_blank', 'noopener,noreferrer');
   };
 
@@ -1757,6 +1767,13 @@ export function CashAndWastePage() {
                     </button>
                     <button
                       type="button"
+                      onClick={() => setBakeryLedgerOpen(true)}
+                      className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 text-xs font-extrabold"
+                    >
+                      🥖 כרטסת מאפייה
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setBakeryEditWarnOpen(true)}
                       className="px-3 py-1.5 rounded-xl border border-[#E8D5BE] bg-white hover:bg-[#FAF6F0] text-slate-800 text-xs font-extrabold"
                     >
@@ -1923,13 +1940,22 @@ export function CashAndWastePage() {
             <div className="text-xs font-bold text-slate-600">
               סטטוס הזמנת מאפייה: <strong className="text-slate-900">בהכנה (טיוטה)</strong>
             </div>
-            <button
-              type="button"
-              onClick={() => void handleLockAndSendBakeryOrder()}
-              className="px-3.5 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white text-xs font-extrabold"
-            >
-              🔒 נעל ושלח למאפייה
-            </button>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setBakeryLedgerOpen(true)}
+                className="px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 text-xs font-extrabold"
+              >
+                🥖 כרטסת מאפייה
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleLockAndSendBakeryOrder()}
+                className="px-3.5 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white text-xs font-extrabold"
+              >
+                🔒 נעל ושלח למאפייה
+              </button>
+            </div>
           </div>
           {/* סרגל פעולה דביק בקו אחד: שמור | וואטסאפ | משיכת נתונים | הדפסה */}
           <div className="sticky top-0 z-20 bg-[#FAF6F0]/95 backdrop-blur-sm py-1.5 -mx-1 px-1 space-y-2">
@@ -3428,6 +3454,15 @@ export function CashAndWastePage() {
         confirmLabel={sensitiveConfirm?.confirmLabel}
         onCancel={() => setSensitiveConfirm(null)}
         onConfirm={(reason) => sensitiveConfirm?.onConfirm(reason)}
+      />
+      <BakeryLedgerModal
+        open={bakeryLedgerOpen}
+        onClose={() => setBakeryLedgerOpen(false)}
+        onJumpToBakeryStep1={(fri) => {
+          setFridayDate(fri);
+          setStep(1);
+        }}
+        onDataChanged={() => void loadData()}
       />
     </div>
   );

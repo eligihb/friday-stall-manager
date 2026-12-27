@@ -11,6 +11,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { ReportExportBar } from './ReportExportBar';
+import { BakeryLedgerModal } from './BakeryLedgerModal';
 import { IconTooltipButton } from './ui/IconTooltipButton';
 import { apiFetch } from '../lib/api';
 import { pushLocalStateToCloud } from '../lib/supabaseSync';
@@ -139,6 +140,7 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
 
   // עריכה מלאה של הזמנה דרך QuickAdminOrderModal
   const [fullEditOrder, setFullEditOrder] = useState<Order | null>(null);
+  const [bakeryLedgerOpen, setBakeryLedgerOpen] = useState(false);
   const [expandedTxHistoryId, setExpandedTxHistoryId] = useState<number | null>(null);
   const [deletingTx, setDeletingTx] = useState<Transaction | null>(null);
   const [deletingTxBusy, setDeletingTxBusy] = useState(false);
@@ -2663,7 +2665,14 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
           />
         </div>
 
-        <div className="flex items-center gap-2 justify-between sm:justify-end">
+        <div className="flex items-center gap-2 justify-between sm:justify-end flex-wrap">
+          <button
+            type="button"
+            onClick={() => setBakeryLedgerOpen(true)}
+            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 text-xs font-extrabold shrink-0"
+          >
+            <span>🥖 כרטסת מאפייה</span>
+          </button>
           <div className="inline-flex items-center bg-white p-1 rounded-2xl border border-[#E8D5BE] gap-1">
             {(
               [
@@ -2861,6 +2870,11 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
           </button>
         </form>
       </BottomSheet>
+      <BakeryLedgerModal
+        open={bakeryLedgerOpen}
+        onClose={() => setBakeryLedgerOpen(false)}
+        onDataChanged={() => void loadData()}
+      />
     </div>
   );
 }

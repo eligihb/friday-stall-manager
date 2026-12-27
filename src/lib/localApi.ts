@@ -2790,13 +2790,51 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
   if (path === '/api/settings' && method === 'GET') {
     return { settings: db.settings } as T;
   }
+  if (path === '/api/settings/bakery-profile' && method === 'PUT') {
+    requireAdmin();
+    const bp = body && typeof body === 'object' ? body : {};
+    db.settings = {
+      ...db.settings,
+      bakeryProfile: {
+        bakeryName: String(bp.bakeryName ?? db.settings.bakeryProfile?.bakeryName ?? '').trim(),
+        contactName: String(bp.contactName ?? db.settings.bakeryProfile?.contactName ?? '').trim(),
+        phone: String(bp.phone ?? db.settings.bakeryProfile?.phone ?? '').trim(),
+        address: String(bp.address ?? db.settings.bakeryProfile?.address ?? '').trim(),
+        paymentTerms: String(bp.paymentTerms ?? db.settings.bakeryProfile?.paymentTerms ?? '').trim(),
+      },
+    };
+    appendActivityLog({
+      actorId: me.id,
+      actorName: me.name,
+      actorRole: me.role,
+      action: 'עדכון פרופיל מאפייה',
+      targetLabel: db.settings.bakeryProfile?.bakeryName || 'מאפייה',
+    }, false);
+    saveDb(db, false);
+    await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+    return { settings: db.settings, bakeryProfile: db.settings.bakeryProfile } as T;
+  }
+
   if (path === '/api/settings' && method === 'PUT') {
     requireSuperAdmin();
+    const incomingBp = body.bakeryProfile && typeof body.bakeryProfile === 'object' ? body.bakeryProfile as Record<string, unknown> : null;
     db.settings = {
-      business_name: String(body.business_name || 'דוכן שישי תימני').trim(),
-      admin_whatsapp_phone: String(body.admin_whatsapp_phone || '0542452100').trim(),
-      default_delivery_fee: Math.max(0, Number(body.default_delivery_fee || 0)),
-      whatsapp_footer: String(body.whatsapp_footer ?? '').trim(),
+      ...db.settings,
+      business_name: String(body.business_name || db.settings.business_name || 'דוכן שישי תימני').trim(),
+      admin_whatsapp_phone: String(body.admin_whatsapp_phone || db.settings.admin_whatsapp_phone || '').trim(),
+      default_delivery_fee: Math.max(0, Number(body.default_delivery_fee ?? db.settings.default_delivery_fee ?? 0)),
+      whatsapp_footer: String(body.whatsapp_footer ?? db.settings.whatsapp_footer ?? '').trim(),
+      ...(incomingBp
+        ? {
+            bakeryProfile: {
+              bakeryName: String(incomingBp.bakeryName ?? '').trim(),
+              contactName: String(incomingBp.contactName ?? '').trim(),
+              phone: String(incomingBp.phone ?? '').trim(),
+              address: String(incomingBp.address ?? '').trim(),
+              paymentTerms: String(incomingBp.paymentTerms ?? '').trim(),
+            },
+          }
+        : {}),
     };
     appendActivityLog({
       actorId: me.id,

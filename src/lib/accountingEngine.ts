@@ -636,3 +636,167 @@ export function computeFridayPnL(params: {
     cogsSource,
   };
 }
+
+/** מנקה טלפון ישראלי לפורמט תקין עבור wa.me (למשל 054-1234567 -> 972541234567) */
+export function formatIsraeliWhatsAppPhone(phone?: string | null): string {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('972')) return digits;
+  if (digits.startsWith('0')) return `972${digits.slice(1)}`;
+  return digits;
+}
+
+export interface BakeryOpsInput {
+  fridayDate: string;
+  bakeryOrderStatus?: 'draft' | 'sent' | 'picked_up';
+  bakeryPickedUpAt?: string | null;
+  supplierOrderedQty: Record<number, number>;
+}
+
+export interface BakeryLedgerItemBreakdown {
+  productId: number;
+  productName: string;
+  quantity: number;
+  unitCost: number;
+  lineTotal: number;
+}
+
+export interface BakeryLedgerEntry {
+  id: string;
+  date: string;
+  fridayDate: string | null;
+  kind: 'charge' | 'payment';
+  label: string;
+  sublabel?: string;
+  amount: number;
+  /** יתרה מצטברת: חיובי = אנחנו חייבים למאפייה, שלילי = זכות מול המאפייה */
+  runningBalance: number;
+  items?: BakeryLedgerItemBreakdown[];
+  tx?: Transaction;
+}
+
+export interface BakeryLedgerResult {
+  totalCharges: number;
+  totalPaid: number;
+  /** יתרה פתוחה לתשלום למאפייה (חיובי = חוב למאפייה, שלילי = זכות מול המאפייה) */
+  openBalance: number;
+  entries: BakeryLedgerEntry[];
+}
+
+/**
+ * 5. מנוע כרטסת מאפייה יחיד (Single Source of Truth):
+ * - חיובים (חובה): כל הזמנת מאפייה שסומנה `picked_up` לפי (כמות × מחיר עלות לאותו שישי)
+ * - תשלומים/זיכויים (זכות): כל תנועת תשלום/זיכוי למאפייה מתוך transactions ללא כפילות
+ */
+export function computeBakeryLedger(params: {
+  opsByFriday: Record<string, BakeryOpsInput>;
+  products: Array<
+    Pick<AdminProduct, 'id' | 'name' | 'cost_price' | 'supplier_price' | 'preorder_price' | 'customer_price'>
+  >;
+  transactions: Transaction[];
+  priceHistory?: ProductPriceHistoryEntry[];
+}): BakeryLedgerResult {
+  const { opsByFriday, products, transactions, priceHistory } = params;
+  const prodMap = new Map(products.map((p) => [Number(p.id), p]));
+
+  type RawEntry = Omit<BakeryLedgerEntry, 'runningBalance'> & { sortKey: string };
+  const rawEntries: RawEntry[] = [];
+
+  // 1. חיובים: כל הזמנת מאפייה שנמשכה (`picked_up`)
+  for (const [friKey, ops] of Object.entries(opsByFriday || {})) {
+    if (!ops || ops.bakeryOrderStatus !== 'picked_up') continue;
+    const fri = ops.fridayDate || friKey;
+    const items: BakeryLedgerItemBreakdown[] = [];
+    let chargeSum = 0;
+
+    for (const [pidStr, rawQty] of Object.entries(ops.supplierOrderedQty || {})) {
+      const qty = Math.max(0, Number(rawQty) || 0);
+      if (qty <= 0) continue;
+      const pid = Number(pidStr);
+      const prod = prodMap.get(pid);
+      if (!prod) continue;
+      const eff = getEffectiveProductSnapshot(prod, fri, priceHistory);
+      const unitCost = round2(Number(eff.cost_price) || 0);
+      const lineTotal = round2(qty * unitCost);
+      chargeSum += lineTotal;
+      items.push({
+        productId: pid,
+        productName: prod.name,
+        quantity: qty,
+        unitCost,
+        lineTotal,
+      });
+    }
+
+    chargeSum = round2(chargeSum);
+    if (chargeSum <= 0 && items.length === 0) continue;
+    const totalUnits = items.reduce((s, it) => s + it.quantity, 0);
+
+    rawEntries.push({
+      id: `bakery-order-${fri}`,
+      date: fri,
+      fridayDate: fri,
+      sortKey: `${fri}|1|00000000`,
+      kind: 'charge',
+      label: `משיכת מאפייה — שישי ${fri}`,
+      sublabel: `${totalUnits} יח׳ (${items.length} מוצרים)`,
+      amount: chargeSum,
+      items,
+    });
+  }
+
+  // 2. תשלומים / זיכויים למאפייה מתוך transactions
+  const isBakeryPaymentTx = (t: Transaction): boolean => {
+    const cat = String(t.category || '').trim();
+    const notes = String(t.notes || '').trim();
+    if (t.type === 'expense') {
+      return (
+        cat.includes('מאפייה') ||
+        cat.includes('מאפיה') ||
+        notes.includes('[מאפייה]')
+      );
+    }
+    return false;
+  };
+
+  for (const t of transactions || []) {
+    if (!isBakeryPaymentTx(t)) continue;
+    const amt = round2(Number(t.amount) || 0);
+    if (amt <= 0) continue;
+    const dt = t.date || t.friday_date || '';
+    rawEntries.push({
+      id: `bakery-tx-${t.id}`,
+      date: dt,
+      fridayDate: t.friday_date || null,
+      sortKey: `${dt}|2|${String(t.id).padStart(8, '0')}`,
+      kind: 'payment',
+      label: t.notes || t.category || 'תשלום למאפייה',
+      sublabel: t.category,
+      amount: amt,
+      tx: t,
+    });
+  }
+
+  rawEntries.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+
+  let running = 0;
+  let totalCharges = 0;
+  let totalPaid = 0;
+  const entries: BakeryLedgerEntry[] = rawEntries.map(({ sortKey: _s, ...r }) => {
+    if (r.kind === 'charge') {
+      totalCharges = round2(totalCharges + r.amount);
+      running = round2(running + r.amount);
+    } else {
+      totalPaid = round2(totalPaid + r.amount);
+      running = round2(running - r.amount);
+    }
+    return { ...r, runningBalance: running };
+  });
+
+  return {
+    totalCharges,
+    totalPaid,
+    openBalance: round2(totalCharges - totalPaid),
+    entries: entries.reverse(), // חדש למעלה עם יתרה מצטברת כרונולוגית
+  };
+}

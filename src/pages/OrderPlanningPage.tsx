@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { downloadCsv } from '../lib/csvExport';
-import { formatFridayLabel, formatILS } from '../lib/format';
+import { formatFridayLabel, formatILS, getFridayTimeframeStyle } from '../lib/format';
 import { buildWhatsAppShareUrl, formatProductionWhatsApp } from '../lib/whatsappFormat';
 import { loadFridayOps } from '../lib/stallOpsStore';
 import { useFriday } from '../context/FridayContext';
@@ -291,8 +291,15 @@ export function OrderPlanningPage() {
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const timeframeStyle = getFridayTimeframeStyle(fridayDate);
+
   return (
-    <div className="space-y-5">
+    <div className={`space-y-5 transition-colors ${timeframeStyle.containerCls}`}>
+      {timeframeStyle.bannerText && (
+        <div className={`px-3.5 py-2 rounded-2xl border text-xs font-extrabold ${timeframeStyle.bannerCls}`}>
+          📅 {timeframeStyle.bannerText}
+        </div>
+      )}
       {/* כותרת ופעולות */}
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
         <div>
@@ -333,8 +340,17 @@ export function OrderPlanningPage() {
               )
             }
           />
-          <FridaySelector value={fridayDate} onChange={setFridayDate} label="שישי:" />
-          <FridaySelector value={refFridayDate} onChange={setRefFridayDate} label="השווה לשישי:" />
+          <FridaySelector value={fridayDate} onChange={setFridayDate} />
+          <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white border border-[#E8D5BE] text-[11px] font-bold text-slate-700">
+            <span>השוואה:</span>
+            <input
+              type="date"
+              dir="ltr"
+              value={refFridayDate}
+              onChange={(e) => setRefFridayDate(e.target.value)}
+              className="bg-transparent text-xs font-extrabold tabular-nums focus:outline-none"
+            />
+          </label>
           <button
             type="button"
             onClick={() => setAddCatalogOpen((v) => !v)}

@@ -25,6 +25,7 @@ import {
 } from '../lib/format';
 import { downloadCsv } from '../lib/csvExport';
 import { ReportExportBar } from '../components/ReportExportBar';
+import { BakeryLedgerModal } from '../components/BakeryLedgerModal';
 import { useFriday } from '../context/FridayContext';
 import { useContactDrawer } from '../context/ContactDrawerContext';
 import { loadAllCashRegisters } from '../lib/cashRegisterStore';
@@ -138,6 +139,7 @@ export function FinancePage() {
   // אישור מחיקת תנועה / הוצאה קבועה ללא window.confirm
   const [deleteTxId, setDeleteTxId] = useState<number | null>(null);
   const [deleteFixedId, setDeleteFixedId] = useState<number | null>(null);
+  const [bakeryLedgerOpen, setBakeryLedgerOpen] = useState(false);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -661,6 +663,13 @@ export function FinancePage() {
           >
             <Plus className="w-4 h-4" />
             <span>+ הזן הוצאה חודשית</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setBakeryLedgerOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 font-extrabold text-xs shadow-sm"
+          >
+            <span>🥖 כרטסת מאפייה</span>
           </button>
           <ReportExportBar
             title="דוח כספים וביצועים"
@@ -1392,6 +1401,11 @@ export function FinancePage() {
           </div>
         </div>
       )}
+      <BakeryLedgerModal
+        open={bakeryLedgerOpen}
+        onClose={() => setBakeryLedgerOpen(false)}
+        onDataChanged={() => void loadAll()}
+      />
     </div>
   );
 }

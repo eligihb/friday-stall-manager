@@ -327,6 +327,14 @@ export interface WasteLogResponse {
   total_waste_cost: number;
 }
 
+export interface BakeryProfile {
+  bakeryName: string;
+  contactName: string;
+  phone: string;
+  address: string;
+  paymentTerms: string;
+}
+
 export interface BusinessSettings {
   business_name: string;
   business_address?: string;
@@ -335,6 +343,7 @@ export interface BusinessSettings {
   default_delivery_fee: number;
   free_delivery_threshold?: number;
   whatsapp_footer: string;
+  bakeryProfile?: BakeryProfile;
 }
 
 export interface PaymentBucket {

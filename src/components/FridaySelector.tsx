@@ -36,10 +36,11 @@ function snapToNearestFriday(isoDate: string): string {
 function formatDayPillLabel(isoDate: string): string {
   if (!isoDate) return 'כל התאריכים';
   const dow = getDayOfWeek(isoDate);
-  const short = formatShortFriday(isoDate); // DD/MM
-  if (dow === 5) return `יום שישי ${short}`;
+  const parts = isoDate.slice(0, 10).split('-');
+  const ddMm = parts.length === 3 ? `${parts[2]}/${parts[1]}` : formatShortFriday(isoDate);
+  if (dow === 5) return `יום שישי, ${ddMm}`;
   const dayNames = ['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'שבת'];
-  return `יום ${dayNames[dow]} ${short}`;
+  return `יום ${dayNames[dow]}, ${ddMm}`;
 }
 
 export function FridaySelector({
