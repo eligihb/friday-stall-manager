@@ -166,52 +166,60 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
 
   return (
     <div className="max-w-3xl mx-auto space-y-4">
-      {/* כותרת עליונה נקייה + בורר שבוע + רענון */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
+      {/* כותרת עליונה נקייה + אייקון רענן משמאל */}
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
           <h1 className="text-xl font-extrabold text-slate-900">מסך ניהול ראשי</h1>
-          <p className="text-xs text-slate-500">{formatFridayLabel(fridayDate)}</p>
+          <div className="flex items-center gap-1.5">
+            {futureOrders.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFridayDate(futureOrders[0].friday_date);
+                  onNavigate('customer-orders');
+                }}
+                className="inline-flex items-center gap-1 px-2.5 h-9 rounded-xl bg-purple-50 hover:bg-purple-100 border border-purple-300 text-purple-900 text-[11px] font-extrabold"
+                title={`לחץ לצפייה בהזמנה העתידית הקרובה (${formatFridayLabel(futureOrders[0].friday_date)})`}
+              >
+                <span>📅 עתידיות: {futureOrders.length}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={refreshing}
+              onClick={handleRefresh}
+              className="w-9 h-9 rounded-xl bg-white border border-[#E8D5BE] hover:bg-[#FAF6F0] text-slate-600 disabled:opacity-50 inline-flex items-center justify-center shrink-0"
+              title="רענן מהענן"
+              aria-label="רענן מהענן"
+            >
+              <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
         </div>
-        <div className="flex items-center gap-2 flex-wrap">
+
+        {/* בורר תאריך אחד בלבד — רוחב מלא וממורכז */}
+        <div className="w-full flex justify-center bg-white rounded-2xl border border-[#E8D5BE] px-3 py-2 shadow-sm">
+          <FridaySelector value={fridayDate} onChange={setFridayDate} />
+        </div>
+
+        {/* שורת פעולות סימטרית 2×1 — עיצוב נקי ואחיד */}
+        <div className="grid grid-cols-2 gap-2 w-full">
           <button
             type="button"
             onClick={() => onNavigate('eliyah-handoff')}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold"
+            className="h-10 w-full px-3 rounded-xl bg-white hover:bg-[#FAF6F0] border border-[#E8D5BE] text-slate-800 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm transition-colors"
           >
-            <Send className="w-3.5 h-3.5" />
-            <span>העברת לקוחות לאליה</span>
+            <Send className="w-3.5 h-3.5 text-[#C85A17] shrink-0" />
+            <span className="truncate">העברת לקוחות לאליה</span>
           </button>
           <button
             type="button"
             onClick={() => setWaShareOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#25D366] hover:bg-[#1EB958] text-white text-xs font-extrabold"
+            className="h-10 w-full px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm transition-colors"
           >
-            <Share2 className="w-3.5 h-3.5" />
-            <span>שתף לוואטסאפ</span>
+            <Share2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+            <span className="truncate">שתף לוואטסאפ</span>
           </button>
-          <button
-            type="button"
-            disabled={refreshing}
-            onClick={handleRefresh}
-            className="p-2 rounded-xl bg-white border border-[#E8D5BE] hover:bg-[#FAF6F0] text-slate-600 disabled:opacity-50"
-            title="רענן מהענן"
-          >
-            <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
-          </button>
-          <FridaySelector value={fridayDate} onChange={setFridayDate} />
-          {futureOrders.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                setFridayDate(futureOrders[0].friday_date);
-                onNavigate('customer-orders');
-              }}
-              className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-purple-50 hover:bg-purple-100 border border-purple-300 text-purple-900 text-xs font-extrabold"
-              title={`לחץ לצפייה בהזמנה העתידית הקרובה (${formatFridayLabel(futureOrders[0].friday_date)})`}
-            >
-              <span>📅 הזמנות עתידיות: {futureOrders.length}</span>
-            </button>
-          )}
         </div>
       </div>
 
@@ -273,16 +281,6 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
           </div>
         </button>
       </div>
-
-      {/* כפתור ראשי אחד בלבד: + הזמנה חדשה */}
-      <button
-        type="button"
-        onClick={() => setNewOrderOpen(true)}
-        className="w-full py-3.5 px-5 rounded-2xl bg-[#C85A17] hover:bg-[#A9440F] text-white font-extrabold text-base flex items-center justify-center gap-2 shadow-sm active:scale-[0.99] transition-all"
-      >
-        <Plus className="w-5 h-5" />
-        <span>+ הזמנה חדשה</span>
-      </button>
 
       {/* כרטיסי סיכום ויזואליים (KPIs) לשישי הקרוב */}
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 tabular-nums">

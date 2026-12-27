@@ -484,7 +484,7 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
               </div>
               <div className="min-w-0 py-0.5">
                 <div className="flex items-center gap-1.5 flex-nowrap">
-                  <span className="font-serif font-bold text-sm sm:text-base leading-snug truncate">
+                  <span className="font-serif font-bold text-sm leading-snug whitespace-nowrap">
                     {isAdmin ? TAB_TITLES[activeTab] : APP_BRAND_NAME}
                   </span>
                   <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-white/15 text-amber-300 tabular-nums shrink-0 leading-none">
@@ -527,15 +527,17 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
                       <span>{Math.max(1, onlineUsers.length)} מחוברים</span>
                     </button>
                   )}
-                  <span
-                    className={`px-1.5 py-0.5 rounded-full text-[9px] font-extrabold shrink-0 ${
-                      isSuperAdmin
-                        ? 'bg-amber-500/20 text-amber-300'
-                        : 'bg-sky-500/25 text-sky-200'
-                    }`}
-                  >
-                    {ROLE_LABELS[user.role]}
-                  </span>
+                  {user.name.trim() !== ROLE_LABELS[user.role] && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full text-[9px] font-extrabold shrink-0 ${
+                        isSuperAdmin
+                          ? 'bg-amber-500/20 text-amber-300'
+                          : 'bg-sky-500/25 text-sky-200'
+                      }`}
+                    >
+                      {ROLE_LABELS[user.role]}
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
@@ -563,33 +565,6 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
                   className="!bg-white/10 hover:!bg-white/20 !border-white/15 !text-amber-300"
                 />
               )}
-              {isAdmin && (() => {
-                const parts = fridayDate.slice(0, 10).split('-');
-                const ddMm = parts.length === 3 ? `${parts[2]}/${parts[1]}` : fridayDate;
-                return (
-                  <label className="relative inline-flex items-center gap-1.5 bg-white/10 border border-white/15 rounded-xl px-2.5 py-1.5 min-h-[38px] font-bold text-amber-100 whitespace-nowrap shrink-0">
-                    <Calendar className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                    <span className="text-xs font-extrabold whitespace-nowrap">
-                      יום שישי{' '}
-                      <span dir="ltr" className="inline-block tabular-nums">
-                        {ddMm}
-                      </span>
-                    </span>
-                    <select
-                      value={fridayDate}
-                      onChange={(e) => setFridayDate(e.target.value)}
-                      aria-label="בחירת יום שישי"
-                      className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                    >
-                      {fridayOptions.map((f) => (
-                        <option key={f} value={f} className="text-slate-900">
-                          {formatShortFriday(f)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                );
-              })()}
 
               {!isAdmin && (
                 <button
