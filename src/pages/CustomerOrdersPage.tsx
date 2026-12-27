@@ -89,6 +89,10 @@ export function CustomerOrdersPage() {
   });
   const [viewOrder, setViewOrder] = useState<Order | null>(null);
   const [activeBundleKey, setActiveBundleKey] = useState<string | null>(null);
+  const [summaryModalKind, setSummaryModalKind] = useState<'total' | 'paid' | 'unpaid' | null>(null);
+  const [bulkSelectMode, setBulkSelectMode] = useState(false);
+  const [selectedOrderIds, setSelectedOrderIds] = useState<number[]>([]);
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [viewMode, setViewMode] = useState<'list' | 'cards'>('list');
   const [quickAdminOpen, setQuickAdminOpen] = useState(false);
   const [quickAdminPresetCustomer, setQuickAdminPresetCustomer] = useState<User | null>(null);
@@ -331,6 +335,153 @@ export function CustomerOrdersPage() {
     allNonAdminUsers,
     sortBy,
   ]);
+
+  // קיבוץ משותף של אגדי הזמנות (כולל #1..#10, bundle_id, תבנית חוזרת, או משלם מסובסד) עבור גם "רשימה" וגם "בלוקים"
+  const groupedDisplay = useMemo(() => {
+    const stripSerial = (name: string) =>
+      String(name || '')
+        .replace(/\s*(?:#\d+|—\s*.+)$/, '')
+        .trim();
+
+    const getBucketMeta = (o: Order): { key: string; name: string } | null => {
+      if (o.status === 'cancelled' || o.status === 'deleted_by_vendor') return null;
+      if (o.bundle_id) {
+        return {
+          key: `b:${o.bundle_id}`,
+          name: o.bundle_name || stripSerial(o.recipient_name) || 'אגד הזמנות',
+        };
+      }
+      const tpl = String(o.recurring_template_id || '');
+      if (tpl.startsWith('pr2:')) {
+        const parts = tpl.split(':');
+        if (parts.length >= 3) {
+          return {
+            key: `pr2:${parts[1]}:${o.friday_date}`,
+            name: stripSerial(o.recipient_name) || 'אגד מארזים',
+          };
+        }
+      }
+      if (tpl.startsWith('kollel-')) {
+        return {
+          key: `kollel:${o.friday_date}:${o.payer_id || o.payer_name || 'kollel'}`,
+          name: 'כולל',
+        };
+      }
+      const serialMatch = String(o.recipient_name || '').trim().match(/^(.+?)\s*#\d+$/);
+      if (serialMatch && serialMatch[1].trim()) {
+        const prefix = serialMatch[1].trim();
+        return {
+          key: `ser:${o.friday_date}:${o.payer_id || o.user_id || ''}:${prefix}`,
+          name: prefix,
+        };
+      }
+      if (o.order_type === 'charity' && (o.payer_id || o.payer_name)) {
+        return {
+          key: `c:${o.friday_date}:${o.payer_id || o.payer_name}`,
+          name: o.payer_name ? `אגד מארזים — ${o.payer_name}` : 'אגד הזמנות',
+        };
+      }
+      return null;
+    };
+
+    const buckets = new Map<string, { name: string; orders: Order[] }>();
+    for (const o of filteredOrders) {
+      const meta = getBucketMeta(o);
+      if (!meta) continue;
+      const existing = buckets.get(meta.key);
+      if (existing) existing.orders.push(o);
+      else buckets.set(meta.key, { name: meta.name, orders: [o] });
+    }
+
+    const renderedBundles = new Set<string>();
+    const bundleMap = new Map<string, OrderBundleGroup>();
+    const entries: Array<
+      { type: 'single'; order: Order } | { type: 'bundle'; group: OrderBundleGroup }
+    > = [];
+
+    for (const o of filteredOrders) {
+      const meta = getBucketMeta(o);
+      const bucket = meta ? buckets.get(meta.key) : undefined;
+      if (meta && bucket && bucket.orders.length >= 2) {
+        if (renderedBundles.has(meta.key)) continue;
+        renderedBundles.add(meta.key);
+        const totalAmt = bucket.orders.reduce((sum, item) => {
+          if (item.order_type === 'charity') {
+            const subAmt =
+              item.total_subsidy_amount ??
+              (item.items || []).reduce(
+                (s, it) => s + it.quantity * (it.cost_price_snapshot ?? it.unit_price_snapshot),
+                0
+              );
+            return sum + subAmt;
+          }
+          return sum + computeEffectiveOrderTotal(item);
+        }, 0);
+        const deliveredCount = bucket.orders.filter((x) => x.status === 'delivered').length;
+        const first = bucket.orders[0];
+        const group: OrderBundleGroup = {
+          bundleKey: meta.key,
+          bundleName: bucket.name,
+          payerName: first.payer_name || first.user_name || 'משלם מרוכז',
+          fridayDate: first.friday_date,
+          orders: bucket.orders,
+          totalAmount: Math.round(totalAmt * 100) / 100,
+          deliveredCount,
+        };
+        bundleMap.set(meta.key, group);
+        entries.push({ type: 'bundle', group });
+      } else {
+        entries.push({ type: 'single', order: o });
+      }
+    }
+
+    return { entries, bundleMap };
+  }, [filteredOrders]);
+
+  const toggleOrderIdsSelection = (ids: number[]) => {
+    setSelectedOrderIds((prev) => {
+      const allPresent = ids.every((id) => prev.includes(id));
+      if (allPresent) return prev.filter((id) => !ids.includes(id));
+      return Array.from(new Set([...prev, ...ids]));
+    });
+  };
+
+  const handleBulkStatusApply = async (nextStatus: OrderStatus, explicitOrders?: Order[]) => {
+    const targets =
+      explicitOrders ||
+      filteredOrders.filter((o) => selectedOrderIds.includes(o.id));
+    if (targets.length === 0) return;
+    setBulkBusy(true);
+    try {
+      for (const ord of targets) {
+        await handleCycleStatus(ord, nextStatus);
+      }
+      if (!explicitOrders) {
+        setSelectedOrderIds([]);
+        setBulkSelectMode(false);
+      }
+      setSaveToast(`✓ עודכן סטטוס ל-${targets.length} הזמנות (${ORDER_STATUS_LABELS[nextStatus]})`);
+      window.setTimeout(() => setSaveToast(''), 3000);
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleQuickMarkPaid = async (ord: Order) => {
+    const effTotal = computeEffectiveOrderTotal(ord);
+    if (effTotal <= 0) return;
+    try {
+      await apiFetch(`/api/orders/${ord.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ paid_amount: effTotal }),
+      });
+      await loadData();
+      setSaveToast(`✓ הזמנה #${ord.id} סומנה כשולמה (${formatILS(effTotal)})`);
+      window.setTimeout(() => setSaveToast(''), 3000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה בעדכון התשלום');
+    }
+  };
 
   const quickVisibleCustomers = useMemo(() => {
     const base = quickCustSearch.trim()
@@ -891,26 +1042,47 @@ export function CustomerOrdersPage() {
         </div>
       )}
 
-      {/* כרטיסי סיכום */}
+      {/* כרטיסי סיכום לחיצים: סה״כ | שולם | לגבייה */}
       <div className="grid grid-cols-3 gap-2.5 sm:gap-3 tabular-nums">
-        <div className="bg-white rounded-2xl p-3 sm:p-4 border border-[#E8D5BE]/80 shadow-soft">
-          <div className="text-[11px] font-semibold text-slate-500">סה״כ</div>
+        <button
+          type="button"
+          onClick={() => setSummaryModalKind('total')}
+          className="text-right bg-white hover:bg-[#FFFBF7] rounded-2xl p-3 sm:p-4 border border-[#E8D5BE]/80 hover:border-[#C85A17]/60 shadow-soft transition-all active:scale-[0.98] cursor-pointer"
+        >
+          <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-slate-500">
+            <span>סה״כ</span>
+            <span className="text-[10px] text-slate-400">פירוט ↗</span>
+          </div>
           <div className="text-base sm:text-xl font-extrabold text-slate-900 mt-0.5">
             {formatILS(totals.totalAmount)}
           </div>
-        </div>
-        <div className="bg-white rounded-2xl p-3 sm:p-4 border border-[#E8D5BE]/80 shadow-soft">
-          <div className="text-[11px] font-semibold text-slate-500">שולם</div>
+        </button>
+        <button
+          type="button"
+          onClick={() => setSummaryModalKind('paid')}
+          className="text-right bg-white hover:bg-emerald-50/40 rounded-2xl p-3 sm:p-4 border border-[#E8D5BE]/80 hover:border-emerald-300 shadow-soft transition-all active:scale-[0.98] cursor-pointer"
+        >
+          <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-slate-500">
+            <span>שולם</span>
+            <span className="text-[10px] text-emerald-600/70">פירוט ↗</span>
+          </div>
           <div className="text-base sm:text-xl font-extrabold text-emerald-700 mt-0.5">
             {formatILS(totals.totalPaid)}
           </div>
-        </div>
-        <div className="bg-white rounded-2xl p-3 sm:p-4 border border-[#E8D5BE]/80 shadow-soft">
-          <div className="text-[11px] font-semibold text-slate-500">לגבייה</div>
+        </button>
+        <button
+          type="button"
+          onClick={() => setSummaryModalKind('unpaid')}
+          className="text-right bg-white hover:bg-red-50/40 rounded-2xl p-3 sm:p-4 border border-[#E8D5BE]/80 hover:border-red-300 shadow-soft transition-all active:scale-[0.98] cursor-pointer"
+        >
+          <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-slate-500">
+            <span>לגבייה</span>
+            <span className="text-[10px] text-red-500/80">גבייה ↗</span>
+          </div>
           <div className="text-base sm:text-xl font-extrabold text-red-700 mt-0.5">
             {formatILS(totals.unpaid)}
           </div>
-        </div>
+        </button>
       </div>
 
       {/* סרגל סינון קומפקטי ונקי + מתג תצוגת רשימה / בלוקים */}
@@ -978,6 +1150,39 @@ export function CustomerOrdersPage() {
         {/* שורת כלים משנית דקה: סטטוס משלוח, מיון, רענון ענן וניקוי */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F1E6D8]">
           <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setBulkSelectMode((v) => {
+                  if (v) setSelectedOrderIds([]);
+                  return !v;
+                });
+              }}
+              className={`px-2.5 py-1 rounded-lg border text-xs font-extrabold transition-colors ${
+                bulkSelectMode
+                  ? 'bg-[#1E242B] text-white border-[#1E242B]'
+                  : 'bg-[#FAF6F0] border-[#E8D5BE] text-slate-700 hover:bg-[#FFF7ED]'
+              }`}
+            >
+              {bulkSelectMode ? 'סיום בחירה' : 'בחירה מרובה'}
+            </button>
+            {bulkSelectMode && (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelectedOrderIds(
+                      selectedOrderIds.length === filteredOrders.length
+                        ? []
+                        : filteredOrders.map((o) => o.id)
+                    )
+                  }
+                  className="px-2 py-1 rounded-lg bg-white border border-[#E8D5BE] text-xs font-bold text-slate-700"
+                >
+                  {selectedOrderIds.length === filteredOrders.length ? 'נקה' : 'סמן הכל'}
+                </button>
+              </>
+            )}
             {quickFilter !== 'deleted' && (
               <select
                 value={statusFilter}
@@ -1044,166 +1249,115 @@ export function CustomerOrdersPage() {
           <div className="bg-white rounded-2xl p-10 text-center text-slate-500 border border-[#E8D5BE]">
             לא נמצאו הזמנות לפי הסינון הנבחר.
           </div>
-        ) : (() => {
-          // קיבוץ הזמנות באותו אגד (bundle_id או מארזי משלם מסובסד באותו שישי) לכרטיס אגד אחד נקי
-          const bundleBuckets = new Map<string, Order[]>();
-          const getBucketKey = (o: Order): string | null => {
-            if (o.status === 'cancelled' || o.status === 'deleted_by_vendor') return null;
-            if (o.bundle_id) return `b:${o.bundle_id}`;
-            if (o.order_type === 'charity' && (o.payer_id || o.payer_name)) {
-              return `c:${o.friday_date}:${o.payer_id || o.payer_name}`;
-            }
-            return null;
-          };
-          for (const o of filteredOrders) {
-            const k = getBucketKey(o);
-            if (!k) continue;
-            const list = bundleBuckets.get(k) || [];
-            list.push(o);
-            bundleBuckets.set(k, list);
-          }
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+            {groupedDisplay.entries.map((entry) => {
+              if (entry.type === 'single') {
+                const o = entry.order;
+                const isChecked = selectedOrderIds.includes(o.id);
+                return (
+                  <div key={o.id} className="relative">
+                    {bulkSelectMode && (
+                      <div
+                        className="absolute top-3 left-3 z-10 bg-white/95 rounded-lg p-1 shadow border border-[#E8D5BE]"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => toggleOrderIdsSelection([o.id])}
+                          className="w-4 h-4 accent-[#C85A17] cursor-pointer"
+                        />
+                      </div>
+                    )}
+                    <OrderCard
+                      order={o}
+                      bizSettings={bizSettings}
+                      showFridayDate={!fridayDate || quickFilter === 'deleted'}
+                      onCycleStatus={handleCycleStatus}
+                      onQuickPay={(ord) => setPayOrder(ord)}
+                      onEdit={openEditModal}
+                      onDelete={handleDelete}
+                      onPermanentDelete={handlePermanentDelete}
+                      onOpenLedger={openCustomerLedger}
+                    />
+                  </div>
+                );
+              }
+              const g = entry.group;
+              const groupIds = g.orders.map((x) => x.id);
+              const allGroupChecked = groupIds.every((id) => selectedOrderIds.includes(id));
+              const pct = Math.round((g.deliveredCount / Math.max(1, g.orders.length)) * 100);
+              const allDone = g.deliveredCount === g.orders.length;
+              return (
+                <div
+                  key={g.bundleKey}
+                  onClick={() => setActiveBundleKey(g.bundleKey)}
+                  className={`cursor-pointer text-right rounded-2xl border-2 p-4 bg-white shadow-sm hover:shadow-md transition-all space-y-2.5 ${
+                    allDone ? 'border-emerald-300' : 'border-purple-300'
+                  } ${allGroupChecked && bulkSelectMode ? 'ring-2 ring-[#C85A17]' : ''}`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2 min-w-0">
+                      {bulkSelectMode && (
+                        <input
+                          type="checkbox"
+                          checked={allGroupChecked}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={() => toggleOrderIdsSelection(groupIds)}
+                          className="w-4 h-4 mt-1 accent-[#C85A17] shrink-0 cursor-pointer"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="px-2 py-0.5 rounded-full bg-purple-100 text-purple-900 text-[10px] font-extrabold">
+                            אגד הזמנות · {g.orders.length} מארזים
+                          </span>
+                          <span className="text-[11px] font-bold text-slate-500">
+                            {formatFridayLabel(g.fridayDate)}
+                          </span>
+                        </div>
+                        <div className="font-extrabold text-base text-slate-900 mt-1 truncate">
+                          {g.bundleName} ({g.orders.length} מארזים)
+                        </div>
+                        <div className="text-xs text-slate-500">משלם: {g.payerName}</div>
+                      </div>
+                    </div>
+                    <div className="text-left shrink-0 tabular-nums">
+                      <div className="text-base font-extrabold text-slate-900">
+                        {formatILS(g.totalAmount)}
+                      </div>
+                      <div className="text-[11px] font-bold text-emerald-700">
+                        נמסרו {g.deliveredCount}/{g.orders.length}
+                      </div>
+                    </div>
+                  </div>
 
-          const renderedBundles = new Set<string>();
-          const bundleMap = new Map<string, OrderBundleGroup>();
-          const cardsToRender: Array<
-            { type: 'single'; order: Order } | { type: 'bundle'; group: OrderBundleGroup }
-          > = [];
-
-          for (const o of filteredOrders) {
-            const k = getBucketKey(o);
-            const bucket = k ? bundleBuckets.get(k) : undefined;
-            if (k && bucket && bucket.length >= 2) {
-              if (renderedBundles.has(k)) continue;
-              renderedBundles.add(k);
-              const totalAmt = bucket.reduce((sum, item) => {
-                if (item.order_type === 'charity') {
-                  const subAmt =
-                    item.total_subsidy_amount ??
-                    (item.items || []).reduce(
-                      (s, it) => s + it.quantity * (it.cost_price_snapshot ?? it.unit_price_snapshot),
-                      0
-                    );
-                  return sum + subAmt;
-                }
-                return sum + computeEffectiveOrderTotal(item);
-              }, 0);
-              const deliveredCount = bucket.filter((x) => x.status === 'delivered').length;
-              const first = bucket[0];
-              const group: OrderBundleGroup = {
-                bundleKey: k,
-                bundleName:
-                  first.bundle_name ||
-                  (first.payer_name ? `אגד מארזים — ${first.payer_name}` : 'אגד הזמנות'),
-                payerName: first.payer_name || first.user_name || 'משלם מרוכז',
-                fridayDate: first.friday_date,
-                orders: bucket,
-                totalAmount: Math.round(totalAmt * 100) / 100,
-                deliveredCount,
-              };
-              bundleMap.set(k, group);
-              cardsToRender.push({ type: 'bundle', group });
-            } else {
-              cardsToRender.push({ type: 'single', order: o });
-            }
-          }
-
-          const openBundle = activeBundleKey ? bundleMap.get(activeBundleKey) || null : null;
-
-          return (
-            <>
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
-                {cardsToRender.map((entry) => {
-                  if (entry.type === 'single') {
-                    const o = entry.order;
-                    return (
-                      <OrderCard
-                        key={o.id}
-                        order={o}
-                        bizSettings={bizSettings}
-                        showFridayDate={!fridayDate || quickFilter === 'deleted'}
-                        onCycleStatus={handleCycleStatus}
-                        onQuickPay={(ord) => setPayOrder(ord)}
-                        onEdit={openEditModal}
-                        onDelete={handleDelete}
-                        onPermanentDelete={handlePermanentDelete}
-                        onOpenLedger={openCustomerLedger}
+                  <div className="space-y-1">
+                    <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all ${
+                          allDone ? 'bg-emerald-500' : 'bg-purple-600'
+                        }`}
+                        style={{ width: `${Math.max(8, pct)}%` }}
                       />
-                    );
-                  }
-                  const g = entry.group;
-                  const pct = Math.round((g.deliveredCount / Math.max(1, g.orders.length)) * 100);
-                  const allDone = g.deliveredCount === g.orders.length;
-                  return (
-                    <button
-                      key={g.bundleKey}
-                      type="button"
-                      onClick={() => setActiveBundleKey(g.bundleKey)}
-                      className={`text-right rounded-2xl border-2 p-4 bg-white shadow-sm hover:shadow-md transition-all space-y-2.5 ${
-                        allDone ? 'border-emerald-300' : 'border-purple-300'
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="px-2 py-0.5 rounded-full bg-purple-100 text-purple-900 text-[10px] font-extrabold">
-                              אגד הזמנות · {g.orders.length} מארזים
-                            </span>
-                            <span className="text-[11px] font-bold text-slate-500">
-                              {formatFridayLabel(g.fridayDate)}
-                            </span>
-                          </div>
-                          <div className="font-extrabold text-base text-slate-900 mt-1 truncate">
-                            {g.bundleName}
-                          </div>
-                          <div className="text-xs text-slate-500">משלם: {g.payerName}</div>
-                        </div>
-                        <div className="text-left shrink-0 tabular-nums">
-                          <div className="text-base font-extrabold text-slate-900">
-                            {formatILS(g.totalAmount)}
-                          </div>
-                          <div className="text-[11px] font-bold text-emerald-700">
-                            נמסרו {g.deliveredCount}/{g.orders.length}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="space-y-1">
-                        <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
-                          <div
-                            className={`h-full rounded-full transition-all ${
-                              allDone ? 'bg-emerald-500' : 'bg-purple-600'
-                            }`}
-                            style={{ width: `${Math.max(8, pct)}%` }}
-                          />
-                        </div>
-                        <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
-                          <span>לחץ לפתיחת כל תתי-ההזמנות באגד</span>
-                          <span className="tabular-nums">{pct}%</span>
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <BundleOrdersModal
-                bundle={openBundle}
-                onClose={() => setActiveBundleKey(null)}
-                onCycleStatus={handleCycleStatus}
-                onEditOrder={openEditModal}
-                onMarkAllDelivered={async (ordsToDeliver) => {
-                  for (const ord of ordsToDeliver) {
-                    await handleCycleStatus(ord, 'delivered');
-                  }
-                }}
-              />
-            </>
-          );
-        })()
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
+                      <span>לחץ לפתיחת כל תתי-ההזמנות באגד</span>
+                      <span className="tabular-nums">{pct}%</span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )
       ) : (
         <div className="bg-white rounded-2xl border border-[#E8D5BE] overflow-hidden">
           <div className="px-3.5 py-2 bg-[#FAF6F0] border-b border-[#E8D5BE] flex items-center justify-between text-xs font-bold text-slate-600 tabular-nums">
-            <span>{filteredOrders.length} הזמנות בתצוגה</span>
+            <span>
+              {groupedDisplay.entries.length} שורות ({filteredOrders.length} הזמנות)
+            </span>
             <span>{consolidatedSummary.totalUnits} יחידות פעילות</span>
           </div>
 
@@ -1213,7 +1367,81 @@ export function CustomerOrdersPage() {
             </div>
           ) : (
             <div className="divide-y divide-[#F1E6D8]">
-              {filteredOrders.map((o) => {
+              {groupedDisplay.entries.map((entry) => {
+                if (entry.type === 'bundle') {
+                  const g = entry.group;
+                  const groupIds = g.orders.map((x) => x.id);
+                  const allGroupChecked = groupIds.every((id) => selectedOrderIds.includes(id));
+                  const pct = Math.round((g.deliveredCount / Math.max(1, g.orders.length)) * 100);
+                  const allDone = g.deliveredCount === g.orders.length;
+                  const hasRecurring = g.orders.some((x) => isRecurringOrder(x));
+
+                  return (
+                    <div
+                      key={g.bundleKey}
+                      onClick={() => setActiveBundleKey(g.bundleKey)}
+                      className={`px-3.5 py-2.5 cursor-pointer transition-colors space-y-1.5 ${
+                        allDone ? 'bg-emerald-50/40 hover:bg-emerald-50/70' : 'bg-purple-50/40 hover:bg-purple-50/70'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          {bulkSelectMode && (
+                            <input
+                              type="checkbox"
+                              checked={allGroupChecked}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={() => toggleOrderIdsSelection(groupIds)}
+                              className="w-4 h-4 accent-[#C85A17] shrink-0 cursor-pointer"
+                            />
+                          )}
+                          <span className="px-2 py-0.5 rounded-full bg-purple-100 text-purple-900 text-[10px] font-extrabold shrink-0">
+                            אגד · {g.orders.length}
+                          </span>
+                          <span className="font-extrabold text-sm text-slate-900 truncate">
+                            {g.bundleName} ({g.orders.length} מארזים)
+                          </span>
+                        </div>
+                        <div className="font-extrabold text-sm text-slate-900 shrink-0 tabular-nums">
+                          {formatILS(g.totalAmount)}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 min-w-0 text-[11px] tabular-nums">
+                        <div className="flex items-center gap-1.5 flex-1 min-w-[90px]">
+                          <div className="flex-1 h-1.5 rounded-full bg-white/85 overflow-hidden border border-black/5">
+                            <div
+                              className={`h-full rounded-full transition-all duration-300 ${
+                                allDone ? 'bg-emerald-500' : 'bg-purple-600'
+                              }`}
+                              style={{ width: `${Math.max(10, pct)}%` }}
+                            />
+                          </div>
+                          <span className="font-extrabold text-[10px] text-slate-700 w-7 text-left shrink-0">
+                            {pct}%
+                          </span>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${
+                            allDone
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-purple-100 text-purple-900'
+                          }`}
+                        >
+                          נמסרו {g.deliveredCount}/{g.orders.length}
+                        </span>
+                        {hasRecurring && (
+                          <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-900 text-[10px] font-extrabold whitespace-nowrap shrink-0">
+                            מתחדשת אוטומטית
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                }
+
+                const o = entry.order;
+                const isChecked = selectedOrderIds.includes(o.id);
                 const effTotal = computeEffectiveOrderTotal(o);
                 const isInactive = o.status === 'cancelled' || o.status === 'deleted_by_vendor';
                 const prog = getOrderProgressMeta(o.status);
@@ -1229,6 +1457,15 @@ export function CustomerOrdersPage() {
                     {/* שורה 1: #מספר + שם הלקוח (רוחב מלא גמיש) | משמאל: סכום + כפתור מחיקה בלבד */}
                     <div className="flex items-center justify-between gap-2 min-w-0">
                       <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                        {bulkSelectMode && (
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={() => toggleOrderIdsSelection([o.id])}
+                            className="w-4 h-4 accent-[#C85A17] shrink-0 cursor-pointer"
+                          />
+                        )}
                         <span className="text-[11px] font-extrabold text-slate-500 tabular-nums shrink-0">
                           #{o.id}
                         </span>
@@ -1316,6 +1553,159 @@ export function CustomerOrdersPage() {
               )}
             </div>
           )}
+        </div>
+      )}
+
+      {/* תצוגת אגד הזמנות משותפת לתצוגת רשימה ובלוקים */}
+      <BundleOrdersModal
+        bundle={activeBundleKey ? groupedDisplay.bundleMap.get(activeBundleKey) || null : null}
+        onClose={() => setActiveBundleKey(null)}
+        onCycleStatus={handleCycleStatus}
+        onEditOrder={openEditModal}
+        onMarkAllDelivered={async (ordsToDeliver) => {
+          await handleBulkStatusApply('delivered', ordsToDeliver);
+        }}
+        onBulkStatusChange={async (ords, nextStatus) => {
+          await handleBulkStatusApply(nextStatus, ords);
+        }}
+      />
+
+      {/* מודאל פירוט כרטיסיות סיכום (לגבייה / שולם / סה״כ) עם תיעוד תשלום, סמן שולם ועריכת הזמנה */}
+      <BottomSheet
+        open={Boolean(summaryModalKind)}
+        onClose={() => setSummaryModalKind(null)}
+        title={
+          summaryModalKind === 'unpaid'
+            ? `פירוט לגבייה (${formatILS(totals.unpaid)})`
+            : summaryModalKind === 'paid'
+            ? `פירוט ששולם (${formatILS(totals.totalPaid)})`
+            : `פירוט כלל ההזמנות (${formatILS(totals.totalAmount)})`
+        }
+        maxWidthClass="md:max-w-xl"
+      >
+        {(() => {
+          const activeList = allTypesWeekOrders.filter(
+            (o) =>
+              o.status !== 'cancelled' &&
+              o.status !== 'deleted_by_vendor' &&
+              o.order_type !== 'charity'
+          );
+          const matching = activeList.filter((o) => {
+            const eff = computeEffectiveOrderTotal(o);
+            const paid = Number(o.paid_amount) || 0;
+            const rem = Math.max(0, eff - paid);
+            if (summaryModalKind === 'unpaid') return rem > 0.01;
+            if (summaryModalKind === 'paid') return paid > 0.01;
+            return true;
+          });
+
+          if (matching.length === 0) {
+            return (
+              <div className="p-8 text-center text-xs text-slate-400">
+                אין הזמנות בקטגוריה זו לשישי הנבחר.
+              </div>
+            );
+          }
+
+          return (
+            <div className="divide-y divide-[#F1E6D8] border border-[#E8D5BE] rounded-2xl overflow-hidden bg-white max-h-[65vh] overflow-y-auto">
+              {matching.map((o) => {
+                const eff = computeEffectiveOrderTotal(o);
+                const paid = Number(o.paid_amount) || 0;
+                const rem = Math.max(0, Math.round((eff - paid) * 100) / 100);
+                return (
+                  <div key={o.id} className="p-3 space-y-2 hover:bg-[#FDFBF7]">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap text-xs">
+                          <span className="font-extrabold text-slate-900">{o.recipient_name}</span>
+                          <span className="text-slate-400 tabular-nums">#{o.id}</span>
+                          <span className="px-1.5 py-0.5 rounded-full bg-[#FAF6F0] border border-[#E8D5BE] text-[10px] font-bold text-slate-700">
+                            {ORDER_STATUS_LABELS[o.status]}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                          סה״כ {formatILS(eff)} · שולם {formatILS(paid)}
+                          {rem > 0.01 && (
+                            <span className="text-red-600 font-extrabold"> · יתרה {formatILS(rem)}</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSummaryModalKind(null);
+                          setPayOrder(o);
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white text-[11px] font-extrabold"
+                      >
+                        תעד תשלום
+                      </button>
+                      {rem > 0.01 && (
+                        <button
+                          type="button"
+                          onClick={() => void handleQuickMarkPaid(o)}
+                          className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold"
+                        >
+                          סמן שולם
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSummaryModalKind(null);
+                          openEditModal(o);
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl border border-[#E8D5BE] bg-[#FAF6F0] hover:bg-[#F3E9DC] text-slate-800 text-[11px] font-bold"
+                      >
+                        ערוך הזמנה
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })()}
+      </BottomSheet>
+
+      {/* סרגל פעולה צף לשינוי סטטוס מרוכז (Bulk Status) */}
+      {selectedOrderIds.length > 0 && (
+        <div className="fixed bottom-20 left-3 right-3 z-40 max-w-2xl mx-auto bg-[#1E242B] text-white rounded-2xl shadow-xl border border-white/15 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-extrabold tabular-nums">
+              נבחרו {selectedOrderIds.length} הזמנות
+            </span>
+            <button
+              type="button"
+              onClick={() => setSelectedOrderIds([])}
+              className="text-[11px] text-slate-300 hover:text-white underline"
+            >
+              נקה
+            </button>
+          </div>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {(
+              [
+                ['pending', 'ממתין', 'bg-amber-500 hover:bg-amber-600 text-white'],
+                ['received', 'פעילה', 'bg-blue-600 hover:bg-blue-700 text-white'],
+                ['delivered', 'נמסר', 'bg-emerald-600 hover:bg-emerald-700 text-white'],
+                ['cancelled', 'מבוטלת', 'bg-red-600 hover:bg-red-700 text-white'],
+              ] as const
+            ).map(([st, lbl, cls]) => (
+              <button
+                key={st}
+                type="button"
+                disabled={bulkBusy}
+                onClick={() => void handleBulkStatusApply(st)}
+                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold disabled:opacity-50 transition-colors ${cls}`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
         </div>
       )}
 

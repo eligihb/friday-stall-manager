@@ -20,6 +20,7 @@ interface BundleOrdersModalProps {
   onCycleStatus: (order: Order, nextStatus: OrderStatus) => Promise<void> | void;
   onEditOrder: (order: Order) => void;
   onMarkAllDelivered: (orders: Order[]) => Promise<void>;
+  onBulkStatusChange?: (orders: Order[], nextStatus: OrderStatus) => Promise<void>;
 }
 
 export function BundleOrdersModal({
@@ -28,6 +29,7 @@ export function BundleOrdersModal({
   onCycleStatus,
   onEditOrder,
   onMarkAllDelivered,
+  onBulkStatusChange,
 }: BundleOrdersModalProps) {
   const [markingAll, setMarkingAll] = useState(false);
 
@@ -42,6 +44,16 @@ export function BundleOrdersModal({
     setMarkingAll(true);
     try {
       await onMarkAllDelivered(remainingToDeliver);
+    } finally {
+      setMarkingAll(false);
+    }
+  };
+
+  const handleAllStatus = async (nextStatus: OrderStatus) => {
+    if (!onBulkStatusChange) return;
+    setMarkingAll(true);
+    try {
+      await onBulkStatusChange(bundle.orders, nextStatus);
     } finally {
       setMarkingAll(false);
     }
@@ -89,6 +101,32 @@ export function BundleOrdersModal({
             </span>
           )}
         </div>
+
+        {/* שינוי סטטוס מהיר לכל האגד בלחיצה אחת */}
+        {onBulkStatusChange && (
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-[11px] font-bold text-slate-500">סטטוס לכל האגד:</span>
+            {(
+              [
+                ['pending', 'ממתין', 'bg-amber-50 text-amber-900 border-amber-200'],
+                ['received', 'פעילה / התקבל', 'bg-blue-50 text-blue-900 border-blue-200'],
+                ['ready', 'מוכן', 'bg-purple-50 text-purple-900 border-purple-200'],
+                ['delivered', 'נמסר', 'bg-emerald-50 text-emerald-900 border-emerald-200'],
+                ['cancelled', 'מבוטלת', 'bg-red-50 text-red-700 border-red-200'],
+              ] as const
+            ).map(([st, lbl, cls]) => (
+              <button
+                key={st}
+                type="button"
+                disabled={markingAll}
+                onClick={() => void handleAllStatus(st)}
+                className={`px-2.5 py-1 rounded-lg border text-[11px] font-extrabold disabled:opacity-50 ${cls}`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* רשימת תתי-ההזמנות באגד */}
         <div className="divide-y divide-[#F1E6D8] border border-[#E8D5BE] rounded-2xl overflow-hidden bg-white max-h-[60vh] overflow-y-auto">
