@@ -135,6 +135,8 @@ export interface OrderFinancialsResult {
   costAmount: number;
   paidAmount: number;
   openBalance: number;
+  /** עודף תשלום מעבר לסכום ההזמנה (עובר ב-FIFO להזמנה הבאה או ליתרת זכות בכרטסת) */
+  creditSurplus: number;
   isCharged: boolean;
 }
 
@@ -214,9 +216,9 @@ export function computeOrderFinancials(params: {
     }
   }
 
-  let paidAmount = 0;
+  let rawPaidAmount = 0;
   if (paidOverride !== undefined) {
-    paidAmount = round2(Math.max(0, paidOverride));
+    rawPaidAmount = round2(Math.max(0, paidOverride));
   } else if (transactions && transactions.length > 0) {
     const linked = transactions.filter(
       (t) =>
@@ -224,14 +226,17 @@ export function computeOrderFinancials(params: {
         (Number(t.order_id) === Number(order.id) || String(t.notes || '').includes(`#${order.id}`))
     );
     if (linked.length > 0) {
-      paidAmount = round2(linked.reduce((s, t) => s + (Number(t.amount) || 0), 0));
+      rawPaidAmount = round2(linked.reduce((s, t) => s + (Number(t.amount) || 0), 0));
     } else {
-      paidAmount = order.order_type === 'charity' ? 0 : round2(Math.max(0, Number(order.paid_amount) || 0));
+      rawPaidAmount = order.order_type === 'charity' ? 0 : round2(Math.max(0, Number(order.paid_amount) || 0));
     }
   } else {
-    paidAmount = order.order_type === 'charity' ? 0 : round2(Math.max(0, Number(order.paid_amount) || 0));
+    rawPaidAmount = order.order_type === 'charity' ? 0 : round2(Math.max(0, Number(order.paid_amount) || 0));
   }
 
+  // הקצאת תשלום להזמנה בודדת לעולם לא תעלה על billedAmount; העודף עובר ליתרת זכות / FIFO
+  const paidAmount = round2(Math.min(billedAmount, rawPaidAmount));
+  const creditSurplus = round2(Math.max(0, rawPaidAmount - billedAmount));
   const openBalance = isCharged ? round2(Math.max(0, billedAmount - paidAmount)) : 0;
 
   return {
@@ -239,6 +244,7 @@ export function computeOrderFinancials(params: {
     costAmount,
     paidAmount,
     openBalance,
+    creditSurplus,
     isCharged,
   };
 }
@@ -247,6 +253,8 @@ export interface UserLedgerResult {
   totalDebit: number;
   totalCredit: number;
   balance: number;
+  /** יתרת זכות עודפת בכרטסת (כשסה״כ תשלומים גדול מסה״כ החיובים) */
+  creditSurplus: number;
   paidByOrderId: Record<number, number>;
   openByOrderId: Record<number, number>;
   billedByOrderId: Record<number, number>;
@@ -433,6 +441,7 @@ export function computeUserLedger(params: {
     totalDebit,
     totalCredit,
     balance,
+    creditSurplus: round2(Math.max(0, balance)),
     paidByOrderId,
     openByOrderId,
     billedByOrderId,

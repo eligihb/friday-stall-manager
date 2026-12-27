@@ -318,7 +318,7 @@ function AppRouter() {
           {adminTab === 'customer-orders' && <CustomerOrdersPage />}
           {adminTab === 'supplier-orders' && <SupplierOrdersPage />}
           {adminTab === 'charity-orders' && <CharityOrdersPage />}
-          {adminTab === 'order-planning' && <OrderPlanningPage />}
+          {adminTab === 'order-planning' && <CashAndWastePage />}
           {adminTab === 'archive' && <PastOrdersArchivePage />}
           {adminTab === 'users' && <UsersPage />}
           {adminTab === 'products' && <ProductsCatalog />}

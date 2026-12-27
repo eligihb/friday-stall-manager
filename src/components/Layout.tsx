@@ -44,6 +44,7 @@ import {
   type CloudSyncStatusSnapshot,
 } from '../lib/supabaseSync';
 import { BottomSheet } from './BottomSheet';
+import { IconTooltipButton } from './ui/IconTooltipButton';
 import { OrderDrawer } from './OrderDrawer';
 
 export type AdminTab =
@@ -76,7 +77,6 @@ const ADMIN_NAV: NavItem[] = [
   { id: 'customer-orders', label: 'הזמנות לקוחות', icon: ShoppingBag },
   { id: 'supplier-orders', label: 'הזמנות ספקים', icon: Store },
   { id: 'charity-orders', label: 'הזמנות מסובסדות', icon: HeartHandshake },
-  { id: 'order-planning', label: 'תכנון הזמנה (מאפייה)', icon: ChefHat },
   { id: 'archive', label: 'הזמנות קודמות', icon: History },
   { id: 'users', label: 'לקוחות וספקים', icon: Users },
   { id: 'products', label: 'מחירון מוצרים', icon: Tag },
@@ -542,30 +542,26 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
 
             <div className="flex items-center gap-1.5 shrink-0">
               {isAdmin && (
-                <button
-                  type="button"
+                <IconTooltipButton
+                  icon={<History className="w-4 h-4" />}
+                  tooltip="הזמנות קודמות (ארכיון)"
+                  size="md"
                   onClick={() => onSelectTab(activeTab === 'archive' ? 'customer-orders' : 'archive')}
-                  className={`px-2 py-1.5 rounded-xl border text-[11px] font-extrabold flex items-center gap-1 shrink-0 transition-colors ${
+                  className={
                     activeTab === 'archive'
-                      ? 'bg-[#C85A17] border-[#C85A17] text-white'
-                      : 'bg-white/10 hover:bg-white/20 border-white/15 text-amber-200'
-                  }`}
-                  title="הזמנות קודמות (ארכיון)"
-                >
-                  <History className="w-3.5 h-3.5 shrink-0" />
-                  <span className="hidden sm:inline">הזמנות קודמות</span>
-                </button>
+                      ? '!bg-[#C85A17] !border-[#C85A17] !text-white'
+                      : '!bg-white/10 hover:!bg-white/20 !border-white/15 !text-amber-200'
+                  }
+                />
               )}
               {isAdmin && (
-                <button
-                  type="button"
+                <IconTooltipButton
+                  icon={<UserPlus className="w-4 h-4" />}
+                  tooltip="הוסף לקוח / ספק"
+                  size="md"
                   onClick={() => openCreateContact('customer')}
-                  className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-amber-300 flex items-center justify-center shrink-0"
-                  title="הוסף לקוח / ספק"
-                  aria-label="הוסף לקוח / ספק"
-                >
-                  <UserPlus className="w-4 h-4" />
-                </button>
+                  className="!bg-white/10 hover:!bg-white/20 !border-white/15 !text-amber-300"
+                />
               )}
               {isAdmin && (() => {
                 const parts = fridayDate.slice(0, 10).split('-');
@@ -772,8 +768,7 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
               {
                 group: 'תפעול',
                 items: [
-                  { tab: 'order-planning' as AdminTab, label: 'מאפייה', icon: ChefHat },
-                  { tab: 'cash-waste' as AdminTab, label: 'קופה ופחת', icon: Coins },
+                  { tab: 'cash-waste' as AdminTab, label: 'מאפייה, קופה ופחת', icon: ChefHat },
                   { tab: 'charity-orders' as AdminTab, label: 'מסובסדות', icon: HeartHandshake },
                 ],
               },

@@ -511,4 +511,90 @@ const pastNow = new Date(2026, 11, 27, 10, 0, 0); // 2026-12-27 10:00
   console.log('✓ Test 8 passed: computeBakeryLedger (picked_up + qty adjustment + partial payment -> exact openBalance)');
 }
 
-console.log('\n✅ All 8 accountingEngine verification tests passed!');
+// ============================================================================
+// תרחיש 9: תשלום יתר (1,400 ₪ על הזמנה של 1,243 ₪) -> paidAmount מוגבל ל-1,243 והעודף 157 עובר להזמנה הבאה / ליתרת זכות
+// ============================================================================
+{
+  const ord1: Order = {
+    id: 601,
+    user_id: 30,
+    recipient_name: 'ספק מותאם',
+    friday_date: '2026-12-18',
+    order_type: 'supplier',
+    delivery_fee: 0,
+    credit_discount: 0,
+    total_amount: 1243,
+    paid_amount: 0,
+    status: 'delivered',
+    notes: '',
+    created_at: '2026-12-17T10:00:00Z',
+    items: [],
+  };
+  const ord2: Order = {
+    id: 602,
+    user_id: 30,
+    recipient_name: 'ספק מותאם',
+    friday_date: '2026-12-25',
+    order_type: 'supplier',
+    delivery_fee: 0,
+    credit_discount: 0,
+    total_amount: 500,
+    paid_amount: 0,
+    status: 'delivered',
+    notes: '',
+    created_at: '2026-12-24T10:00:00Z',
+    items: [],
+  };
+  const overpayTx: Transaction[] = [
+    {
+      id: 6001,
+      date: '2026-12-18',
+      friday_date: '2026-12-18',
+      type: 'income',
+      category: 'סגירת חוב ספק',
+      payment_method: 'transfer',
+      amount: 1400,
+      user_id: 30,
+      order_id: 601,
+      allocation_type: 'order',
+      notes: 'תשלום להזמנה #601',
+    },
+  ];
+
+  // א. ברמת הזמנה בודדת: paidAmount מוגבל ל-1243, creditSurplus = 157
+  const fin1 = computeOrderFinancials({ order: ord1, products, user: users[2], transactions: overpayTx, now: pastNow });
+  assert.equal(fin1.billedAmount, 1243);
+  assert.equal(fin1.paidAmount, 1243);
+  assert.equal(fin1.openBalance, 0);
+  assert.equal(fin1.creditSurplus, 157);
+
+  // ב. בכרטסת עם הזמנה פתוחה נוספת (#602): העודף 157 עובר אוטומטית ב-FIFO ל-#602
+  const ledTwo = computeUserLedger({
+    userId: 30,
+    users,
+    orders: [ord1, ord2],
+    products,
+    transactions: overpayTx,
+    now: pastNow,
+  });
+  assert.equal(ledTwo.paidByOrderId[601], 1243);
+  assert.equal(ledTwo.openByOrderId[601], 0);
+  assert.equal(ledTwo.paidByOrderId[602], 157);
+  assert.equal(ledTwo.openByOrderId[602], 343);
+
+  // ג. בכרטסת ללא הזמנות נוספות: העודף 157 נשמר כיתרת זכות (creditSurplus = 157)
+  const ledOne = computeUserLedger({
+    userId: 30,
+    users,
+    orders: [ord1],
+    products,
+    transactions: overpayTx,
+    now: pastNow,
+  });
+  assert.equal(ledOne.paidByOrderId[601], 1243);
+  assert.equal(ledOne.balance, 157);
+  assert.equal(ledOne.creditSurplus, 157);
+  console.log('✓ Test 9 passed: overpayment (1400 on 1243) caps paidAmount at 1243 & spills 157 surplus to FIFO/creditSurplus');
+}
+
+console.log('\n✅ All 9 accountingEngine verification tests passed!');

@@ -18,9 +18,12 @@ import {
   RefreshCw,
   ChevronDown,
   ChevronUp,
+  MoreVertical,
   Printer,
   StickyNote,
 } from 'lucide-react';
+import { IconTooltipButton } from '../components/ui/IconTooltipButton';
+import { printHtmlReport } from '../lib/printReport';
 import { apiFetch } from '../lib/api';
 import { isBakeryOrderProduct } from '../lib/productUtils';
 import { formatFridayLabel, formatILS, getFridayTimeframeStyle, getNextFridayISO } from '../lib/format';
@@ -243,6 +246,7 @@ export function CashAndWastePage() {
   const [bakeryQuickQtyDraft, setBakeryQuickQtyDraft] = useState<Record<number, number>>({});
   const [bakeryLedgerOpen, setBakeryLedgerOpen] = useState(false);
   const [bakeryProfile, setBakeryProfile] = useState<BakeryProfile | null>(null);
+  const [step1MenuOpen, setStep1MenuOpen] = useState(false);
   const [toast, setToast] = useState('');
   const [error, setError] = useState('');
 
@@ -329,7 +333,10 @@ export function CashAndWastePage() {
       }
       setWeekOrders(
         (ordRes.orders || []).filter(
-          (o) => o.status !== 'cancelled' && o.status !== 'deleted_by_vendor'
+          (o) =>
+            o.status !== 'cancelled' &&
+            o.status !== 'deleted_by_vendor' &&
+            o.status !== 'awaiting_approval'
         )
       );
       setAllHistoryOrders(
@@ -571,10 +578,11 @@ export function CashAndWastePage() {
         }
 
         const recommendedTotal = closedTotal + recommendedExtra;
+        // כמות הזמנה סופית תואמת 1:1 לסכום הקטגוריות שסומנו בבורר המשיכה (ללא ניפוח סמוי של 15% מהמלצה)
         const finalOrderedQty =
           ops.supplierOrderedQty[p.id] !== undefined
             ? ops.supplierOrderedQty[p.id]
-            : recommendedTotal;
+            : closedTotal;
 
         const diffUnits = finalOrderedQty - prevOrderedQty;
         const diffPct =
@@ -1957,58 +1965,131 @@ export function CashAndWastePage() {
               </button>
             </div>
           </div>
-          {/* סרגל פעולה דביק בקו אחד: שמור | וואטסאפ | משיכת נתונים | הדפסה */}
+          {/* סרגל פעולה קומפקטי באייקונים + בורר משיכה לפי 4 קטגוריות */}
           <div className="sticky top-0 z-20 bg-[#FAF6F0]/95 backdrop-blur-sm py-1.5 -mx-1 px-1 space-y-2">
-            <div className="grid grid-cols-4 gap-1.5">
+            <div className="flex items-center justify-between gap-2 bg-white rounded-2xl border border-[#E8D5BE] px-2.5 py-2 shadow-sm">
               <button
                 type="button"
                 disabled={savingCloud}
                 onClick={() => void handleSaveCurrentToCloud('✓ ההזמנה והמלאי נשמרו בענן')}
-                className="h-10 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm whitespace-nowrap"
+                className="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm whitespace-nowrap"
               >
                 <Save className="w-3.5 h-3.5 shrink-0" />
                 <span>{savingCloud ? 'שומר...' : 'שמור'}</span>
               </button>
-              <button
-                type="button"
-                onClick={openBakeryWhatsAppPreview}
-                className="h-10 px-1.5 rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-[11px] font-extrabold inline-flex items-center justify-center gap-1 shadow-sm whitespace-nowrap"
-              >
-                <Send className="w-3 h-3 shrink-0" />
-                <span>וואטסאפ</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPullDraftSources({ ...loadedSources });
-                  setPullMode('replace');
-                  setPullDataModalOpen(true);
-                }}
-                className="h-10 px-1.5 rounded-xl bg-white border border-[#E8D5BE] hover:bg-[#FFF7ED] text-slate-700 text-[11px] font-extrabold inline-flex items-center justify-center gap-1 shadow-sm whitespace-nowrap"
-                title="בחירת סוגי הזמנות ומלאי למשיכה"
-              >
-                <RefreshCw className="w-3 h-3 shrink-0" />
-                <span>משוך נתונים</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setPrintModalOpen(true)}
-                className="h-10 px-1.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-[11px] font-extrabold inline-flex items-center justify-center gap-1 shadow-sm whitespace-nowrap"
-              >
-                <Printer className="w-3 h-3 shrink-0" />
-                <span>הדפסה</span>
-              </button>
-            </div>
-            <button
-              type="button"
-              onClick={handleClearPulledQuantities}
-              className="w-full h-9 px-2 rounded-xl border border-[#E8D5BE] bg-white hover:bg-red-50 text-slate-700 text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
-              title="מאפס את הכמויות שנמשכו מההזמנות הקיימות (לא משפיע על היסטוריה)"
-            >
-              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-              <span>איפוס / נקה כמויות משוכות</span>
-            </button>
 
+              <div className="flex items-center gap-1.5 relative">
+                <IconTooltipButton
+                  icon={<Send className="w-4 h-4 text-[#16A34A]" />}
+                  tooltip="שלח הזמנת מאפייה בוואטסאפ"
+                  variant="success"
+                  size="md"
+                  onClick={openBakeryWhatsAppPreview}
+                />
+                <IconTooltipButton
+                  icon={<Printer className="w-4 h-4" />}
+                  tooltip="הדפסת הזמנת מאפייה"
+                  size="md"
+                  onClick={() => {
+                    const printRows = step1Rows
+                      .filter((r) => r.finalOrderedQty > 0)
+                      .map((r) => [
+                        r.product.name,
+                        r.finalOrderedQty,
+                        r.product.cost_price,
+                        round2(r.finalOrderedQty * r.product.cost_price),
+                      ]);
+                    printHtmlReport({
+                      title: 'הזמנת רכש למאפייה',
+                      periodLabel: `תקופה: ${formatFridayLabel(fridayDate)}`,
+                      headers: ['מוצר', 'כמות', 'עלות ליח׳ (₪)', 'סה״כ (₪)'],
+                      rows: printRows,
+                      summaryRow: [
+                        'סה״כ',
+                        activeSupplierFooter.totalUnits,
+                        '',
+                        activeSupplierFooter.totalCost,
+                      ],
+                    });
+                  }}
+                />
+                <IconTooltipButton
+                  icon={<MoreVertical className="w-4 h-4" />}
+                  tooltip="פעולות נוספות (איפוס כמויות)"
+                  size="md"
+                  onClick={() => setStep1MenuOpen((v) => !v)}
+                />
+                {step1MenuOpen && (
+                  <div className="absolute left-0 top-11 z-40 w-52 bg-white rounded-2xl border border-[#E8D5BE] shadow-xl p-1.5 space-y-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStep1MenuOpen(false);
+                        handleClearPulledQuantities();
+                      }}
+                      className="w-full px-3 py-2 rounded-xl text-right text-xs font-bold text-red-600 hover:bg-red-50 flex items-center gap-2"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>איפוס / נקה כמויות משוכות</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStep1MenuOpen(false);
+                        setPullDraftSources({ ...loadedSources });
+                        setPullMode('replace');
+                        setPullDataModalOpen(true);
+                      }}
+                      className="w-full px-3 py-2 rounded-xl text-right text-xs font-bold text-slate-700 hover:bg-[#FAF6F0] flex items-center gap-2"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>משיכת נתונים מתקדמת</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* בורר משיכה לפי 4 קטגוריות עם מספר יחידות מסונן לשישי זה */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+              {(
+                [
+                  { key: 'subsidized' as LoadOrderSourceKey, label: 'קבועות מתחדשות' },
+                  { key: 'giat' as LoadOrderSourceKey, label: 'הזמנות ספק' },
+                  { key: 'preorder' as LoadOrderSourceKey, label: 'הזמנות לקוחות' },
+                  { key: 'special' as LoadOrderSourceKey, label: 'הזמנות מיוחדות' },
+                ] as const
+              ).map(({ key, label }) => {
+                const checked = loadedSources[key];
+                const unitsCount = orderSourcesData.counts[key]?.units || 0;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => {
+                      const nextSources = { ...loadedSources, [key]: !checked };
+                      setLoadedSources(nextSources);
+                      // מאפס דריסות ישנות כך ש-finalOrderedQty ישקף 1:1 את הקטגוריות המסומנות
+                      setOps(saveFridayOps({ ...ops, supplierOrderedQty: {} }));
+                    }}
+                    className={`px-2.5 py-2 rounded-xl border text-right transition-colors flex items-center justify-between gap-1.5 text-[11px] font-extrabold ${
+                      checked
+                        ? 'bg-[#1E242B] text-white border-[#1E242B]'
+                        : 'bg-white text-slate-700 border-[#E8D5BE] hover:bg-[#FFF7ED]'
+                    }`}
+                  >
+                    <span className="truncate">{checked ? '✓ ' : ''}{label}</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded-md text-[10px] tabular-nums shrink-0 ${
+                        checked ? 'bg-white/20 text-amber-200' : 'bg-[#FAF6F0] text-slate-600'
+                      }`}
+                    >
+                      {unitsCount} יח׳
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div className="flex items-center justify-between gap-2 px-1">
@@ -2268,8 +2349,8 @@ export function CashAndWastePage() {
             </div>
           )}
 
-          {/* סרגל סיכום קבוע בתחתית שלב 1 (Sticky Footer) */}
-          <div className="sticky bottom-16 md:bottom-2 z-20 bg-[#1E242B] text-white rounded-2xl px-3.5 py-2.5 shadow-lg space-y-2">
+          {/* סרגל סיכום קבוע מעל סרגל הניווט התחתון (לעולם לא חוסם את לשונית "עוד") */}
+          <div className="sticky bottom-24 md:bottom-2 z-20 bg-[#1E242B] text-white rounded-2xl px-3.5 py-2.5 shadow-lg space-y-2 mb-4">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
               <div className="flex items-center gap-2.5">
                 <span>
