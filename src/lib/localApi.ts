@@ -3887,8 +3887,57 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
   }
 
   // --- USERS ---
+  const recalculateUserBalance = (uid: number): boolean => {
+    const target = db.users.find((u) => Number(u.id) === Number(uid));
+    if (!target || target.role === 'admin' || target.role === 'staff') return false;
+    const activeUserOrders = db.orders.filter(
+      (o) =>
+        Number(o.user_id) === Number(uid) &&
+        o.order_type !== 'charity' &&
+        o.status !== 'cancelled' &&
+        o.status !== 'deleted_by_vendor'
+    );
+    const userIncomeTx = db.transactions.filter(
+      (t) => Number(t.user_id) === Number(uid) && t.type === 'income'
+    );
+    if (activeUserOrders.length === 0 && userIncomeTx.length === 0) return false;
+
+    const totalBilled = round2(
+      activeUserOrders.reduce((s, o) => s + (Number(o.total_amount) || 0), 0)
+    );
+    const orderPaid = round2(
+      activeUserOrders.reduce((s, o) => s + (Number(o.paid_amount) || 0), 0)
+    );
+    // תנועות תשלום עצמאיות בכרטסת (לא כפולות עם paid_amount של הזמנה)
+    const standaloneTxPaid = round2(
+      userIncomeTx
+        .filter((t) => {
+          const cat = String(t.category || '');
+          const note = String(t.notes || '');
+          const isOrderLinked =
+            cat.includes('תשלום הזמנת') ||
+            cat.includes('מכירה מיוחדת') ||
+            note.includes('הזמנה #');
+          return !isOrderLinked;
+        })
+        .reduce((s, t) => s + (Number(t.amount) || 0), 0)
+    );
+
+    const computedBalance = round2(orderPaid + standaloneTxPaid - totalBilled);
+    if (Math.abs((Number(target.balance) || 0) - computedBalance) > 0.005) {
+      target.balance = computedBalance;
+      return true;
+    }
+    return false;
+  };
+
   if (path === '/api/users' && method === 'GET') {
     requireAdmin();
+    let healed = false;
+    for (const u of db.users) {
+      if (recalculateUserBalance(u.id)) healed = true;
+    }
+    if (healed) saveDb(db);
     return { users: db.users.map(sanitizeUser) } as T;
   }
 
@@ -4102,6 +4151,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         user_id: uid,
         notes: String(body.notes || `תשלום מאת ${u.name}`).trim(),
       });
+      recalculateUserBalance(uid);
       saveDb(db, false);
       await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
       return { ok: true, balance: u.balance } as T;
@@ -4122,6 +4172,9 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       return { ok: true } as T;
     }
     if (action === 'ledger' && method === 'GET') {
+      if (recalculateUserBalance(uid)) {
+        saveDb(db);
+      }
       const uNameNorm = String(u.name || '').trim().toLowerCase();
       const isYairSharafi = /יאיר\s*שרפי|שרפי\s*יאיר/.test(uNameNorm);
       const subEntityMap = new Map((db.subsidized_entities || []).map((e) => [e.id, e]));
@@ -4167,15 +4220,11 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     const tx = db.transactions.find((t) => String(t.id) === txIdRaw);
     if (!tx) throwErr('רשומת התשלום/תנועה לא נמצאה', 404);
 
-    // עדכון יתרת המשתמש/ספק בעת מחיקת תשלום/סגירת חוב
-    if (tx.user_id != null && tx.type === 'income') {
-      const targetUser = db.users.find((u) => String(u.id) === String(tx.user_id));
-      if (targetUser) {
-        targetUser.balance = round2(targetUser.balance - (Number(tx.amount) || 0));
-      }
-    }
-
     db.transactions = db.transactions.filter((t) => String(t.id) !== txIdRaw);
+    // חישוב מחדש עקבי של היתרה מתוך ההזמנות והתנועות שנותרו (מונע סטיות)
+    if (tx.user_id != null) {
+      recalculateUserBalance(Number(tx.user_id));
+    }
     appendActivityLog({
       actorId: me.id,
       actorName: me.name,
@@ -4211,18 +4260,14 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       previous_notes: tx.notes || '',
     });
 
-    const diff = round2(nextAmount - tx.amount);
-    if (tx.user_id != null && diff !== 0) {
-      const targetUser = db.users.find((u) => String(u.id) === String(tx.user_id));
-      if (targetUser) {
-        targetUser.balance = round2(targetUser.balance + diff);
-      }
-    }
-
     tx.amount = round2(nextAmount);
     tx.payment_method = nextMethod;
     tx.notes = nextNotes;
     tx.edit_history = history;
+
+    if (tx.user_id != null) {
+      recalculateUserBalance(Number(tx.user_id));
+    }
 
     appendActivityLog({
       actorId: me.id,

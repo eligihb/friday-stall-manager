@@ -562,46 +562,50 @@ export function SubsidizedGroupsWorkspace({
                       key={grp.id}
                       className="rounded-2xl border border-[#E8D5BE] bg-[#FDFBF7] overflow-hidden"
                     >
-                      {/* כותרת קבוצה */}
-                      <div className="px-4 py-3 bg-white border-b border-[#F1E6D8] flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0 flex-1">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExpandedGroupIds((prev) => ({ ...prev, [grp.id]: !isOpen }))
-                            }
-                            className="p-1 rounded-lg hover:bg-slate-100 text-slate-500"
-                          >
-                            {isOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                          </button>
-                          <input
-                            type="text"
-                            value={grp.groupName}
-                            onChange={(e) =>
-                              updateGroup(grp.id, (g) => ({ ...g, groupName: e.target.value }))
-                            }
-                            className="font-extrabold text-sm text-slate-900 bg-transparent border-b border-transparent focus:border-[#C85A17] focus:outline-none min-w-[120px]"
-                          />
-                          <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[11px] font-bold tabular-nums">
-                            מכסה: {grp.quota} משבצות
-                          </span>
+                      {/* כותרת קבוצה — 2 שורות נקיות במובייל ללא התנגשות */}
+                      <div className="px-3.5 py-3 bg-white border-b border-[#F1E6D8] flex flex-col gap-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedGroupIds((prev) => ({ ...prev, [grp.id]: !isOpen }))
+                              }
+                              className="p-1 rounded-lg hover:bg-slate-100 text-slate-500 shrink-0"
+                            >
+                              {isOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                            </button>
+                            <input
+                              type="text"
+                              value={grp.groupName}
+                              onChange={(e) =>
+                                updateGroup(grp.id, (g) => ({ ...g, groupName: e.target.value }))
+                              }
+                              className="font-extrabold text-sm text-slate-900 bg-transparent border-b border-transparent focus:border-[#C85A17] focus:outline-none min-w-0 flex-1"
+                            />
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[11px] font-bold tabular-nums whitespace-nowrap">
+                              מכסה: {grp.quota} משבצות
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteGroup(grp.id)}
+                              className="p-1 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 shrink-0"
+                              title="הסר קבוצה"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         </div>
 
-                        <div className="flex items-center gap-3 text-xs tabular-nums">
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums pr-7">
                           <span className="text-slate-700 font-bold">
                             עלות: <strong className="text-slate-950">{formatILS(round2(activeSlotsCount * unitDual.costTotal))}</strong>
                           </span>
                           <span className="text-slate-500">
                             מוקדמת: <strong>{formatILS(round2(activeSlotsCount * unitDual.preorderTotal))}</strong>
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteGroup(grp.id)}
-                            className="p-1 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
-                            title="הסר קבוצה"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
                         </div>
                       </div>
 
@@ -674,22 +678,29 @@ export function SubsidizedGroupsWorkspace({
                           {/* הדבקת שמות למשבצות הקיימות (ללא הגדלת המכסה!) */}
                           <div className="flex flex-col sm:flex-row gap-2">
                             <textarea
-                              rows={2}
+                              rows={3}
                               value={pasteByGroup[grp.id] || ''}
                               onChange={(e) =>
                                 setPasteByGroup((prev) => ({ ...prev, [grp.id]: e.target.value }))
                               }
-                              placeholder={`הדבק שמות למילוי משבצות 001–${formatSlotCode(grp.quota)} (שורות פתיחה כמו "ואלה שמות..." מסוננות אוטומטית).`}
-                              className="flex-1 px-3 py-1.5 rounded-xl border border-[#E8D5BE] bg-white text-xs"
+                              placeholder={`הדבק שמות למילוי משבצות \u2066001–${formatSlotCode(grp.quota)}\u2069 (שורות פתיחה כמו "ואלה שמות..." מסוננות אוטומטית).`}
+                              className="flex-1 min-h-[88px] px-3 py-2 rounded-xl border border-[#E8D5BE] bg-white text-xs leading-relaxed"
                             />
                             <button
                               type="button"
                               onClick={() => handlePasteNamesForGroup(grp.id)}
-                              className="px-3.5 py-2 rounded-xl border border-[#E8D5BE] bg-white hover:bg-[#FAF6F0] text-slate-800 text-xs font-extrabold shrink-0"
+                              className="px-3.5 py-2.5 rounded-xl border border-[#E8D5BE] bg-white hover:bg-[#FAF6F0] text-slate-800 text-xs font-extrabold shrink-0"
                             >
-                              {(pasteByGroup[grp.id] || '').trim()
-                                ? `מלא משבצות (עד ${grp.quota})`
-                                : `מספר 001–${formatSlotCode(grp.quota)}`}
+                              {(pasteByGroup[grp.id] || '').trim() ? (
+                                `מלא משבצות (עד ${grp.quota})`
+                              ) : (
+                                <span>
+                                  מספר{' '}
+                                  <span dir="ltr" className="inline-block" style={{ unicodeBidi: 'isolate' }}>
+                                    001–{formatSlotCode(grp.quota)}
+                                  </span>
+                                </span>
+                              )}
                             </button>
                           </div>
 
