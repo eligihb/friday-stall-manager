@@ -306,9 +306,9 @@ export function FinancePage() {
         wasteAcc += wasteByFriday[fDate] || 0;
       }
 
-      // תשלומים כלליים בטווח (ללא friday_date) מתווספים להכנסות הטווח
+      // הכנסות כלליות בטווח שאינן משויכות להזמנה/לקוח/שישי (מונע ספירה כפולה מעל preOrdersRevenue)
       const generalNonFridayIncome = rangeTx
-        .filter((t) => t.type === 'income' && !t.friday_date)
+        .filter((t) => t.type === 'income' && !t.friday_date && !t.order_id && !t.user_id)
         .reduce((s, t) => s + (Number(t.amount) || 0), 0);
 
       const revenue = Math.round((revenueAcc + generalNonFridayIncome) * 100) / 100;

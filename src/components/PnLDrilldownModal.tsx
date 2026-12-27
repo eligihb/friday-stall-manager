@@ -700,7 +700,7 @@ export function PnLDrilldownModal({
                     key: 'preorder_receipts' as RevenueSubView,
                     title: 'תקבולים מהזמנות מראש',
                     sub: `${computed.weekOrderDetails.length} הזמנות בשישי זה · פתוח לגבייה ${formatILS(computed.pnl.openReceivables)}`,
-                    amount: computed.pnl.ledgerNonCashPaymentsForFriday,
+                    amount: computed.pnl.preOrdersRevenue,
                   },
                 ] as const
               ).map((row) => (

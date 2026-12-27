@@ -328,8 +328,10 @@ const pastNow = new Date(2026, 11, 27, 10, 0, 0); // 2026-12-27 10:00
   assert.equal(pnlWithInv.cogsSource, 'inventory');
   assert.equal(pnlWithInv.soldCogs, 200);
   assert.equal(pnlWithInv.wasteCogs, 25);
-  assert.equal(pnlWithInv.totalRevenue, 1500);
-  assert.equal(pnlWithInv.netProfit, 1500 - 200 - 25 - 100 - 50);
+  // preOrdersRevenue = 120 (פרטי) + 100 (מסובסד עלות) = 220 -> totalRevenue = 1000 + 500 + 220 = 1720
+  assert.equal(pnlWithInv.preOrdersRevenue, 220);
+  assert.equal(pnlWithInv.totalRevenue, 1720);
+  assert.equal(pnlWithInv.netProfit, 1720 - 200 - 25 - 100 - 50);
   // יתרות פתוחות: 120 (פרטי) + 100 (מסובסד עלות) = 220
   assert.equal(pnlWithInv.openReceivables, 220);
 
@@ -597,4 +599,77 @@ const pastNow = new Date(2026, 11, 27, 10, 0, 0); // 2026-12-27 10:00
   console.log('✓ Test 9 passed: overpayment (1400 on 1243) caps paidAmount at 1243 & spills 157 surplus to FIFO/creditSurplus');
 }
 
-console.log('\n✅ All 9 accountingEngine verification tests passed!');
+// ============================================================================
+// תרחיש 10: computeFridayPnL כולל preOrdersRevenue בתוך totalRevenue ו-netProfit ללא ספירה כפולה של ביט משויך
+// ============================================================================
+{
+  const preOrders: Order[] = [
+    {
+      id: 701,
+      user_id: 30,
+      recipient_name: 'נחמה גיאת',
+      friday_date: '2026-12-18',
+      order_type: 'supplier',
+      delivery_fee: 0,
+      credit_discount: 0,
+      total_amount: 1243,
+      paid_amount: 0,
+      status: 'delivered',
+      notes: '',
+      created_at: '2026-12-17T08:00:00Z',
+      items: [],
+    },
+    {
+      id: 702,
+      user_id: 20,
+      payer_id: 20,
+      recipient_name: 'יאיר שרפי כולל',
+      friday_date: '2026-12-18',
+      order_type: 'charity',
+      delivery_fee: 0,
+      credit_discount: 0,
+      total_amount: 246.5,
+      paid_amount: 0,
+      status: 'delivered',
+      notes: '',
+      created_at: '2026-12-17T08:00:00Z',
+      items: [],
+    },
+  ];
+  // תשלום ביט ששויך להזמנה #701 לא ייספר פעמיים מעל preOrdersRevenue
+  const linkedBitTx: Transaction[] = [
+    {
+      id: 90,
+      date: '2026-12-18',
+      friday_date: '2026-12-18',
+      type: 'income',
+      category: 'תשלום הזמנה',
+      payment_method: 'bit',
+      amount: 1243,
+      user_id: 30,
+      order_id: 701,
+      notes: 'ביט משויך להזמנה #701',
+    },
+  ];
+  const pnl = computeFridayPnL({
+    fridayDate: '2026-12-18',
+    orders: preOrders,
+    products,
+    users,
+    transactions: linkedBitTx,
+    registerNetCash: 1000,
+    walkInDigital: 384.5,
+    inventoryEnteredByProduct: { 1: 400 }, // 400 * 2.5 = 1000
+    leftoverByProduct: {},
+    wasteByProduct: {},
+    fixedExpenses: 200,
+    oneTimeExpenses: 50,
+    now: pastNow,
+  });
+  assert.equal(pnl.preOrdersRevenue, 1489.5);
+  assert.equal(pnl.totalRevenue, 2874); // 1000 + 384.5 + 1489.5 (ללא ספירה כפולה של 1243!)
+  assert.equal(pnl.netProfit, 2874 - 1000 - 200 - 50); // 1624
+  console.log('✓ Test 10 passed: computeFridayPnL includes preOrdersRevenue in totalRevenue & netProfit without double-counting linked Bit');
+}
+
+console.log('\n✅ All 10 accountingEngine verification tests passed!');

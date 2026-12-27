@@ -450,6 +450,7 @@ export function computeUserLedger(params: {
 
 export interface FridayPnLResult {
   totalRevenue: number;
+  preOrdersRevenue: number;
   ledgerNonCashPaymentsForFriday: number;
   soldCogs: number;
   wasteCogs: number;
@@ -590,7 +591,7 @@ export function computeFridayPnL(params: {
   }
   wasteCogs = round2(wasteCogs);
 
-  // תשלומים בכרטסת שאינם מזומן (ביט / פייבוקס / העברה / צ'ק) המשויכים לשישי/הזמנות אלו
+  // תשלומים בכרטסת שאינם מזומן (ביט / פייבוקס / העברה / צ'ק) המשויכים לשישי/הזמנות אלו (מידע בלבד — לא מתווסף כפול מעל preOrdersRevenue)
   const weekOrderIds = new Set(weekOrders.map((o) => Number(o.id)));
   const ledgerNonCashPaymentsForFriday = round2(
     transactions
@@ -603,17 +604,9 @@ export function computeFridayPnL(params: {
       .reduce((s, t) => s + (Number(t.amount) || 0), 0)
   );
 
-  const totalRevenue = round2(
-    (Number(registerNetCash) || 0) +
-      (Number(walkInDigital) || 0) +
-      ledgerNonCashPaymentsForFriday
-  );
-
-  const safeFixed = round2(Math.max(0, Number(fixedExpenses) || 0));
-  const safeOneTime = round2(Math.max(0, Number(oneTimeExpenses) || 0));
-  const netProfit = round2(totalRevenue - soldCogs - wasteCogs - safeFixed - safeOneTime);
-
-  // יתרות פתוחות של כלל ההזמנות המחויבות (פרטי + ספק + מסובסדות, ללא הפחתת settlements)
+  // הכנסות מהזמנות מראש (כלל ההזמנות הפעילות של אותו friday_date — פרטי + ספק + מיוחדות + מסובסדות)
+  // ויתרות פתוחות של כלל ההזמנות המחויבות (ללא ספירה כפולה של ביט שכבר שויך להזמנות מראש)
+  let preOrdersRevenue = 0;
   let openReceivables = 0;
   for (const o of weekOrders) {
     const paidOverride =
@@ -627,14 +620,27 @@ export function computeFridayPnL(params: {
       paidOverride,
       now,
     });
+    preOrdersRevenue += fin.billedAmount;
     if (fin.isCharged) {
       openReceivables += fin.openBalance;
     }
   }
+  preOrdersRevenue = round2(preOrdersRevenue);
   openReceivables = round2(openReceivables);
+
+  const totalRevenue = round2(
+    (Number(registerNetCash) || 0) +
+      (Number(walkInDigital) || 0) +
+      preOrdersRevenue
+  );
+
+  const safeFixed = round2(Math.max(0, Number(fixedExpenses) || 0));
+  const safeOneTime = round2(Math.max(0, Number(oneTimeExpenses) || 0));
+  const netProfit = round2(totalRevenue - soldCogs - wasteCogs - safeFixed - safeOneTime);
 
   return {
     totalRevenue,
+    preOrdersRevenue,
     ledgerNonCashPaymentsForFriday,
     soldCogs,
     wasteCogs,

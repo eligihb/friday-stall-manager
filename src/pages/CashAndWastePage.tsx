@@ -1698,6 +1698,7 @@ export function CashAndWastePage() {
 
     return {
       subsidizedRevenueEstimate: 0,
+      preOrdersRevenue: enginePnl.preOrdersRevenue,
       prepaidWalletRevenue: enginePnl.ledgerNonCashPaymentsForFriday,
       totalRevenue: enginePnl.totalRevenue,
       soldCogs: enginePnl.soldCogs,
@@ -3391,8 +3392,7 @@ export function CashAndWastePage() {
               <span className="text-slate-800 font-bold">
                 תקבולים (פדיון כולל)
                 <span className="mt-0.5 block text-[10px] font-semibold text-slate-400">
-                  מזומן נטו {formatILS(netCashRevenue)} + דיגיטל {formatILS(digitalTotal)}
-                  {pnlSummary.prepaidWalletRevenue > 0 ? ` + הזמנות מראש ${formatILS(pnlSummary.prepaidWalletRevenue)}` : ''}
+                  מזומן נטו {formatILS(netCashRevenue)} + דיגיטל {formatILS(digitalTotal)} + הזמנות מראש {formatILS(pnlSummary.preOrdersRevenue)}
                 </span>
               </span>
               <span className="inline-flex items-center gap-1.5 shrink-0">
