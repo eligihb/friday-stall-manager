@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
-import { Plus, Minus, Search, ChevronDown, ChevronUp, LayoutGrid, List, ArrowDownWideNarrow, RefreshCw, Trash2, X, Edit3, Share2, Sparkles, RotateCcw, History, CheckCircle2 } from 'lucide-react';
+import { Plus, Minus, Search, ChevronDown, ChevronUp, LayoutGrid, List, RefreshCw, Trash2, X, Edit3, Share2, Sparkles, RotateCcw, History, CheckCircle2, SlidersHorizontal, Clock, Package } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { downloadCsv } from '../lib/csvExport';
 import { TableExportActions } from '../components/TableExportActions';
@@ -102,7 +102,9 @@ export function CustomerOrdersPage() {
   const [quickAdminPresetCustomer, setQuickAdminPresetCustomer] = useState<User | null>(null);
   const [allCustomersModalOpen, setAllCustomersModalOpen] = useState(false);
   const [allCustomersModalSearch, setAllCustomersModalSearch] = useState('');
-  const [sortBy, setSortBy] = useState<'newest' | 'amount_desc' | 'amount_asc'>('newest');
+  const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'amount_desc' | 'amount_asc' | 'name'>('newest');
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
   const [allTypesWeekOrders, setAllTypesWeekOrders] = useState<Order[]>([]);
   const [deletedOrders, setDeletedOrders] = useState<Order[]>([]);
   const [recentOrdersHistory, setRecentOrdersHistory] = useState<Order[]>([]);
@@ -312,6 +314,8 @@ export function CustomerOrdersPage() {
 
       if (statusFilter === 'pending') {
         base = base.filter((o) => o.status === 'pending' || o.status === 'awaiting_approval');
+      } else if (statusFilter === 'in_progress') {
+        base = base.filter((o) => o.status === 'received' || o.status === 'ready');
       } else if (statusFilter) {
         base = base.filter((o) => o.status === statusFilter);
       }
@@ -340,6 +344,10 @@ export function CustomerOrdersPage() {
       copy.sort((a, b) => computeEffectiveOrderTotal(b) - computeEffectiveOrderTotal(a));
     } else if (sortBy === 'amount_asc') {
       copy.sort((a, b) => computeEffectiveOrderTotal(a) - computeEffectiveOrderTotal(b));
+    } else if (sortBy === 'oldest') {
+      copy.sort((a, b) => a.id - b.id);
+    } else if (sortBy === 'name') {
+      copy.sort((a, b) => String(a.recipient_name || '').localeCompare(String(b.recipient_name || ''), 'he'));
     } else {
       copy.sort((a, b) => b.id - a.id);
     }
@@ -996,84 +1004,12 @@ export function CustomerOrdersPage() {
         </div>
       </div>
 
-      {/* כפתור + הזמנה חדשה מאוחד במובייל */}
-      <div className="md:hidden">
-        <button
-          type="button"
-          onClick={() => setQuickAdminOpen(true)}
-          className="w-full py-2.5 px-4 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white font-extrabold text-xs flex items-center justify-center gap-1.5"
-        >
-          <Plus className="w-4 h-4 shrink-0" />
-          <span>+ הזמנה חדשה (כל סוגי התמחור ווואטסאפ)</span>
-        </button>
-      </div>
-
       {saveToast && (
         <div className="px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-extrabold flex items-center justify-between shadow-sm">
           <span>{saveToast}</span>
           <button type="button" onClick={() => setSaveToast('')} className="text-xs opacity-80 hover:opacity-100">
             ✕
           </button>
-        </div>
-      )}
-
-      {/* אזור לקוחות מהירים — מוגבל למקסימום 2 שורות + כפתור "כל הלקוחות (X)" לפתיחת מודאל מלא */}
-      {users.length > 0 && (
-        <div className="space-y-1.5">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <div className="relative flex-1 min-w-[160px] max-w-xs">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={quickCustSearch}
-                onChange={(e) => setQuickCustSearch(e.target.value)}
-                placeholder="חיפוש חי: שם, טלפון, 4 ספרות או פריט..."
-                className="w-full pr-8 pl-2 py-1.5 rounded-xl border border-[#E8D5BE] bg-white text-xs focus:border-[#C85A17] focus:outline-none"
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setAllCustomersModalSearch('');
-                setAllCustomersModalOpen(true);
-              }}
-              className="px-3 py-1.5 rounded-xl bg-[#2B1B12] hover:bg-[#3d281c] text-amber-50 text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 shadow-sm"
-            >
-              <span>כל הלקוחות ({users.length})</span>
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5 max-h-[76px] overflow-hidden">
-            {(quickCustSearch.trim() ? quickVisibleCustomers : recentCustomers.slice(0, 5)).map((u) => (
-              <div
-                key={u.id}
-                className="inline-flex items-center rounded-xl bg-white border border-[#E8D5BE] overflow-hidden"
-              >
-                <button
-                  type="button"
-                  onClick={() => openQuickOrderForCustomer(u)}
-                  className="px-2.5 py-1.5 hover:bg-[#FFF7ED] text-xs font-bold text-slate-800 inline-flex items-center gap-1 active:scale-[0.98]"
-                >
-                  <Plus className="w-3 h-3 text-[#C85A17] shrink-0" />
-                  <span>{u.name}</span>
-                  {getPhoneLast4(u.phone) && (
-                    <span className="text-[10px] text-slate-400 tabular-nums">#{getPhoneLast4(u.phone)}</span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setConfirmDeleteUser(u);
-                  }}
-                  className="px-1.5 py-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 border-r border-[#F3E9DC] transition-colors"
-                  title={`מחק את ${u.name} מהרשימה`}
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </div>
-            ))}
-          </div>
         </div>
       )}
 
@@ -1120,154 +1056,165 @@ export function CustomerOrdersPage() {
         </button>
       </div>
 
-      {/* סרגל סינון קומפקטי ונקי + מתג תצוגת רשימה / בלוקים */}
-      <div className="bg-white rounded-2xl border border-[#E8D5BE] p-2.5 space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          {/* כפתורי סינון מהירים (Filter Pills) */}
-          <div className="flex flex-wrap gap-1">
-            {(
-              [
-                { key: 'all', label: 'הכל' },
-                { key: 'private', label: 'פרטי' },
-                { key: 'special', label: 'מכירות מיוחדות' },
-                { key: 'suppliers', label: 'ספקים' },
-                { key: 'subsidized', label: 'מסובסדות' },
-                { key: 'unpaid', label: 'לא שולם' },
-                { key: 'manual', label: 'ידני' },
-                { key: 'auto', label: 'אוטומטי' },
-                { key: 'deleted', label: 'נמחקו' },
-              ] as Array<{ key: OrdersQuickFilter; label: string }>
-            ).map((f) => (
-              <button
-                key={f.key}
-                type="button"
-                onClick={() => setQuickFilter(f.key)}
-                className={`px-2.5 py-1.5 rounded-xl text-xs font-extrabold transition-colors ${
-                  quickFilter === f.key
-                    ? f.key === 'deleted'
-                      ? 'bg-slate-700 text-white'
-                      : 'bg-[#1E242B] text-white'
-                    : 'bg-[#FAF6F0] border border-[#E8D5BE] text-slate-700 hover:bg-[#FFF7ED]'
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
+      {/* סרגל סינון אחיד ב-2 שורות נקיות בלבד */}
+      {(() => {
+        const activeWeek = allTypesWeekOrders.filter(
+          (o) => o.status !== 'cancelled' && o.status !== 'deleted_by_vendor'
+        );
+        const countNew = activeWeek.filter(
+          (o) => o.status === 'pending' || o.status === 'awaiting_approval'
+        ).length;
+        const countWaiting = activeWeek.filter(
+          (o) => o.status === 'received' || o.status === 'ready'
+        ).length;
+        const countDelivered = activeWeek.filter((o) => o.status === 'delivered').length;
+        const hasActiveFilter =
+          quickFilter !== 'all' || sortBy !== 'newest' || bulkSelectMode;
 
-          {/* מתג תצוגה: רשימה / בלוקים */}
-          <div className="inline-flex items-center p-0.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE]">
-            <button
-              type="button"
-              onClick={() => setViewMode('list')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-extrabold inline-flex items-center gap-1 transition-colors ${
-                viewMode === 'list' ? 'bg-[#C85A17] text-white' : 'text-slate-600 hover:text-slate-900'
-              }`}
-              title="תצוגת רשימה קומפקטית"
-            >
-              <List className="w-3.5 h-3.5" />
-              <span>רשימה</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('cards')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-extrabold inline-flex items-center gap-1 transition-colors ${
-                viewMode === 'cards' ? 'bg-[#C85A17] text-white' : 'text-slate-600 hover:text-slate-900'
-              }`}
-              title="תצוגת בלוקים"
-            >
-              <LayoutGrid className="w-3.5 h-3.5" />
-              <span>בלוקים</span>
-            </button>
-          </div>
-        </div>
-
-        {/* שורת כלים משנית דקה: סטטוס משלוח, מיון, רענון ענן וניקוי */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F1E6D8]">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                setBulkSelectMode((v) => {
-                  if (v) setSelectedOrderIds([]);
-                  return !v;
-                });
-              }}
-              className={`px-2.5 py-1 rounded-lg border text-xs font-extrabold transition-colors ${
-                bulkSelectMode
-                  ? 'bg-[#1E242B] text-white border-[#1E242B]'
-                  : 'bg-[#FAF6F0] border-[#E8D5BE] text-slate-700 hover:bg-[#FFF7ED]'
-              }`}
-            >
-              {bulkSelectMode ? 'סיום בחירה' : 'בחירה מרובה'}
-            </button>
-            {bulkSelectMode && (
-              <>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setSelectedOrderIds(
-                      selectedOrderIds.length === filteredOrders.length
-                        ? []
-                        : filteredOrders.map((o) => o.id)
-                    )
-                  }
-                  className="px-2 py-1 rounded-lg bg-white border border-[#E8D5BE] text-xs font-bold text-slate-700"
-                >
-                  {selectedOrderIds.length === filteredOrders.length ? 'נקה' : 'סמן הכל'}
-                </button>
-              </>
-            )}
-            {quickFilter !== 'deleted' && (
-              <select
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
-                className="px-2.5 py-1 rounded-lg bg-[#FAF6F0] border border-[#E8D5BE] text-xs font-bold text-slate-700"
-              >
-                <option value="">כל השלבים ({ORDER_STATUS_LABELS.pending}..נמסר)</option>
-                <option value="pending">ממתין לאישור</option>
-                <option value="received">התקבל</option>
-                <option value="ready">מוכן למסירה</option>
-                <option value="delivered">נמסר</option>
-              </select>
-            )}
-
-            <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#FAF6F0] border border-[#E8D5BE]">
-              <ArrowDownWideNarrow className="w-3 h-3 text-slate-500" />
-              <select
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as 'newest' | 'amount_desc' | 'amount_asc')}
-                className="text-xs font-bold text-slate-700 bg-transparent focus:outline-none"
-              >
-                <option value="newest">חדש ביותר</option>
-                <option value="amount_desc">סכום: גבוה לנמוך</option>
-                <option value="amount_asc">סכום: נמוך לגבוה</option>
-              </select>
+        return (
+          <div className="bg-white rounded-2xl border border-[#E8D5BE] p-2.5 space-y-2">
+            {/* שורה 1: 4 טאבי סטטוס עם אייקון ומונה מספרי */}
+            <div className="grid grid-cols-4 gap-1.5">
+              {(
+                [
+                  { key: 'pending', label: 'חדשות', count: countNew, icon: Sparkles },
+                  { key: 'in_progress', label: 'ממתינות', count: countWaiting, icon: Clock },
+                  { key: 'delivered', label: 'נמסרו', count: countDelivered, icon: CheckCircle2 },
+                  { key: '', label: 'הכל', count: activeWeek.length, icon: Package },
+                ] as const
+              ).map(({ key, label, count, icon: Icon }) => {
+                const isActive = statusFilter === key && quickFilter !== 'deleted';
+                return (
+                  <button
+                    key={key || 'all'}
+                    type="button"
+                    onClick={() => {
+                      if (quickFilter === 'deleted') setQuickFilter('all');
+                      setStatusFilter(key);
+                    }}
+                    className={`px-2 py-2 rounded-xl text-[11px] font-extrabold transition-colors flex items-center justify-center gap-1 tabular-nums ${
+                      isActive
+                        ? 'bg-[#1E242B] text-white shadow-sm'
+                        : 'bg-[#FAF6F0] border border-[#E8D5BE] text-slate-700 hover:bg-[#FFF7ED]'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
+                    <span className="truncate">{label}</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none ${
+                        isActive ? 'bg-white/20 text-amber-200' : 'bg-white text-slate-600'
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
-          </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              disabled={refreshingCloud}
-              onClick={handleQuickCloudRefresh}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-xs font-bold text-emerald-900 disabled:opacity-60"
-            >
-              <RefreshCw className={`w-3 h-3 ${refreshingCloud ? 'animate-spin' : ''}`} />
-              <span>{refreshingCloud ? 'מרענן...' : 'רענן מהענן'}</span>
-            </button>
+            {/* שורה 2: חיפוש קומפקטי + כפתור אייקון "סנן" + כפתור אייקון "רענן מהענן" */}
+            <div className="flex items-center gap-1.5">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={quickCustSearch}
+                  onFocus={() => setSearchFocused(true)}
+                  onBlur={() => window.setTimeout(() => setSearchFocused(false), 180)}
+                  onChange={(e) => setQuickCustSearch(e.target.value)}
+                  placeholder="חיפוש לפי שם, טלפון או פריט..."
+                  className="w-full pr-8 pl-7 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-semibold focus:border-[#C85A17] focus:bg-white focus:outline-none"
+                />
+                {quickCustSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setQuickCustSearch('')}
+                    className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    aria-label="נקה חיפוש"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
 
-            <button
-              type="button"
-              disabled={cleaningStuck}
-              onClick={() => setConfirmCleanupOpen(true)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-xs font-bold text-amber-950 disabled:opacity-60"
-            >
-              <span>נקה תקועות</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setFilterDrawerOpen(true)}
+                className="relative h-9 px-3 rounded-xl bg-[#FAF6F0] hover:bg-[#FFF7ED] border border-[#E8D5BE] text-slate-800 text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0"
+                title="סינון, מיון ותצוגה"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-[#C85A17]" />
+                <span>סנן</span>
+                {hasActiveFilter && (
+                  <span className="w-2 h-2 rounded-full bg-[#C85A17] absolute -top-0.5 -left-0.5 ring-2 ring-white" />
+                )}
+              </button>
+
+              <IconTooltipButton
+                icon={<RefreshCw className={`w-4 h-4 text-emerald-700 ${refreshingCloud ? 'animate-spin' : ''}`} />}
+                tooltip={refreshingCloud ? 'מרענן מהענן...' : 'רענן מהענן'}
+                size="md"
+                onClick={() => void handleQuickCloudRefresh()}
+              />
+            </div>
+
+            {/* תגיות לקוחות מהירים — מוסתרות כברירת מחדל, מוצגות רק בלחיצה/הקלדה בשדה החיפוש */}
+            {users.length > 0 && (searchFocused || quickCustSearch.trim().length > 0) && (
+              <div className="pt-1 border-t border-[#F1E6D8] flex flex-wrap items-center gap-1.5">
+                {(quickCustSearch.trim() ? quickVisibleCustomers : recentCustomers.slice(0, 6)).map((u) => (
+                  <button
+                    key={u.id}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      openQuickOrderForCustomer(u);
+                    }}
+                    className="px-2.5 py-1 rounded-xl bg-[#FAF6F0] hover:bg-[#FFF7ED] border border-[#E8D5BE] text-xs font-bold text-slate-800 inline-flex items-center gap-1"
+                  >
+                    <Plus className="w-3 h-3 text-[#C85A17] shrink-0" />
+                    <span>{u.name}</span>
+                    {getPhoneLast4(u.phone) && (
+                      <span className="text-[10px] text-slate-400 tabular-nums">#{getPhoneLast4(u.phone)}</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* סרגל בחירה מרובה קומפקטי כשמצב בחירה מרובה פעיל */}
+            {bulkSelectMode && (
+              <div className="pt-1.5 border-t border-[#F1E6D8] flex items-center justify-between gap-2 text-xs">
+                <span className="font-extrabold text-slate-700">מצב בחירה מרובה פעיל</span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedOrderIds(
+                        selectedOrderIds.length === filteredOrders.length
+                          ? []
+                          : filteredOrders.map((o) => o.id)
+                      )
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-white border border-[#E8D5BE] font-bold text-slate-700"
+                  >
+                    {selectedOrderIds.length === filteredOrders.length ? 'נקה' : 'סמן הכל'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBulkSelectMode(false);
+                      setSelectedOrderIds([]);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-[#1E242B] text-white font-bold"
+                  >
+                    סיום
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
-        </div>
-      </div>
+        );
+      })()}
 
       {error && (
         <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm font-bold">
@@ -1502,6 +1449,8 @@ export function CustomerOrdersPage() {
                 const isChecked = selectedOrderIds.includes(o.id);
                 const effTotal = computeEffectiveOrderTotal(o);
                 const isInactive = o.status === 'cancelled' || o.status === 'deleted_by_vendor';
+                const paidAmt = paidByOrderFromLedger[o.id] ?? (Number(o.paid_amount) || 0);
+                const isFullyPaid = !isInactive && effTotal > 0 && paidAmt >= effTotal - 0.01;
                 const prog = getOrderProgressMeta(o.status);
                 const recurring = isRecurringOrder(o);
                 const entryTime = formatOrderEntryDateTime(o.created_at, o.updated_at);
@@ -1510,7 +1459,11 @@ export function CustomerOrdersPage() {
                   <div
                     key={o.id}
                     onClick={() => setViewOrder(o)}
-                    className={`px-3.5 py-2.5 cursor-pointer transition-colors space-y-1.5 ${prog.rowCls}`}
+                    className={`px-3.5 py-2.5 cursor-pointer transition-colors space-y-1.5 ${
+                      isFullyPaid
+                        ? 'bg-emerald-50/70 border border-emerald-400/80 border-r-4 border-r-emerald-500 hover:bg-emerald-50'
+                        : prog.rowCls
+                    }`}
                   >
                     {/* שורה 1: #מספר + שם הלקוח (רוחב מלא גמיש) | משמאל: סכום + כפתור מחיקה בלבד */}
                     <div className="flex items-center justify-between gap-2 min-w-0">
@@ -2490,47 +2443,44 @@ export function CustomerOrdersPage() {
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F1E6D8]">
-                <div className="flex items-center gap-2">
-                  {nextSt && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void handleCycleStatus(viewOrder, nextSt.status);
-                        setViewOrder({ ...viewOrder, status: nextSt.status });
-                      }}
-                      className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold inline-flex items-center gap-1.5"
-                    >
-                      <CheckCircle2 className="w-4 h-4" />
-                      <span>{nextSt.label}</span>
-                    </button>
-                  )}
-                  {!isInact && viewOrder.order_type !== 'charity' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const target = viewOrder;
-                        setViewOrder(null);
-                        setPayOrder(target);
-                      }}
-                      className="px-3 py-2 rounded-xl bg-white border border-[#E8D5BE] hover:bg-[#FAF6F0] text-slate-800 font-bold"
-                    >
-                      עדכון תשלום
-                    </button>
-                  )}
-                  {hasPhone && (
-                    <a
-                      href={waUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-3 py-2 rounded-xl bg-[#25D366]/15 hover:bg-[#25D366]/25 border border-[#25D366]/40 text-[#128C7E] font-extrabold inline-flex items-center gap-1"
-                    >
-                      <Share2 className="w-3.5 h-3.5" />
-                      <span>וואטסאפ</span>
-                    </a>
-                  )}
-                </div>
-
+              <div className="grid grid-cols-2 gap-2.5 w-full pt-2 border-t border-[#F1E6D8]">
+                {nextSt && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void handleCycleStatus(viewOrder, nextSt.status);
+                      setViewOrder({ ...viewOrder, status: nextSt.status });
+                    }}
+                    className="h-11 w-full rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold inline-flex items-center justify-center gap-1.5"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>{nextSt.label}</span>
+                  </button>
+                )}
+                {!isInact && viewOrder.order_type !== 'charity' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = viewOrder;
+                      setViewOrder(null);
+                      setPayOrder(target);
+                    }}
+                    className="h-11 w-full rounded-xl bg-white border border-[#E8D5BE] hover:bg-[#FAF6F0] text-slate-800 font-extrabold inline-flex items-center justify-center"
+                  >
+                    עדכון תשלום
+                  </button>
+                )}
+                {hasPhone && (
+                  <a
+                    href={waUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="h-11 w-full rounded-xl bg-[#25D366]/15 hover:bg-[#25D366]/25 border border-[#25D366]/40 text-[#128C7E] font-extrabold inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Share2 className="w-4 h-4" />
+                    <span>וואטסאפ</span>
+                  </a>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -2538,15 +2488,190 @@ export function CustomerOrdersPage() {
                     setViewOrder(null);
                     openEditModal(target);
                   }}
-                  className="px-3.5 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white font-extrabold inline-flex items-center gap-1.5"
+                  className="h-11 w-full rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white font-extrabold inline-flex items-center justify-center gap-1.5"
                 >
-                  <Edit3 className="w-3.5 h-3.5" />
+                  <Edit3 className="w-4 h-4" />
                   <span>עריכה</span>
                 </button>
               </div>
             </div>
           );
         })()}
+      </BottomSheet>
+
+      {/* מגירת סינון, מיון ותצוגה מאוחדת */}
+      <BottomSheet
+        open={filterDrawerOpen}
+        onClose={() => setFilterDrawerOpen(false)}
+        title="סינון, מיון ותצוגה"
+        maxWidthClass="md:max-w-lg"
+      >
+        <div dir="rtl" className="space-y-4 text-xs">
+          <div className="space-y-1.5">
+            <div className="font-extrabold text-slate-700">סוג לקוח</div>
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  { key: 'all', label: 'הכל' },
+                  { key: 'private', label: 'פרטי' },
+                  { key: 'suppliers', label: 'ספקים' },
+                  { key: 'subsidized', label: 'מסובסדות' },
+                  { key: 'special', label: 'מכירות מיוחדות' },
+                ] as Array<{ key: OrdersQuickFilter; label: string }>
+              ).map((f) => (
+                <button
+                  key={f.key}
+                  type="button"
+                  onClick={() => setQuickFilter(f.key)}
+                  className={`px-3 py-1.5 rounded-xl font-extrabold ${
+                    quickFilter === f.key
+                      ? 'bg-[#1E242B] text-white'
+                      : 'bg-[#FAF6F0] border border-[#E8D5BE] text-slate-700'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="font-extrabold text-slate-700">תשלום ומקור</div>
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  { key: 'unpaid', label: 'לא שולם' },
+                  { key: 'manual', label: 'ידני' },
+                  { key: 'auto', label: 'אוטומטי' },
+                  { key: 'deleted', label: 'נמחקו' },
+                ] as Array<{ key: OrdersQuickFilter; label: string }>
+              ).map((f) => (
+                <button
+                  key={f.key}
+                  type="button"
+                  onClick={() => setQuickFilter(quickFilter === f.key ? 'all' : f.key)}
+                  className={`px-3 py-1.5 rounded-xl font-extrabold ${
+                    quickFilter === f.key
+                      ? 'bg-[#1E242B] text-white'
+                      : 'bg-[#FAF6F0] border border-[#E8D5BE] text-slate-700'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <div className="font-extrabold text-slate-700">מיון</div>
+              <select
+                value={sortBy}
+                onChange={(e) =>
+                  setSortBy(e.target.value as 'newest' | 'oldest' | 'amount_desc' | 'amount_asc' | 'name')
+                }
+                className="w-full px-3 py-2 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] font-bold text-slate-800"
+              >
+                <option value="newest">חדש ביותר</option>
+                <option value="oldest">ישן ביותר</option>
+                <option value="amount_desc">סכום: גבוה לנמוך</option>
+                <option value="amount_asc">סכום: נמוך לגבוה</option>
+                <option value="name">לפי שם (א׳–ת׳)</option>
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="font-extrabold text-slate-700">תצוגה</div>
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE]">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('list')}
+                  className={`py-1.5 rounded-lg font-extrabold inline-flex items-center justify-center gap-1 ${
+                    viewMode === 'list' ? 'bg-[#C85A17] text-white' : 'text-slate-600'
+                  }`}
+                >
+                  <List className="w-3.5 h-3.5" />
+                  <span>רשימה</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('cards')}
+                  className={`py-1.5 rounded-lg font-extrabold inline-flex items-center justify-center gap-1 ${
+                    viewMode === 'cards' ? 'bg-[#C85A17] text-white' : 'text-slate-600'
+                  }`}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  <span>בלוקים</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="pt-2 border-t border-[#F1E6D8] space-y-2">
+            <div className="font-extrabold text-slate-700">פעולות ניהול</div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setBulkSelectMode((v) => {
+                    if (v) setSelectedOrderIds([]);
+                    return !v;
+                  });
+                  setFilterDrawerOpen(false);
+                }}
+                className="py-2 px-3 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] font-extrabold text-slate-800"
+              >
+                {bulkSelectMode ? 'בטל בחירה מרובה' : 'בחירה מרובה'}
+              </button>
+              <button
+                type="button"
+                disabled={cleaningStuck}
+                onClick={() => {
+                  setFilterDrawerOpen(false);
+                  setConfirmCleanupOpen(true);
+                }}
+                className="py-2 px-3 rounded-xl bg-amber-50 border border-amber-300 font-extrabold text-amber-950"
+              >
+                נקה תקועות
+              </button>
+            </div>
+            {users.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFilterDrawerOpen(false);
+                  setAllCustomersModalSearch('');
+                  setAllCustomersModalOpen(true);
+                }}
+                className="w-full py-2 px-3 rounded-xl bg-[#2B1B12] text-amber-50 font-extrabold"
+              >
+                כל הלקוחות ({users.length})
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#F1E6D8]">
+            <button
+              type="button"
+              onClick={() => {
+                setQuickFilter('all');
+                setStatusFilter('');
+                setSortBy('newest');
+                setFilterDrawerOpen(false);
+              }}
+              className="px-3 py-2 rounded-xl border border-[#E8D5BE] text-slate-600 font-bold"
+            >
+              אפס סננים
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterDrawerOpen(false)}
+              className="px-5 py-2 rounded-xl bg-[#1E242B] text-white font-extrabold"
+            >
+              החל וסגור
+            </button>
+          </div>
+        </div>
       </BottomSheet>
 
       {/* חלונית תשלום מהיר */}

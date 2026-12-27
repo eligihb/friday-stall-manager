@@ -27,9 +27,18 @@ import { downloadCsv } from '../lib/csvExport';
 import { ReportExportBar } from '../components/ReportExportBar';
 import { BakeryLedgerModal } from '../components/BakeryLedgerModal';
 import { PnLDrilldownModal, type PnLDrilldownTrack } from '../components/PnLDrilldownModal';
+import {
+  PeriodSelector,
+  createDefaultPeriodSelection,
+  resolvePeriodSelection,
+  shiftFridayIso,
+  shiftMonthIso,
+  type PeriodSelection,
+} from '../components/PeriodSelector';
 import { useFriday } from '../context/FridayContext';
 import { useContactDrawer } from '../context/ContactDrawerContext';
 import { loadAllCashRegisters } from '../lib/cashRegisterStore';
+import { loadStallOpsState } from '../lib/stallOpsStore';
 import { computeRecurringExpensesForRange, loadFridayOps } from '../lib/stallOpsStore';
 import { computeFridayPnL } from '../lib/accountingEngine';
 import type { AdminProduct, FixedExpense, Order, PaymentMethod, Transaction, User, WasteLogResponse } from '../types';
@@ -102,7 +111,9 @@ export function FinancePage() {
   const { fridayDate: globalFriday } = useFriday();
   const { openContactById } = useContactDrawer();
 
-  const [period, setPeriod] = useState<FinancePeriodKey>('this_friday');
+  const [periodSel, setPeriodSel] = useState<PeriodSelection>(() =>
+    createDefaultPeriodSelection(globalFriday || getNextFridayISO())
+  );
   const [orders, setOrders] = useState<Order[]>([]);
   const [products, setProducts] = useState<AdminProduct[]>([]);
   const [users, setUsers] = useState<User[]>([]);
@@ -185,63 +196,66 @@ export function FinancePage() {
     loadAll();
   }, [loadAll]);
 
-  // חישוב טווחי תאריכים לתקופה הנוכחית ולתקופה הקודמת להשוואה
-  const periodBounds = useMemo(() => {
-    const baseDate = new Date(`${globalFriday || getNextFridayISO()}T12:00:00`);
-    const y = baseDate.getFullYear();
-    const m = baseDate.getMonth() + 1;
+  const availableFridays = useMemo(() => {
+    const set = new Set<string>();
+    for (const o of orders) {
+      if (o.friday_date) set.add(o.friday_date);
+    }
+    Object.keys(loadStallOpsState().byFriday || {}).forEach((d) => set.add(d));
+    Object.keys(loadAllCashRegisters() || {}).forEach((d) => set.add(d));
+    return Array.from(set).sort();
+  }, [orders]);
 
-    if (period === 'this_friday') {
-      const curFri = globalFriday || getNextFridayISO();
-      const prevFri = shiftDays(curFri, -7);
+  // חישוב טווחי תאריכים לתקופה הנוכחית ולתקופה הקודמת להשוואה מתוך PeriodSelector האחיד
+  const periodBounds = useMemo(() => {
+    const resolved = resolvePeriodSelection(periodSel, availableFridays);
+    if (periodSel.mode === 'friday') {
+      const curFri = periodSel.fridayDate;
+      const prevFri = shiftFridayIso(curFri, -1);
       return {
-        current: { from: curFri, to: curFri, label: formatFridayLabel(curFri), weeks: 1, months: 1 / 4.33 },
+        current: { from: curFri, to: curFri, label: resolved.label, weeks: 1, months: 1 / 4.33 },
         previous: { from: prevFri, to: prevFri, label: formatFridayLabel(prevFri), weeks: 1, months: 1 / 4.33 },
       };
     }
-
-    if (period === 'this_month') {
-      const curM = getMonthRange(y, m);
-      const prevYear = m === 1 ? y - 1 : y;
-      const prevMonth = m === 1 ? 12 : m - 1;
-      const prevM = getMonthRange(prevYear, prevMonth);
+    if (periodSel.mode === 'month') {
+      const prevYm = shiftMonthIso(periodSel.month, -1);
+      const [py, pm] = prevYm.split('-').map(Number);
+      const prevM = getMonthRange(py, pm);
       return {
-        current: { from: curM.from, to: curM.to, label: `חודש ${curM.ym}`, weeks: 4.33, months: 1 },
+        current: {
+          from: resolved.fromDate || `${periodSel.month}-01`,
+          to: resolved.toDate || `${periodSel.month}-31`,
+          label: resolved.label,
+          weeks: Math.max(1, resolved.fridays.length),
+          months: 1,
+        },
         previous: { from: prevM.from, to: prevM.to, label: `חודש ${prevM.ym}`, weeks: 4.33, months: 1 },
       };
     }
-
-    if (period === 'prev_month') {
-      const prevYear = m === 1 ? y - 1 : y;
-      const prevMonth = m === 1 ? 12 : m - 1;
-      const curM = getMonthRange(prevYear, prevMonth);
-      const twoAgoYear = prevMonth === 1 ? prevYear - 1 : prevYear;
-      const twoAgoMonth = prevMonth === 1 ? 12 : prevMonth - 1;
-      const prevM = getMonthRange(twoAgoYear, twoAgoMonth);
+    if (periodSel.mode === 'weeks') {
+      const from = resolved.fromDate || globalFriday;
+      const to = resolved.toDate || globalFriday;
+      const wks = Math.max(1, resolved.fridays.length);
       return {
-        current: { from: curM.from, to: curM.to, label: `חודש קודם (${curM.ym})`, weeks: 4.33, months: 1 },
-        previous: { from: prevM.from, to: prevM.to, label: `חודש ${prevM.ym}`, weeks: 4.33, months: 1 },
+        current: { from, to, label: resolved.label, weeks: wks, months: wks / 4.33 },
+        previous: {
+          from: shiftDays(from, -wks * 7),
+          to: shiftDays(to, -wks * 7),
+          label: 'תקופה קודמת',
+          weeks: wks,
+          months: wks / 4.33,
+        },
       };
     }
-
-    // yearly
+    // all
+    const from = resolved.fromDate || '2020-01-01';
+    const to = resolved.toDate || '2099-12-31';
+    const wks = Math.max(1, resolved.fridays.length);
     return {
-      current: {
-        from: `${y}-01-01`,
-        to: `${y}-12-31`,
-        label: `שנת ${y}`,
-        weeks: 52,
-        months: 12,
-      },
-      previous: {
-        from: `${y - 1}-01-01`,
-        to: `${y - 1}-12-31`,
-        label: `שנת ${y - 1}`,
-        weeks: 52,
-        months: 12,
-      },
+      current: { from, to, label: resolved.label, weeks: wks, months: wks / 4.33 },
+      previous: { from: '2019-01-01', to: '2019-01-01', label: 'ללא השוואה', weeks: 1, months: 1 },
     };
-  }, [period, globalFriday]);
+  }, [periodSel, availableFridays, globalFriday]);
 
   // פונקציית חישוב מדדים לכל טווח תאריכים
   const computeRangeMetrics = useCallback(
@@ -388,10 +402,10 @@ export function FinancePage() {
 
   // נתוני הגרף האינטראקטיבי (לפי ימי שישי או לפי חודשים בשנת הבסיס)
   const chartSeries = useMemo(() => {
-    const baseDate = new Date(`${globalFriday || getNextFridayISO()}T12:00:00`);
+    const baseDate = new Date(`${periodSel.fridayDate || getNextFridayISO()}T12:00:00`);
     const y = baseDate.getFullYear();
 
-    if (period === 'yearly') {
+    if (periodSel.mode === 'all') {
       return HEBREW_MONTHS.map((mLabel, idx) => {
         const mRange = getMonthRange(y, idx + 1);
         const mMetrics = computeRangeMetrics(mRange.from, mRange.to, 4.33, 1);
@@ -403,22 +417,15 @@ export function FinancePage() {
       });
     }
 
-    // לימי שישי: אסוף את 6 ימי השישי הרלוונטיים לתקופה
-    const curFri = globalFriday || getNextFridayISO();
-    const fridaysList: string[] = [];
-    if (period === 'this_friday') {
+    const curFri = periodSel.fridayDate || getNextFridayISO();
+    const resolved = resolvePeriodSelection(periodSel, availableFridays);
+    let fridaysList: string[] = [];
+    if (periodSel.mode === 'friday') {
       for (let i = -5; i <= 0; i++) {
         fridaysList.push(shiftDays(curFri, i * 7));
       }
     } else {
-      // כל ימי השישי בחודש הנבחר
-      const start = new Date(`${periodBounds.current.from}T12:00:00`);
-      const end = new Date(`${periodBounds.current.to}T12:00:00`);
-      for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
-        if (d.getDay() === 5) {
-          fridaysList.push(d.toISOString().slice(0, 10));
-        }
-      }
+      fridaysList = resolved.fridays;
     }
 
     return fridaysList.map((fIso) => {
@@ -430,7 +437,7 @@ export function FinancePage() {
         ...m,
       };
     });
-  }, [period, globalFriday, periodBounds, computeRangeMetrics]);
+  }, [periodSel, availableFridays, computeRangeMetrics]);
 
   const maxChartVal = useMemo(() => {
     let max = 100;
@@ -627,10 +634,10 @@ export function FinancePage() {
 
   const timeframeStyle = useMemo(
     () =>
-      period === 'this_friday'
-        ? getFridayTimeframeStyle(globalFriday)
+      periodSel.mode === 'friday'
+        ? getFridayTimeframeStyle(periodSel.fridayDate)
         : { kind: 'current' as const, containerCls: '', bannerCls: '', bannerText: '' },
-    [period, globalFriday]
+    [periodSel.mode, periodSel.fridayDate]
   );
 
   return (
@@ -697,29 +704,15 @@ export function FinancePage() {
         </span>
       </div>
 
-      {/* בורר תקופות מהיר: שישי הזה | חודש נוכחי | חודש קודם | שנתי */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-1.5 rounded-2xl bg-white border border-[#E8D5BE] shadow-soft">
-        {PERIOD_TABS.map((tab) => {
-          const active = period === tab.key;
-          return (
-            <button
-              key={tab.key}
-              type="button"
-              onClick={() => {
-                setPeriod(tab.key);
-                setSelectedChartIndex(null);
-              }}
-              className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold transition-all ${
-                active
-                  ? 'bg-[#C85A17] text-white shadow-sm'
-                  : 'text-slate-600 hover:bg-[#FAF6F0]'
-              }`}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
+      {/* בורר תקופה אחיד: שישי בודד | חודש | בחירת שבועות | הכל */}
+      <PeriodSelector
+        value={periodSel}
+        onChange={(next) => {
+          setPeriodSel(next);
+          setSelectedChartIndex(null);
+        }}
+        availableFridays={availableFridays}
+      />
 
       {toast && (
         <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm font-bold flex items-center gap-2">
@@ -839,7 +832,7 @@ export function FinancePage() {
             <h3 className="font-serif text-xl font-bold text-slate-900 flex items-center gap-2">
               <BarChart3 className="w-5 h-5 text-[#C85A17]" />
               <span>
-                גרף מכירות ורווח נקי ({period === 'yearly' ? 'לפי חודשים' : 'לפי ימי שישי'})
+                גרף מכירות ורווח נקי ({periodSel.mode === 'all' ? 'לפי חודשים' : 'לפי ימי שישי'})
               </span>
             </h3>
             <p className="text-xs text-slate-500">

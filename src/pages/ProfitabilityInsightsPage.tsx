@@ -2,11 +2,20 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { TrendingUp, Percent, AlertTriangle, Award, Calculator, Lock } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { downloadCsv } from '../lib/csvExport';
-import { formatILS } from '../lib/format';
+import { formatILS, getNextFridayISO } from '../lib/format';
+import { computeFridayPnL, resolveAccountingFriday } from '../lib/accountingEngine';
+import { loadAllCashRegisters } from '../lib/cashRegisterStore';
+import { loadStallOpsState } from '../lib/stallOpsStore';
 import { useAuth } from '../context/AuthContext';
 import { TableExportActions } from '../components/TableExportActions';
 import { FridayChannelProfitCard } from '../components/FridayChannelProfitCard';
-import type { AdminProduct } from '../types';
+import {
+  PeriodSelector,
+  createDefaultPeriodSelection,
+  resolvePeriodSelection,
+  type PeriodSelection,
+} from '../components/PeriodSelector';
+import type { AdminProduct, Order, Transaction, User } from '../types';
 
 function round2(n: number): number {
   return Math.round((Number(n) || 0) * 100) / 100;
@@ -23,6 +32,12 @@ export function ProfitabilityInsightsPage() {
   const isAdmin = user?.role === 'admin' || Boolean(user?.permissions?.viewProfitLoss);
 
   const [products, setProducts] = useState<AdminProduct[]>([]);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [users, setUsers] = useState<User[]>([]);
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [periodSel, setPeriodSel] = useState<PeriodSelection>(() =>
+    createDefaultPeriodSelection(getNextFridayISO())
+  );
   const [loading, setLoading] = useState(true);
   const [simChannel, setSimChannel] = useState<'customer' | 'preorder' | 'supplier'>('customer');
   const [simDiscountMode, setSimDiscountMode] = useState<'percent' | 'fixed'>('percent');
@@ -30,15 +45,94 @@ export function ProfitabilityInsightsPage() {
 
   useEffect(() => {
     setLoading(true);
-    apiFetch<{ products: AdminProduct[] }>('/api/products')
-      .then((res) => {
-        const active = (res.products || [])
+    Promise.all([
+      apiFetch<{ products: AdminProduct[] }>('/api/products'),
+      apiFetch<{ orders: Order[] }>('/api/orders').catch(() => ({ orders: [] as Order[] })),
+      apiFetch<{ users: User[] }>('/api/users').catch(() => ({ users: [] as User[] })),
+      apiFetch<{ transactions: Transaction[] }>('/api/finance/transactions').catch(() => ({
+        transactions: [] as Transaction[],
+      })),
+    ])
+      .then(([prodRes, ordRes, usrRes, txRes]) => {
+        const active = (prodRes.products || [])
           .filter((p) => p.is_active)
           .sort((a, b) => (a.sort_order ?? a.id) - (b.sort_order ?? b.id) || a.id - b.id);
         setProducts(active);
+        setOrders(ordRes.orders || []);
+        setUsers(usrRes.users || []);
+        setTransactions(txRes.transactions || []);
       })
       .finally(() => setLoading(false));
   }, []);
+
+  const availableFridays = useMemo(() => {
+    const set = new Set<string>();
+    for (const o of orders) {
+      const f = o.friday_date || (o.delivery_date ? resolveAccountingFriday(o.delivery_date) : '');
+      if (f) set.add(f);
+    }
+    Object.keys(loadStallOpsState().byFriday || {}).forEach((d) => set.add(d));
+    return Array.from(set).sort();
+  }, [orders]);
+
+  const resolvedPeriod = useMemo(
+    () => resolvePeriodSelection(periodSel, availableFridays),
+    [periodSel, availableFridays]
+  );
+
+  const periodSummary = useMemo(() => {
+    const opsByFriday = loadStallOpsState().byFriday || {};
+    const cashRegs = loadAllCashRegisters();
+    let totalOrders = 0;
+    let totalRevenue = 0;
+    let totalCost = 0;
+    let netProfit = 0;
+
+    for (const fri of resolvedPeriod.fridays) {
+      const dayOrders = orders.filter((o) => {
+        const eff = o.friday_date || (o.delivery_date ? resolveAccountingFriday(o.delivery_date) : '');
+        return eff === fri && o.status !== 'cancelled' && o.status !== 'deleted_by_vendor' && o.status !== 'awaiting_approval';
+      });
+      totalOrders += dayOrders.length;
+      const ops = opsByFriday[fri];
+      const reg = cashRegs[fri];
+      const walkInDigital = ops
+        ? (Number(ops.digitalBit) || 0) +
+          (Number(ops.digitalPaybox) || 0) +
+          (Number(ops.digitalTransfer) || 0) +
+          (Number(ops.digitalOther) || 0)
+        : 0;
+      const invEntered: Record<number, number> = {};
+      for (const [pid, qty] of Object.entries(ops?.supplierOrderedQty || {})) {
+        const n = Math.max(0, Number(qty) || 0);
+        if (n > 0) invEntered[Number(pid)] = n;
+      }
+      const oneTime = (ops?.oneTimeExpenses || []).reduce((s, e) => s + (Number(e.amount) || 0), 0);
+      const pnl = computeFridayPnL({
+        fridayDate: fri,
+        orders,
+        products,
+        users,
+        transactions,
+        registerNetCash: Math.max(0, Number(reg?.netCashRevenue) || 0),
+        walkInDigital,
+        inventoryEnteredByProduct: invEntered,
+        leftoverByProduct: ops?.leftoverQty || {},
+        wasteByProduct: {},
+        fixedExpenses: 0,
+        oneTimeExpenses: oneTime,
+      });
+      totalRevenue += pnl.totalRevenue;
+      totalCost += pnl.soldCogs + pnl.wasteCogs + pnl.fixedExpenses + pnl.oneTimeExpenses;
+      netProfit += pnl.netProfit;
+    }
+
+    totalRevenue = round2(totalRevenue);
+    totalCost = round2(totalCost);
+    netProfit = round2(netProfit);
+    const marginPct = totalRevenue > 0 ? Math.round((netProfit / totalRevenue) * 100) : 0;
+    return { totalOrders, totalRevenue, totalCost, netProfit, marginPct };
+  }, [resolvedPeriod.fridays, orders, products, users, transactions]);
 
   const rows = useMemo(() => {
     const discVal = Math.max(0, Number(simDiscountValue) || 0);
@@ -143,6 +237,37 @@ export function ProfitabilityInsightsPage() {
             )
           }
         />
+      </div>
+
+      {/* בורר תקופה אחיד + סיכום מצטבר של התקופה הנבחרת */}
+      <PeriodSelector
+        value={periodSel}
+        onChange={setPeriodSel}
+        availableFridays={availableFridays}
+      />
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 tabular-nums">
+        <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3">
+          <div className="text-[11px] font-bold text-slate-500">הזמנות ({resolvedPeriod.label})</div>
+          <div className="text-lg font-black text-slate-900 mt-0.5">{periodSummary.totalOrders}</div>
+        </div>
+        <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3">
+          <div className="text-[11px] font-bold text-slate-500">הכנסה כוללת</div>
+          <div className="text-lg font-black text-emerald-700 mt-0.5">{formatILS(periodSummary.totalRevenue)}</div>
+        </div>
+        <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3">
+          <div className="text-[11px] font-bold text-slate-500">עלות והוצאות</div>
+          <div className="text-lg font-black text-red-700 mt-0.5">{formatILS(periodSummary.totalCost)}</div>
+        </div>
+        <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3">
+          <div className="text-[11px] font-bold text-slate-500">רווח נקי</div>
+          <div className={`text-lg font-black mt-0.5 ${periodSummary.netProfit >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
+            {formatILS(periodSummary.netProfit)}
+          </div>
+        </div>
+        <div className="col-span-2 sm:col-span-1 bg-[#FAF6F0] rounded-2xl border border-[#E8D5BE] p-3">
+          <div className="text-[11px] font-bold text-slate-600">% רווח מצטבר</div>
+          <div className="text-lg font-black text-[#C85A17] mt-0.5">{periodSummary.marginPct}%</div>
+        </div>
       </div>
 
       {/* פיצול רווחיות ליום שישי לפי מסלול (כולל הזמנות מוקדמות + ריכוז מהיר לשישי קודם) */}

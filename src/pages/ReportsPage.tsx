@@ -14,38 +14,56 @@ import {
 import { apiFetch } from '../lib/api';
 import { formatILS, formatPercent, getNextFridayISO, ROLE_LABELS } from '../lib/format';
 import { downloadCsv } from '../lib/csvExport';
+import { printHtmlReport } from '../lib/printReport';
 import { TableExportActions } from '../components/TableExportActions';
 import { FridayChannelProfitCard } from '../components/FridayChannelProfitCard';
-import { FridaySelector } from '../components/FridaySelector';
+import {
+  PeriodSelector,
+  createDefaultPeriodSelection,
+  resolvePeriodSelection,
+  type PeriodSelection,
+} from '../components/PeriodSelector';
 import { WasteTrackingSheet } from '../components/WasteTrackingSheet';
 import { AnalyticsSection } from '../components/AnalyticsSection';
-import type { PnlReportResponse } from '../types';
+import type { Order, PnlReportResponse } from '../types';
 
 export function ReportsPage() {
-  const [mode, setMode] = useState<'friday' | 'month' | 'custom'>('friday');
-  const [fridayDate, setFridayDate] = useState(getNextFridayISO());
-  const [month, setMonth] = useState(new Date().toISOString().slice(0, 7));
-  const [fromDate, setFromDate] = useState(() => {
-    const d = new Date();
-    d.setDate(1);
-    return d.toISOString().slice(0, 10);
-  });
-  const [toDate, setToDate] = useState(getNextFridayISO());
-
+  const [periodSel, setPeriodSel] = useState<PeriodSelection>(() =>
+    createDefaultPeriodSelection(getNextFridayISO())
+  );
+  const [availableFridays, setAvailableFridays] = useState<string[]>([]);
   const [report, setReport] = useState<PnlReportResponse | null>(null);
   const [wasteOpen, setWasteOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
+  useEffect(() => {
+    apiFetch<{ orders: Order[] }>('/api/orders')
+      .then((res) => {
+        const set = new Set<string>();
+        for (const o of res.orders || []) {
+          if (o.friday_date) set.add(o.friday_date);
+        }
+        setAvailableFridays(Array.from(set).sort());
+      })
+      .catch(() => {});
+  }, []);
+
   const loadReport = useCallback(async () => {
     setLoading(true);
     try {
-      const qs = new URLSearchParams({ mode });
-      if (mode === 'friday') qs.set('friday_date', fridayDate);
-      else if (mode === 'month') qs.set('month', month);
-      else {
-        qs.set('from_date', fromDate);
-        qs.set('to_date', toDate);
+      const resolved = resolvePeriodSelection(periodSel, availableFridays);
+      const qs = new URLSearchParams();
+      if (periodSel.mode === 'friday') {
+        qs.set('mode', 'friday');
+        qs.set('friday_date', periodSel.fridayDate);
+      } else if (periodSel.mode === 'month') {
+        qs.set('mode', 'month');
+        qs.set('month', periodSel.month);
+      } else {
+        qs.set('mode', 'custom');
+        qs.set('from_date', resolved.fromDate || '2020-01-01');
+        qs.set('to_date', resolved.toDate || '2099-12-31');
       }
 
       const data = await apiFetch<PnlReportResponse>(`/api/finance/pnl?${qs.toString()}`);
@@ -56,11 +74,38 @@ export function ReportsPage() {
     } finally {
       setLoading(false);
     }
-  }, [mode, fridayDate, month, fromDate, toDate]);
+  }, [periodSel, availableFridays]);
 
   useEffect(() => {
     loadReport();
   }, [loadReport]);
+
+  const printFullPnlReport = () => {
+    if (!report) return;
+    const p = report.pnl;
+    const sub = report.subsidized;
+    const resolved = resolvePeriodSelection(periodSel, availableFridays);
+    printHtmlReport({
+      title: 'דוח רווח והפסד וניתוח נתונים',
+      periodLabel: `תקופה: ${resolved.label}`,
+      headers: ['סעיף', 'סכום (₪)'],
+      rows: [
+        ['הכנסות מסחריות — הזמנות לקוחות', p.customer_orders_revenue],
+        ['הכנסות מסחריות — הזמנות ספקים', p.supplier_orders_revenue],
+        ['הכנסות מסחריות — קופת דוכן (מזומן)', p.walkin_stall_cash],
+        ['הכנסות מסחריות — קופת דוכן (פייבוקס)', p.walkin_stall_paybox],
+        ['הכנסות מסחריות — קופת דוכן (העברה בנקאית)', p.walkin_stall_transfer],
+        ['סה״כ הכנסות מסחריות', p.total_revenue],
+        ['עלות המכר המסחרי (COGS)', -p.total_cogs],
+        ['פחת סוף יום', -p.waste_cost],
+        ['רווח גולמי מסחרי', p.gross_profit],
+        ['הוצאות תפעול משתנות', -p.variable_expenses],
+        ['הוצאות קבועות יחסיות', -p.prorated_fixed_expenses],
+        ['עלות חבילות מסובסדות בתקופה (סעיף נפרד)', sub.period_cost],
+      ],
+      summaryRow: ['רווח נקי מסחרי', p.net_profit],
+    });
+  };
 
   const exportPnlCsv = () => {
     if (!report) return;
@@ -138,72 +183,26 @@ export function ReportsPage() {
               דירוג מוצרים, השוואת תקופות, גרף מגמות, ודוח רווח והפסד מלא (כולל פחת והתאמת קופה).
             </p>
           </div>
-          <TableExportActions onExportExcel={exportPnlCsv} excelLabel="ייצוא דוח לאקסל" />
-        </div>
-
-        {/* בורר תקופה */}
-        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 bg-white p-2.5 rounded-2xl border border-[#E8D5BE] shadow-soft w-full lg:w-auto max-w-full">
-          <div className="grid grid-cols-3 gap-1.5 w-full sm:w-auto">
-            {(
-              [
-                ['friday', 'לפי שישי'],
-                ['month', 'חודשי'],
-                ['custom', 'טווח תאריכים'],
-              ] as const
-            ).map(([m, label]) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setMode(m)}
-                className={`min-h-[48px] md:min-h-[38px] px-3 py-2 rounded-xl text-xs font-bold transition-colors ${
-                  mode === m ? 'bg-[#C85A17] text-white' : 'text-slate-600 bg-[#FAF6F0] hover:bg-[#F3E9DC]'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          {mode === 'friday' && (
-            <div className="w-full sm:w-auto">
-              <FridaySelector value={fridayDate} onChange={setFridayDate} label="" />
-            </div>
-          )}
-          {mode === 'month' && (
-            <input
-              type="month"
-              value={month}
-              onChange={(e) => setMonth(e.target.value)}
-              className="w-full sm:w-auto min-h-[48px] md:min-h-[38px] px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm font-bold"
-            />
-          )}
-          {mode === 'custom' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full sm:w-auto text-xs">
-              <label className="flex items-center gap-2">
-                <span className="text-slate-500 font-bold shrink-0">מ-</span>
-                <input
-                  type="date"
-                  value={fromDate}
-                  onChange={(e) => setFromDate(e.target.value)}
-                  className="w-full min-h-[48px] md:min-h-[38px] px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] font-semibold"
-                />
-              </label>
-              <label className="flex items-center gap-2">
-                <span className="text-slate-500 font-bold shrink-0">עד</span>
-                <input
-                  type="date"
-                  value={toDate}
-                  onChange={(e) => setToDate(e.target.value)}
-                  className="w-full min-h-[48px] md:min-h-[38px] px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] font-semibold"
-                />
-              </label>
-            </div>
-          )}
+          <TableExportActions
+            onExportExcel={exportPnlCsv}
+            onPrint={printFullPnlReport}
+            excelLabel="ייצוא דוח לאקסל"
+            printLabel="הדפסה / PDF"
+          />
         </div>
       </div>
 
+      {/* בורר תקופה אחיד: שישי בודד | חודש | בחירת שבועות | הכל */}
+      <PeriodSelector
+        value={periodSel}
+        onChange={setPeriodSel}
+        availableFridays={availableFridays}
+      />
+
       {/* פיצול רווחיות ליום שישי לפי מסלול (הפרדת הזמנות מוקדמות + הזנת ריכוז מהיר לשישי קודם) */}
-      <FridayChannelProfitCard externalFridayDate={mode === 'friday' ? fridayDate : undefined} />
+      <FridayChannelProfitCard
+        externalFridayDate={periodSel.mode === 'friday' ? periodSel.fridayDate : undefined}
+      />
 
       {error && (
         <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-sm font-bold">
@@ -689,17 +688,28 @@ export function ReportsPage() {
       )}
 
       {/* מודול ניתוח נתונים: השוואת תקופות, גרף מגמות ודירוג ביצועי מוצרים */}
-      <AnalyticsSection
-        mode={mode}
-        fridayDate={fridayDate}
-        month={month}
-        fromDate={fromDate}
-        toDate={toDate}
-      />
+      {(() => {
+        const resolved = resolvePeriodSelection(periodSel, availableFridays);
+        const analyticsMode: 'friday' | 'month' | 'custom' =
+          periodSel.mode === 'friday'
+            ? 'friday'
+            : periodSel.mode === 'month'
+              ? 'month'
+              : 'custom';
+        return (
+          <AnalyticsSection
+            mode={analyticsMode}
+            fridayDate={periodSel.fridayDate}
+            month={periodSel.month}
+            fromDate={resolved.fromDate || '2020-01-01'}
+            toDate={resolved.toDate || '2099-12-31'}
+          />
+        );
+      })()}
 
       <WasteTrackingSheet
         open={wasteOpen}
-        initialFriday={fridayDate}
+        initialFriday={periodSel.fridayDate}
         onClose={() => setWasteOpen(false)}
         onSaved={loadReport}
       />

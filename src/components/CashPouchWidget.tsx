@@ -8,7 +8,6 @@ import {
   Plus,
   Minus,
   Trash2,
-  RotateCcw,
   Mail,
   Smartphone,
 } from 'lucide-react';
@@ -62,7 +61,7 @@ function round2(n: number): number {
   return Math.round((Number(n) || 0) * 100) / 100;
 }
 
-function CoinVisual({ value }: { value: number }) {
+function CoinVisual({ value, sizeCls = 'w-11 h-11' }: { value: number; sizeCls?: string }) {
   const src = COIN_IMAGE_MAP[String(value)];
   if (src) {
     return (
@@ -70,7 +69,7 @@ function CoinVisual({ value }: { value: number }) {
         src={src}
         alt={`${value} ₪`}
         loading="lazy"
-        className="w-8 h-8 object-contain rounded-full drop-shadow-sm select-none pointer-events-none"
+        className={`${sizeCls} object-cover rounded-full drop-shadow-sm select-none pointer-events-none`}
       />
     );
   }
@@ -78,7 +77,7 @@ function CoinVisual({ value }: { value: number }) {
   return (
     <span
       dir="ltr"
-      className="w-8 h-8 rounded-full bg-amber-100 border border-amber-400 text-amber-950 text-[10px] font-black inline-flex items-center justify-center shrink-0"
+      className={`${sizeCls} rounded-full bg-amber-100 border border-amber-400 text-amber-950 text-[10px] font-black inline-flex items-center justify-center shrink-0`}
     >
       {label}
     </span>
@@ -287,10 +286,11 @@ export function CashPouchWidget({
             <button
               type="button"
               onClick={handleFillFullPouch}
-              className="px-2 py-1 rounded-lg bg-[#C85A17] hover:bg-[#A9440F] text-white text-[10px] font-extrabold shadow-sm"
-              title={`טען פאוץ׳ מלא (${formatILS(fullPouchMaxTotal)})`}
+              className="px-2 py-1 rounded-lg bg-[#C85A17] hover:bg-[#A9440F] text-white text-[10px] font-extrabold shadow-sm inline-flex items-center gap-1"
+              title={`מלא פאוץ׳ (${formatILS(fullPouchMaxTotal)})`}
             >
-              טען פאוץ׳
+              <Coins className="w-3 h-3" />
+              <span>מלא פאוץ׳</span>
             </button>
             <button
               type="button"
@@ -300,15 +300,6 @@ export function CashPouchWidget({
               aria-label="הגדרות פאוץ׳ מטבעות"
             >
               <Settings className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={onResetStage}
-              className="p-1.5 rounded-lg bg-[#FAF6F0] hover:bg-red-50 border border-[#E8D5BE] text-slate-500 hover:text-red-600"
-              title="אפס ספירה"
-              aria-label="אפס ספירה"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
             </button>
             <button
               type="button"
@@ -642,7 +633,8 @@ export function CashPouchWidget({
                     key={slot.key}
                     className="p-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] flex items-center justify-between gap-2 text-xs"
                   >
-                    <span className="font-extrabold text-slate-500 w-6">#{idx + 1}</span>
+                    <span className="font-extrabold text-slate-500 w-5">#{idx + 1}</span>
+                    <CoinVisual value={slot.value} sizeCls="w-7 h-7" />
                     <select
                       value={isPreset ? String(slot.value) : 'custom'}
                       onChange={(e) => {
