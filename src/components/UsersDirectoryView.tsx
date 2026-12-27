@@ -10,6 +10,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { pushLocalStateToCloud } from '../lib/supabaseSync';
 import {
   CUSTOMER_TYPE_LABELS,
   CUSTOMER_TYPE_ORDER,
@@ -56,27 +57,6 @@ type ProfileTab = 'orders' | 'ledger' | 'settings';
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
-}
-
-const PAYER_MONTHLY_KEY = 'fsm_payer_monthly_cap_v1';
-
-function loadPayerMonthlyMap(): Record<string, number> {
-  try {
-    const raw = localStorage.getItem(PAYER_MONTHLY_KEY);
-    return raw ? (JSON.parse(raw) as Record<string, number>) : {};
-  } catch {
-    return {};
-  }
-}
-
-function savePayerMonthlyAmount(userId: number, amount: number): void {
-  try {
-    const map = loadPayerMonthlyMap();
-    map[String(userId)] = Math.max(0, round2(amount));
-    localStorage.setItem(PAYER_MONTHLY_KEY, JSON.stringify(map));
-  } catch {
-    // ignore
-  }
 }
 
 export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: UsersDirectoryViewProps) {
@@ -140,8 +120,10 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
   const [deletingTxBusy, setDeletingTxBusy] = useState(false);
   const [deleteTxError, setDeleteTxError] = useState('');
   const [expandedLedgerFridays, setExpandedLedgerFridays] = useState<Record<string, boolean>>({});
+  const [selectedOrderIdsByFriday, setSelectedOrderIdsByFriday] = useState<Record<string, number[]>>({});
   const [deleteOrdersModal, setDeleteOrdersModal] = useState<{
     title: string;
+    fridayDate: string;
     orders: Order[];
   } | null>(null);
   const [deletingOrdersBusy, setDeletingOrdersBusy] = useState(false);
@@ -163,11 +145,31 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  // רמה 2: בלוקים לפי יום שישי + מודאל פרטי הזמנה מלאים + תשלום חודשי קבוע למשלם
+  // רמה 2: בלוקים לפי יום שישי + מודאל פרטי הזמנה מלאים
   const [expandedFridays, setExpandedFridays] = useState<Record<string, boolean>>({});
   const [inspectOrder, setInspectOrder] = useState<Order | null>(null);
-  const [monthlyPayerMap, setMonthlyPayerMap] = useState<Record<string, number>>(() => loadPayerMonthlyMap());
-  const [monthlyPayerDraft, setMonthlyPayerDraft] = useState('');
+
+  const toggleOrderSelection = (friKey: string, orderId: number) => {
+    setSelectedOrderIdsByFriday((prev) => {
+      const curr = prev[friKey] || [];
+      const next = curr.includes(orderId)
+        ? curr.filter((id) => id !== orderId)
+        : [...curr, orderId];
+      return { ...prev, [friKey]: next };
+    });
+  };
+
+  const selectAllInFriday = (friKey: string, ids: number[]) => {
+    setSelectedOrderIdsByFriday((prev) => ({ ...prev, [friKey]: ids }));
+  };
+
+  const clearFridaySelection = (friKey: string) => {
+    setSelectedOrderIdsByFriday((prev) => {
+      const next = { ...prev };
+      delete next[friKey];
+      return next;
+    });
+  };
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -227,15 +229,8 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
         default_pricing_mode: (u.default_pricing_mode || 'regular') as DefaultPricingMode,
         custom_prices: cp,
       });
-      const mMap = loadPayerMonthlyMap();
-      const defaultMonthly =
-        mMap[String(u.id)] !== undefined
-          ? mMap[String(u.id)]
-          : /יאיר\s*שרפי|שרפי\s*יאיר/.test(u.name || '')
-          ? 600
-          : 0;
-      setMonthlyPayerDraft(String(defaultMonthly));
       setExpandedFridays({});
+      setSelectedOrderIdsByFriday({});
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה בטעינת תיק הלקוח');
     } finally {
@@ -404,9 +399,6 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
           method: 'PUT',
           body: JSON.stringify(payload),
         });
-        const nextMonthly = Math.max(0, Number(monthlyPayerDraft) || 0);
-        savePayerMonthlyAmount(targetUser.id, nextMonthly);
-        setMonthlyPayerMap((prev) => ({ ...prev, [String(targetUser.id)]: nextMonthly }));
         showToast('✓ ההגדרות נשמרו');
         await Promise.all([loadData(), loadSelectedProfile(targetUser.id)]);
       } else {
@@ -520,10 +512,12 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
       }
       const count = deleteOrdersModal.orders.length;
       setDeleteOrdersModal(null);
+      setSelectedOrderIdsByFriday({});
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
       showToast(
         count > 1
-          ? `✓ נמחקו ${count} מארזים והיתרה עודכנה`
-          : '✓ ההזמנה נמחקה והיתרה עודכנה'
+          ? `✓ נמחקו ${count} הזמנות של ${selectedUser.name} והיתרה עודכנה`
+          : `✓ ההזמנה של ${selectedUser.name} נמחקה והיתרה עודכנה`
       );
       await Promise.all([loadData(), loadSelectedProfile(selectedUser.id)]);
     } catch (err) {
@@ -924,13 +918,6 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                 ) : isPayer ? (
                   /* בלוקים מאוחדים לפי תאריך יום שישי (מהאחרון לישן) */
                   (() => {
-                    const monthlyFee =
-                      monthlyPayerMap[String(selectedUser.id)] !== undefined
-                        ? monthlyPayerMap[String(selectedUser.id)]
-                        : /יאיר\s*שרפי|שרפי\s*יאיר/.test(selectedUser.name || '')
-                        ? 600
-                        : 0;
-                    const weeklyPayerShare = round2(monthlyFee / 4);
                     const byFri = new Map<string, Order[]>();
                     for (const o of profileLedger.orders) {
                       const list = byFri.get(o.friday_date) || [];
@@ -964,9 +951,12 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                           paidSum = round2(paidSum);
                           const friRemaining = round2(Math.max(0, orderAmountSum - paidSum));
                           const subsidySum = round2(Math.max(0, preorderSum - costSum));
-                          const stallAbsorbs = round2(Math.max(0, costSum - weeklyPayerShare));
                           const isOpen =
                             expandedFridays[fri] !== undefined ? expandedFridays[fri] : idx === 0;
+                          const selKey = `ord:${fri}`;
+                          const selectedIds = selectedOrderIdsByFriday[selKey] || [];
+                          const allIds = friOrders.map((o) => o.id);
+                          const allSelected = allIds.length > 0 && selectedIds.length === allIds.length;
 
                           return (
                             <div key={fri} className="bg-white">
@@ -997,9 +987,9 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                                 </div>
 
                                 {isSubsidizedPayer ? (
-                                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] tabular-nums pr-6">
+                                  <div className="grid grid-cols-3 gap-2 text-[11px] tabular-nums pr-6">
                                     <div className="px-2.5 py-1.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE]">
-                                      <div className="text-slate-500">עלות מארזים</div>
+                                      <div className="text-slate-500">עלות מארזים (חיוב בפועל)</div>
                                       <div className="font-extrabold text-slate-900">{formatILS(costSum)}</div>
                                     </div>
                                     <div className="px-2.5 py-1.5 rounded-xl bg-amber-50/70 border border-amber-200">
@@ -1007,14 +997,8 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                                       <div className="font-extrabold text-amber-950">{formatILS(preorderSum)}</div>
                                     </div>
                                     <div className="px-2.5 py-1.5 rounded-xl bg-purple-50/70 border border-purple-200">
-                                      <div className="text-purple-900">סבסוד (פער)</div>
+                                      <div className="text-purple-900">פער מול מוקדמת</div>
                                       <div className="font-extrabold text-purple-950">{formatILS(subsidySum)}</div>
-                                    </div>
-                                    <div className="px-2.5 py-1.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
-                                      <div className="text-emerald-900">
-                                        ספיגת דוכן {monthlyFee > 0 ? `(אחרי ₪${monthlyFee}/חודש)` : ''}
-                                      </div>
-                                      <div className="font-extrabold text-emerald-900">{formatILS(stallAbsorbs)}</div>
                                     </div>
                                   </div>
                                 ) : (
@@ -1038,46 +1022,104 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                               </button>
 
                               {isOpen && (
-                                <div className="border-t border-[#F3E9DC] bg-[#FDFBF7] divide-y divide-[#F3E9DC]">
-                                  {friOrders.map((o) => {
-                                    const dual = computeOrderCostAndPreorder(o.items || [], products);
-                                    const isSub = o.order_type === 'charity';
-                                    return (
+                                <div className="border-t border-[#F3E9DC] bg-[#FDFBF7]">
+                                  {/* סרגל בחירה ומחיקה מרוכזת לשישי זה (להזמנות של משלם זה בלבד) */}
+                                  <div className="px-4 py-2 bg-[#FAF6F0] border-b border-[#EFE4D6] flex items-center justify-between gap-2 flex-wrap">
+                                    <div className="flex items-center gap-2">
                                       <button
-                                        key={o.id}
                                         type="button"
-                                        onClick={() => setInspectOrder(o)}
-                                        className="w-full px-5 py-2.5 text-right flex flex-wrap items-center justify-between gap-2 hover:bg-white transition-colors"
+                                        onClick={() =>
+                                          allSelected
+                                            ? clearFridaySelection(selKey)
+                                            : selectAllInFriday(selKey, allIds)
+                                        }
+                                        className="px-2.5 py-1 rounded-lg border border-[#E8D5BE] bg-white hover:bg-[#FFF7ED] text-[11px] font-extrabold text-slate-700"
                                       >
-                                        <div className="min-w-0">
-                                          <div className="flex items-center gap-1.5 flex-wrap text-xs">
-                                            <span className="font-extrabold text-slate-900">
-                                              {o.recipient_name}
-                                            </span>
-                                            <span className="text-slate-400 tabular-nums">#{o.id}</span>
-                                            <span className="text-slate-500">
-                                              · {ORDER_STATUS_LABELS[o.status]}
-                                            </span>
-                                          </div>
-                                          <div className="text-[11px] text-slate-500 truncate">
-                                            {(o.items || [])
-                                              .map((it) => `${it.quantity} ${it.product_name}`)
-                                              .join(' · ')}
-                                          </div>
-                                        </div>
-                                        <div className="text-left tabular-nums text-xs shrink-0">
-                                          <div className="font-extrabold text-slate-900">
-                                            {isSub ? `עלות ${formatILS(dual.costTotal)}` : formatILS(o.total_amount)}
-                                          </div>
-                                          <div className="text-[10px] text-slate-500">
-                                            {isSub
-                                              ? `מוקדמת ${formatILS(dual.preorderTotal)}`
-                                              : `שולם ${formatILS(o.paid_amount)}`}
-                                          </div>
-                                        </div>
+                                        {allSelected ? 'נקה בחירה' : 'סמן הכל'}
                                       </button>
-                                    );
-                                  })}
+                                      {selectedIds.length > 0 && (
+                                        <span className="text-[11px] font-bold text-slate-500 tabular-nums">
+                                          נבחרו {selectedIds.length} מתוך {allIds.length}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {selectedIds.length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const picked = friOrders.filter((o) =>
+                                            selectedIds.includes(o.id)
+                                          );
+                                          setDeleteOrdersError('');
+                                          setDeleteOrdersModal({
+                                            title: `מחיקת ${picked.length} הזמנות נבחרות`,
+                                            fridayDate: fri,
+                                            orders: picked,
+                                          });
+                                        }}
+                                        className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-extrabold"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                        <span>מחק מסומנות ({selectedIds.length})</span>
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  <div className="divide-y divide-[#F3E9DC]">
+                                    {friOrders.map((o) => {
+                                      const dual = computeOrderCostAndPreorder(o.items || [], products);
+                                      const isSub = o.order_type === 'charity';
+                                      const isChecked = selectedIds.includes(o.id);
+                                      return (
+                                        <div
+                                          key={o.id}
+                                          className={`px-4 py-2.5 flex items-center gap-2.5 hover:bg-white transition-colors ${
+                                            isChecked ? 'bg-red-50/40' : ''
+                                          }`}
+                                        >
+                                          <input
+                                            type="checkbox"
+                                            checked={isChecked}
+                                            onChange={() => toggleOrderSelection(selKey, o.id)}
+                                            aria-label={`בחר הזמנה #${o.id}`}
+                                            className="w-4 h-4 rounded accent-red-600 shrink-0 cursor-pointer"
+                                          />
+                                          <button
+                                            type="button"
+                                            onClick={() => setInspectOrder(o)}
+                                            className="flex-1 min-w-0 text-right flex flex-wrap items-center justify-between gap-2"
+                                          >
+                                            <div className="min-w-0">
+                                              <div className="flex items-center gap-1.5 flex-wrap text-xs">
+                                                <span className="font-extrabold text-slate-900">
+                                                  {o.recipient_name}
+                                                </span>
+                                                <span className="text-slate-400 tabular-nums">#{o.id}</span>
+                                                <span className="text-slate-500">
+                                                  · {ORDER_STATUS_LABELS[o.status]}
+                                                </span>
+                                              </div>
+                                              <div className="text-[11px] text-slate-500 truncate">
+                                                {(o.items || [])
+                                                  .map((it) => `${it.quantity} ${it.product_name}`)
+                                                  .join(' · ')}
+                                              </div>
+                                            </div>
+                                            <div className="text-left tabular-nums text-xs shrink-0">
+                                              <div className="font-extrabold text-slate-900">
+                                                {isSub ? `עלות ${formatILS(dual.costTotal)}` : formatILS(o.total_amount)}
+                                              </div>
+                                              <div className="text-[10px] text-slate-500">
+                                                {isSub
+                                                  ? `מוקדמת ${formatILS(dual.preorderTotal)}`
+                                                  : `שולם ${formatILS(o.paid_amount)}`}
+                                              </div>
+                                            </div>
+                                          </button>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
                                 </div>
                               )}
                             </div>
@@ -1328,72 +1370,115 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                               </div>
                             </div>
 
-                            {/* אקורדיון פירוט מארזים לאותו שישי + מחיקה בודדת / גורפת */}
-                            {isGroupedFriday && groupOpen && row.groupedOrders && (
-                              <div className="mt-2 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] overflow-hidden">
-                                <div className="divide-y divide-[#EFE4D6]">
-                                  {row.groupedOrders.map((item) => (
-                                    <div
-                                      key={item.order.id}
-                                      className="px-3 py-2 flex items-center justify-between gap-2 text-[11px]"
-                                    >
+                            {/* אקורדיון פירוט מארזים לאותו שישי + סימון וי ומחיקה מרוכזת */}
+                            {isGroupedFriday && groupOpen && row.groupedOrders && (() => {
+                              const ledKey = `led:${row.date}`;
+                              const ledSelectedIds = selectedOrderIdsByFriday[ledKey] || [];
+                              const allGroupIds = row.groupedOrders.map((x) => x.order.id);
+                              const allGroupSelected =
+                                allGroupIds.length > 0 && ledSelectedIds.length === allGroupIds.length;
+                              return (
+                                <div className="mt-2 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] overflow-hidden">
+                                  {/* סרגל בחירה: סמן הכל / נקה בחירה + מחק מסומנות */}
+                                  <div className="px-3 py-2 bg-white/80 border-b border-[#EFE4D6] flex items-center justify-between gap-2 flex-wrap">
+                                    <div className="flex items-center gap-2">
                                       <button
                                         type="button"
-                                        onClick={() => setInspectOrder(item.order)}
-                                        className="min-w-0 text-right flex-1 hover:underline"
+                                        onClick={() =>
+                                          allGroupSelected
+                                            ? clearFridaySelection(ledKey)
+                                            : selectAllInFriday(ledKey, allGroupIds)
+                                        }
+                                        className="px-2.5 py-1 rounded-lg border border-[#E8D5BE] bg-white hover:bg-[#FFF7ED] text-[11px] font-extrabold text-slate-700"
                                       >
-                                        <div className="font-extrabold text-slate-900 truncate">
-                                          {item.label}
-                                        </div>
-                                        <div className="text-[10px] text-slate-500 truncate">
-                                          {(item.order.items || [])
-                                            .map((it) => `${it.quantity}× ${it.product_name}`)
-                                            .join(' · ')}
-                                        </div>
+                                        {allGroupSelected ? 'נקה בחירה' : 'סמן הכל'}
                                       </button>
-                                      <div className="flex items-center gap-2 shrink-0">
-                                        <span className="font-extrabold text-red-600 tabular-nums">
-                                          -{formatILS(item.amount)}
+                                      {ledSelectedIds.length > 0 && (
+                                        <span className="text-[10px] font-bold text-slate-500 tabular-nums">
+                                          נבחרו {ledSelectedIds.length} מתוך {allGroupIds.length}
                                         </span>
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setDeleteOrdersError('');
-                                            setDeleteOrdersModal({
-                                              title: `מחיקת ${item.label}`,
-                                              orders: [item.order],
-                                            });
-                                          }}
-                                          className="p-1.5 rounded-lg text-red-500 hover:bg-red-50"
-                                          title="מחק הזמנה זו"
-                                        >
-                                          <Trash2 className="w-3.5 h-3.5" />
-                                        </button>
-                                      </div>
+                                      )}
                                     </div>
-                                  ))}
+                                    {ledSelectedIds.length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const picked = row.groupedOrders!
+                                            .filter((x) => ledSelectedIds.includes(x.order.id))
+                                            .map((x) => x.order);
+                                          setDeleteOrdersError('');
+                                          setDeleteOrdersModal({
+                                            title: `מחיקת ${picked.length} הזמנות נבחרות`,
+                                            fridayDate: row.date,
+                                            orders: picked,
+                                          });
+                                        }}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-extrabold"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                        <span>מחק מסומנות ({ledSelectedIds.length})</span>
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  <div className="divide-y divide-[#EFE4D6]">
+                                    {row.groupedOrders.map((item) => {
+                                      const isChecked = ledSelectedIds.includes(item.order.id);
+                                      return (
+                                        <div
+                                          key={item.order.id}
+                                          className={`px-3 py-2 flex items-center justify-between gap-2 text-[11px] ${
+                                            isChecked ? 'bg-red-50/50' : ''
+                                          }`}
+                                        >
+                                          <input
+                                            type="checkbox"
+                                            checked={isChecked}
+                                            onChange={() => toggleOrderSelection(ledKey, item.order.id)}
+                                            aria-label={`בחר ${item.label}`}
+                                            className="w-4 h-4 rounded accent-red-600 shrink-0 cursor-pointer"
+                                          />
+                                          <button
+                                            type="button"
+                                            onClick={() => setInspectOrder(item.order)}
+                                            className="min-w-0 text-right flex-1 hover:underline"
+                                          >
+                                            <div className="font-extrabold text-slate-900 truncate">
+                                              {item.label}
+                                            </div>
+                                            <div className="text-[10px] text-slate-500 truncate">
+                                              {(item.order.items || [])
+                                                .map((it) => `${it.quantity}× ${it.product_name}`)
+                                                .join(' · ')}
+                                            </div>
+                                          </button>
+                                          <div className="flex items-center gap-2 shrink-0">
+                                            <span className="font-extrabold text-red-600 tabular-nums">
+                                              -{formatILS(item.amount)}
+                                            </span>
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setDeleteOrdersError('');
+                                                setDeleteOrdersModal({
+                                                  title: `מחיקת ${item.label}`,
+                                                  fridayDate: row.date,
+                                                  orders: [item.order],
+                                                });
+                                              }}
+                                              className="p-1.5 rounded-lg text-red-500 hover:bg-red-50"
+                                              title="מחק הזמנה זו"
+                                            >
+                                              <Trash2 className="w-3.5 h-3.5" />
+                                            </button>
+                                          </div>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
                                 </div>
-                                <div className="px-3 py-2 bg-white/70 border-t border-[#EFE4D6] flex items-center justify-between gap-2">
-                                  <span className="text-[10px] font-bold text-slate-500">
-                                    ניקוי כפילויות לשישי {row.date}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setDeleteOrdersError('');
-                                      setDeleteOrdersModal({
-                                        title: `מחיקת כל ${row.groupedOrders!.length} המארזים של ${row.date}`,
-                                        orders: row.groupedOrders!.map((x) => x.order),
-                                      });
-                                    }}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-red-200 bg-white hover:bg-red-50 text-[11px] font-extrabold text-red-600"
-                                  >
-                                    <Trash2 className="w-3 h-3" />
-                                    <span>מחק את כל {row.groupedOrders.length} המארזים</span>
-                                  </button>
-                                </div>
-                              </div>
-                            )}
+                              );
+                            })()}
 
                             {/* מחיקה מהירה להזמנה בודדת בכרטסת */}
                             {!isGroupedFriday && row.kind === 'debit' && row.order && (
@@ -1411,6 +1496,7 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                                     setDeleteOrdersError('');
                                     setDeleteOrdersModal({
                                       title: `מחיקת ${row.label}`,
+                                      fridayDate: row.date,
                                       orders: [row.order!],
                                     });
                                   }}
@@ -1603,23 +1689,6 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                       ))}
                     </div>
                   </div>
-
-                  {isPayer && (
-                    <div>
-                      <label className="block text-xs font-bold text-slate-600 mb-1">
-                        תשלום חודשי קבוע של המשלם (₪/חודש — לחישוב ספיגת הדוכן, למשל 600)
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        step="any"
-                        dir="ltr"
-                        value={monthlyPayerDraft}
-                        onChange={(e) => setMonthlyPayerDraft(e.target.value)}
-                        className="w-full sm:w-48 px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm font-bold tabular-nums"
-                      />
-                    </div>
-                  )}
 
                   {products.length > 0 && (
                     <div className="border border-[#E8D5BE] rounded-2xl overflow-hidden">
@@ -2078,8 +2147,10 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
           maxWidthClass="md:max-w-sm"
         >
           <div className="space-y-3">
-            <div className="p-3 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-900 font-bold">
-              פעולה זו תמחק {deleteOrdersModal?.orders.length === 1 ? 'את ההזמנה' : `${deleteOrdersModal?.orders.length || 0} הזמנות`} ותעדכן מיד את יתרת הכרטסת. האם להמשיך?
+            <div className="p-3 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-900 font-bold leading-relaxed">
+              האם למחוק {deleteOrdersModal?.orders.length || 0} הזמנות נבחרות של{' '}
+              <strong>{selectedUser.name}</strong> מתאריך{' '}
+              <strong>{deleteOrdersModal?.fridayDate || ''}</strong>? פעולה זו תעדכן מיד את הכרטסת והיתרה.
             </div>
             {deleteOrdersError && (
               <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-bold">
