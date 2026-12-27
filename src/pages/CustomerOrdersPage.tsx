@@ -27,6 +27,7 @@ import { BottomSheet } from '../components/BottomSheet';
 import { QuickPaymentSheet } from '../components/QuickPaymentSheet';
 import { QuickAdminOrderModal } from '../components/QuickAdminOrderModal';
 import { BundleOrdersModal, type OrderBundleGroup } from '../components/BundleOrdersModal';
+import { computeOrderFinancials, computeUserLedger } from '../lib/accountingEngine';
 import type {
   AdminProduct,
   BusinessSettings,
@@ -107,6 +108,8 @@ export function CustomerOrdersPage() {
   const [products, setProducts] = useState<AdminProduct[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [allNonAdminUsers, setAllNonAdminUsers] = useState<User[]>([]);
+  const [allTransactions, setAllTransactions] = useState<Transaction[]>([]);
+  const [allOrdersForLedger, setAllOrdersForLedger] = useState<Order[]>([]);
   const [bizSettings, setBizSettings] = useState<BusinessSettings | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   const [refreshingCloud, setRefreshingCloud] = useState(false);
@@ -165,10 +168,12 @@ export function CustomerOrdersPage() {
       const allTypesQs = new URLSearchParams();
       if (fridayDate) allTypesQs.set('friday_date', fridayDate);
 
-      const [allTypesRes, deletedRes, allCustOrdRes, prodRes, usrRes, setRes] = await Promise.all([
+      const [allTypesRes, deletedRes, allCustOrdRes, allOrdRes, txRes, prodRes, usrRes, setRes] = await Promise.all([
         apiFetch<{ orders: Order[] }>(`/api/orders?${allTypesQs.toString()}`),
         apiFetch<{ orders: Order[] }>('/api/orders?status=deleted_by_vendor&include_deleted=true'),
         apiFetch<{ orders: Order[] }>('/api/orders?order_type=customer'),
+        apiFetch<{ orders: Order[] }>('/api/orders'),
+        apiFetch<{ transactions: Transaction[] }>('/api/finance/transactions').catch(() => ({ transactions: [] })),
         apiFetch<{ products: AdminProduct[] }>('/api/products'),
         apiFetch<{ users: User[] }>('/api/users'),
         apiFetch<{ settings: BusinessSettings }>('/api/settings'),
@@ -176,6 +181,8 @@ export function CustomerOrdersPage() {
       setAllTypesWeekOrders(allTypesRes.orders);
       setDeletedOrders(deletedRes.orders);
       setRecentOrdersHistory(allCustOrdRes.orders);
+      setAllOrdersForLedger(allOrdRes.orders);
+      setAllTransactions(txRes.transactions || []);
       setProducts(prodRes.products.filter((p) => isProductActiveForPricingMode(p)));
       setAllNonAdminUsers(usrRes.users.filter((u) => u.role !== 'admin'));
       setUsers(usrRes.users.filter((u) => u.role === 'customer'));
@@ -867,6 +874,30 @@ export function CustomerOrdersPage() {
     setLedgerData(res);
   };
 
+  // הקצאת תשלומי כרטסת (FIFO) לכל הזמנה דרך accountingEngine — משקף מיד תשלומים שנרשמו בכרטסת
+  const paidByOrderFromLedger = useMemo(() => {
+    const map: Record<number, number> = {};
+    const uids = new Set<number>();
+    for (const o of allTypesWeekOrders) {
+      const owner = o.payer_id != null ? Number(o.payer_id) : o.user_id != null ? Number(o.user_id) : null;
+      if (owner) uids.add(owner);
+    }
+    const baseOrders = allOrdersForLedger.length > 0 ? allOrdersForLedger : allTypesWeekOrders;
+    for (const uid of uids) {
+      const ledger = computeUserLedger({
+        userId: uid,
+        users: allNonAdminUsers,
+        orders: baseOrders,
+        products,
+        transactions: allTransactions,
+      });
+      for (const [oid, amt] of Object.entries(ledger.paidByOrderId)) {
+        map[Number(oid)] = amt;
+      }
+    }
+    return map;
+  }, [allTypesWeekOrders, allOrdersForLedger, allNonAdminUsers, products, allTransactions]);
+
   const consolidatedSummary = useMemo(() => {
     const activeVisible = filteredOrders.filter(
       (o) => o.status !== 'cancelled' && o.status !== 'deleted_by_vendor'
@@ -875,11 +906,17 @@ export function CustomerOrdersPage() {
     let totalUnits = 0;
     let totalAmount = 0;
     let totalPaid = 0;
+    let totalOpen = 0;
     for (const o of activeVisible) {
-      if (o.order_type !== 'charity') {
-        totalAmount += computeEffectiveOrderTotal(o);
-        totalPaid += Number(o.paid_amount) || 0;
-      }
+      const fin = computeOrderFinancials({
+        order: o,
+        products,
+        transactions: allTransactions,
+        paidOverride: paidByOrderFromLedger[o.id],
+      });
+      totalAmount += fin.billedAmount;
+      totalPaid += Math.min(fin.billedAmount, fin.paidAmount);
+      totalOpen += Math.max(0, fin.billedAmount - fin.paidAmount);
       for (const it of o.items) {
         const qty = Number(it.quantity) || 0;
         totalUnits += qty;
@@ -894,10 +931,10 @@ export function CustomerOrdersPage() {
       totalUnits,
       totalAmount: roundedTotal,
       totalPaid: roundedPaid,
-      unpaid: Math.max(0, Math.round((roundedTotal - roundedPaid) * 100) / 100),
+      unpaid: Math.round(totalOpen * 100) / 100,
       productBreakdown,
     };
-  }, [filteredOrders]);
+  }, [filteredOrders, products, allTransactions, paidByOrderFromLedger]);
 
   const totals = {
     totalAmount: consolidatedSummary.totalAmount,
@@ -1585,17 +1622,18 @@ export function CustomerOrdersPage() {
       >
         {(() => {
           const activeList = allTypesWeekOrders.filter(
-            (o) =>
-              o.status !== 'cancelled' &&
-              o.status !== 'deleted_by_vendor' &&
-              o.order_type !== 'charity'
+            (o) => o.status !== 'cancelled' && o.status !== 'deleted_by_vendor'
           );
           const matching = activeList.filter((o) => {
-            const eff = computeEffectiveOrderTotal(o);
-            const paid = Number(o.paid_amount) || 0;
-            const rem = Math.max(0, eff - paid);
+            const fin = computeOrderFinancials({
+              order: o,
+              products,
+              transactions: allTransactions,
+              paidOverride: paidByOrderFromLedger[o.id],
+            });
+            const rem = Math.max(0, fin.billedAmount - fin.paidAmount);
             if (summaryModalKind === 'unpaid') return rem > 0.01;
-            if (summaryModalKind === 'paid') return paid > 0.01;
+            if (summaryModalKind === 'paid') return fin.paidAmount > 0.01;
             return true;
           });
 
@@ -1610,8 +1648,14 @@ export function CustomerOrdersPage() {
           return (
             <div className="divide-y divide-[#F1E6D8] border border-[#E8D5BE] rounded-2xl overflow-hidden bg-white max-h-[65vh] overflow-y-auto">
               {matching.map((o) => {
-                const eff = computeEffectiveOrderTotal(o);
-                const paid = Number(o.paid_amount) || 0;
+                const fin = computeOrderFinancials({
+                  order: o,
+                  products,
+                  transactions: allTransactions,
+                  paidOverride: paidByOrderFromLedger[o.id],
+                });
+                const eff = fin.billedAmount;
+                const paid = fin.paidAmount;
                 const rem = Math.max(0, Math.round((eff - paid) * 100) / 100);
                 return (
                   <div key={o.id} className="p-3 space-y-2 hover:bg-[#FDFBF7]">

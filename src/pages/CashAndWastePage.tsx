@@ -61,7 +61,8 @@ import {
   type StallSupplierKey,
 } from '../lib/stallOpsStore';
 import { pushLocalStateToCloud } from '../lib/supabaseSync';
-import type { AdminProduct, Order } from '../types';
+import { computeFridayPnL } from '../lib/accountingEngine';
+import type { AdminProduct, Order, Transaction, User } from '../types';
 
 const STEPS = [
   { id: 1, short: 'הזמנה' },
@@ -216,6 +217,8 @@ export function CashAndWastePage() {
   const [products, setProducts] = useState<AdminProduct[]>([]);
   const [weekOrders, setWeekOrders] = useState<Order[]>([]);
   const [allHistoryOrders, setAllHistoryOrders] = useState<Order[]>([]);
+  const [allUsers, setAllUsers] = useState<User[]>([]);
+  const [allTransactions, setAllTransactions] = useState<Transaction[]>([]);
   const [loadedSources, setLoadedSources] = useState<Record<LoadOrderSourceKey, boolean>>({
     preorder: true,
     subsidized: true,
@@ -303,12 +306,16 @@ export function CashAndWastePage() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [prodRes, ordRes, allOrdRes] = await Promise.all([
+      const [prodRes, ordRes, allOrdRes, usrRes, txRes] = await Promise.all([
         apiFetch<{ products: AdminProduct[] }>('/api/products'),
         apiFetch<{ orders: Order[] }>(`/api/orders?friday_date=${encodeURIComponent(fridayDate)}`),
         apiFetch<{ orders: Order[] }>('/api/orders').catch(() => ({ orders: [] as Order[] })),
+        apiFetch<{ users: User[] }>('/api/users').catch(() => ({ users: [] as User[] })),
+        apiFetch<{ transactions: Transaction[] }>('/api/finance/transactions').catch(() => ({ transactions: [] as Transaction[] })),
       ]);
       setProducts(prodRes.products.filter((p) => p.is_active));
+      setAllUsers(usrRes.users || []);
+      setAllTransactions(txRes.transactions || []);
       setWeekOrders(
         (ordRes.orders || []).filter(
           (o) => o.status !== 'cancelled' && o.status !== 'deleted_by_vendor'
@@ -347,16 +354,22 @@ export function CashAndWastePage() {
       special: { orders: 0, units: 0 },
     };
 
+    const userById = new Map(allUsers.map((u) => [Number(u.id), u]));
     for (const o of weekOrders) {
-      const customerDetails = `${o.recipient_name || ''} ${o.user_name || ''} ${o.notes || ''}`;
-      const src: LoadOrderSourceKey =
-        customerDetails.includes('גיאת')
-          ? 'giat'
-          : o.order_type === 'special'
-            ? 'special'
-            : o.order_type === 'charity'
-              ? 'subsidized'
-              : 'preorder';
+      const ownerId = o.payer_id != null ? Number(o.payer_id) : o.user_id != null ? Number(o.user_id) : null;
+      const owner = ownerId ? userById.get(ownerId) : undefined;
+      const isSupplierOrder = o.order_type === 'supplier' || owner?.role === 'supplier';
+      const isSubsidizedOrder =
+        o.order_type === 'charity' ||
+        owner?.default_pricing_mode === 'cost' ||
+        owner?.default_pricing_mode === 'custom';
+      const src: LoadOrderSourceKey = isSupplierOrder
+        ? 'giat'
+        : o.order_type === 'special'
+          ? 'special'
+          : isSubsidizedOrder
+            ? 'subsidized'
+            : 'preorder';
       counts[src].orders += 1;
       for (const it of o.items) {
         const itemProd = prodById.get(it.product_id);
@@ -406,17 +419,21 @@ export function CashAndWastePage() {
       }
     };
 
+    const userById = new Map(allUsers.map((u) => [Number(u.id), u]));
     for (const o of prevOrders) {
-      const name = String(o.recipient_name || '');
-      const isYair =
-        o.order_type === 'charity' || name.includes('יאיר שרפי') || name.includes('שרפי') || name.includes('כולל');
-      const isGiat = name.includes('גיאת');
+      const ownerId = o.payer_id != null ? Number(o.payer_id) : o.user_id != null ? Number(o.user_id) : null;
+      const owner = ownerId ? userById.get(ownerId) : undefined;
+      const isSubsidized =
+        o.order_type === 'charity' ||
+        owner?.default_pricing_mode === 'cost' ||
+        owner?.default_pricing_mode === 'custom';
+      const isSupplier = o.order_type === 'supplier' || owner?.role === 'supplier';
       const isRec = isRecurringOrder(o);
       const isRetail = o.order_type === 'customer' && o.price_tier === 'customer_price';
 
-      if (isYair) {
+      if (isSubsidized) {
         addUnits(prevYairMap, o);
-      } else if (isGiat) {
+      } else if (isSupplier) {
         addUnits(prevGiatMap, o);
       } else if (isRec) {
         addUnits(prevRecurringMap, o);
@@ -1244,40 +1261,6 @@ export function CashAndWastePage() {
   };
 
   const pnlSummary = useMemo(() => {
-    let prepaidWalletRevenue = 0;
-    try {
-      const settlements = JSON.parse(localStorage.getItem('fsm_settlements_v1') || '{}') as {
-        wallets?: Array<{
-          costPriceCustomer?: boolean;
-          deductions?: Array<{ fridayDate: string; amount: number }>;
-        }>;
-      };
-      prepaidWalletRevenue = round2(
-        (settlements.wallets || [])
-          .filter((wallet) => !wallet.costPriceCustomer)
-          .flatMap((wallet) => wallet.deductions || [])
-          .filter((deduction) => deduction.fridayDate === fridayDate)
-          .reduce((sum, deduction) => sum + (Number(deduction.amount) || 0), 0)
-      );
-    } catch (error) {
-      console.error('Failed to read customer wallet ledger for P&L:', error);
-      prepaidWalletRevenue = 0;
-    }
-
-    const charityOrders = weekOrders.filter((o) => o.order_type === 'charity');
-    const subsidizedRevenueEstimate = round2(
-      charityOrders.reduce((s, o) => s + (Number(o.estimated_cost) || 0), 0)
-    );
-
-    let soldCogs = 0;
-    for (const r of step1Rows) {
-      const ordered = Math.max(r.finalOrderedQty, r.closedTotal);
-      const leftover = Math.max(0, Number(ops.leftoverQty[r.product.id]) || 0);
-      const soldUnits = Math.max(0, ordered - leftover);
-      soldCogs += soldUnits * r.product.cost_price;
-    }
-    soldCogs = round2(soldCogs);
-
     const overrides = ops.recurringExpenseOverrides || {};
     const activeRecurringTotal = round2(
       recurringExpenses
@@ -1292,42 +1275,63 @@ export function CashAndWastePage() {
       ops.oneTimeExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0)
     );
 
-    const totalRevenue = round2(dailyTotalRevenue + subsidizedRevenueEstimate + prepaidWalletRevenue);
-    const totalExpenses = round2(
-      soldCogs + wasteSummary.weightedWasteCost + activeRecurringTotal + oneTimeTotal
-    );
-    const netProfit = round2(totalRevenue - totalExpenses);
-    const grossReceivables = round2(
-      weekOrders
-        .filter((order) => order.order_type !== 'charity' && order.order_type !== 'supplier')
-        .reduce(
-          (sum, order) => sum + Math.max(0, (Number(order.total_amount) || 0) - (Number(order.paid_amount) || 0)),
-          0
-        )
-    );
-    const openReceivables = Math.max(0, round2(grossReceivables - prepaidWalletRevenue));
+    // בניית מפת פחת משוקלל ליחידות לפי אחוז פחת לכל מוצר
+    const wasteByProduct: Record<number, number> = {};
+    for (const r of wasteSummary.rows) {
+      if (r.leftover > 0 && r.wastePct > 0) {
+        wasteByProduct[r.product.id] = r.leftover * (r.wastePct / 100);
+      }
+    }
+
+    // מפת מלאי שנכנס בפועל בשלב 1 (אם 0 — המנוע המרכזי נופל אוטומטית ל-weekOrders ללא 0.00 ₪)
+    const inventoryEnteredByProduct: Record<number, number> = {};
+    for (const [pidStr, qty] of Object.entries(ops.supplierOrderedQty || {})) {
+      const n = Math.max(0, Number(qty) || 0);
+      if (n > 0) inventoryEnteredByProduct[Number(pidStr)] = n;
+    }
+
+    const baseOrders = allHistoryOrders.length > 0 ? allHistoryOrders : weekOrders;
+    const enginePnl = computeFridayPnL({
+      fridayDate,
+      orders: baseOrders,
+      products,
+      users: allUsers,
+      transactions: allTransactions,
+      registerNetCash: netCashRevenue,
+      walkInDigital: digitalTotal,
+      inventoryEnteredByProduct,
+      leftoverByProduct: ops.leftoverQty || {},
+      wasteByProduct,
+      fixedExpenses: activeRecurringTotal,
+      oneTimeExpenses: oneTimeTotal,
+    });
 
     return {
-      subsidizedRevenueEstimate,
-      prepaidWalletRevenue,
-      totalRevenue,
-      soldCogs,
-      weightedWasteCost: wasteSummary.weightedWasteCost,
-      activeRecurringTotal,
-      oneTimeTotal,
-      netProfit,
-      openReceivables,
+      subsidizedRevenueEstimate: 0,
+      prepaidWalletRevenue: enginePnl.ledgerNonCashPaymentsForFriday,
+      totalRevenue: enginePnl.totalRevenue,
+      soldCogs: enginePnl.soldCogs,
+      weightedWasteCost: enginePnl.wasteCogs,
+      activeRecurringTotal: enginePnl.fixedExpenses,
+      oneTimeTotal: enginePnl.oneTimeExpenses,
+      netProfit: enginePnl.netProfit,
+      openReceivables: enginePnl.openReceivables,
     };
   }, [
     weekOrders,
-    step1Rows,
+    allHistoryOrders,
+    products,
+    allUsers,
+    allTransactions,
+    ops.supplierOrderedQty,
     ops.leftoverQty,
     ops.oneTimeExpenses,
     ops.recurringExpenseOverrides,
     recurringExpenses,
-    dailyTotalRevenue,
+    netCashRevenue,
+    digitalTotal,
     fridayDate,
-    wasteSummary.weightedWasteCost,
+    wasteSummary.rows,
   ]);
 
   const handleSaveCurrentToCloud = async (successMsg: string) => {

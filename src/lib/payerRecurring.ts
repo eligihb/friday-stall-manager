@@ -1,5 +1,6 @@
 import type { AdminProduct, DefaultPricingMode } from '../types';
 import { scheduleCloudPush } from './supabaseSync';
+import { resolveEffectiveUnitPrice } from './accountingEngine';
 
 export const PAYER_RECURRING_KEY = 'fsm_payer_recurring_v2';
 
@@ -133,28 +134,19 @@ export function isFridayCoveredByTemplate(
   return fridayDate >= tpl.startFriday && fridayDate <= endFriday;
 }
 
-/** חישוב מחיר יחידה לפי מצב התמחור של המשלם/ההזמנה */
+/** חישוב מחיר יחידה לפי מצב התמחור של המשלם/ההזמנה — מנותב למנוע המרכזי accountingEngine */
 export function resolvePackageUnitPrice(
   product: AdminProduct,
   pricingMode: DefaultPricingMode,
   payerCustomPrices?: Record<number, number>,
   itemCustomPrice?: number
 ): number {
-  if (
-    pricingMode === 'custom' &&
-    itemCustomPrice !== undefined &&
-    !Number.isNaN(itemCustomPrice) &&
-    itemCustomPrice >= 0
-  ) {
-    return Math.round(itemCustomPrice * 100) / 100;
-  }
-  if (pricingMode === 'cost') {
-    return Math.round((Number(product.cost_price) || 0) * 100) / 100;
-  }
-  if (pricingMode === 'custom' && payerCustomPrices && payerCustomPrices[product.id] !== undefined) {
-    return Math.round((Number(payerCustomPrices[product.id]) || 0) * 100) / 100;
-  }
-  return Math.round((Number(product.preorder_price) || 0) * 100) / 100;
+  return resolveEffectiveUnitPrice({
+    product,
+    user: payerCustomPrices ? { role: 'customer', custom_prices: payerCustomPrices, default_pricing_mode: pricingMode } : null,
+    pricingMode,
+    overridePrice: pricingMode === 'custom' ? itemCustomPrice : undefined,
+  });
 }
 
 export function loadPayerRecurringPackages(): PayerRecurringPackage[] {

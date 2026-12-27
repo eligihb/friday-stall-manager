@@ -1,0 +1,603 @@
+import type {
+  AdminProduct,
+  DefaultPricingMode,
+  Order,
+  OrderItem,
+  OrderPriceTier,
+  ProductPriceHistoryEntry,
+  Transaction,
+  User,
+} from '../types';
+
+function round2(n: number): number {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+function finiteNonNeg(v: unknown): number | undefined {
+  if (v === undefined || v === null || v === '') return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : undefined;
+}
+
+function getFridayBillingCutoff(fridayDate: string): Date | null {
+  if (!fridayDate || !/^\d{4}-\d{2}-\d{2}$/.test(fridayDate)) return null;
+  const [y, m, d] = fridayDate.split('-').map(Number);
+  const dt = new Date(y, (m || 1) - 1, d || 1, 6, 0, 0, 0);
+  return Number.isNaN(dt.getTime()) ? null : dt;
+}
+
+function getEffectiveProductSnapshot(
+  product: Pick<
+    AdminProduct,
+    'id' | 'cost_price' | 'supplier_price' | 'preorder_price' | 'customer_price'
+  >,
+  fridayDate?: string,
+  priceHistory?: ProductPriceHistoryEntry[]
+): Pick<AdminProduct, 'cost_price' | 'supplier_price' | 'preorder_price' | 'customer_price'> {
+  if (!fridayDate || !priceHistory || priceHistory.length === 0) {
+    return product;
+  }
+  const matched = priceHistory
+    .filter((h) => Number(h.product_id) === Number(product.id) && h.effective_date <= fridayDate)
+    .sort((a, b) => b.effective_date.localeCompare(a.effective_date) || b.id - a.id)[0];
+  return matched || product;
+}
+
+/**
+ * 1. מקור אמת יחיד למחיר יחידה אפקטיבי (מחליף את הכפילות בין pricing.ts ל-payerRecurring.ts).
+ * סדר עדיפות נעול:
+ *  1) overridePrice (דריסה ידנית על פריט בהזמנה)
+ *  2) pricingMode === 'cost' -> מחיר עלות לתאריך השישי
+ *  3) מחירון אישי של המשתמש (user.custom_prices[product.id])
+ *  4) מחיר ברירת מחדל של המוצר לתאריך השישי
+ */
+export function resolveEffectiveUnitPrice(params: {
+  product: Pick<
+    AdminProduct,
+    'id' | 'cost_price' | 'supplier_price' | 'preorder_price' | 'customer_price'
+  >;
+  user?: Pick<User, 'role' | 'custom_prices' | 'default_pricing_mode'> | null;
+  pricingMode?: DefaultPricingMode;
+  overridePrice?: number | null;
+  fridayDate?: string;
+  priceHistory?: ProductPriceHistoryEntry[];
+  priceTier?: OrderPriceTier;
+}): number {
+  const { product, user, pricingMode, overridePrice, fridayDate, priceHistory, priceTier } = params;
+  const eff = getEffectiveProductSnapshot(product, fridayDate, priceHistory);
+
+  // 1. דריסה ידנית לפריט
+  const ov = finiteNonNeg(overridePrice);
+  if (ov !== undefined) return round2(ov);
+
+  // 2. מצב עלות (מסובסד — מחיר עלות)
+  const effectiveMode = pricingMode ?? user?.default_pricing_mode ?? 'regular';
+  if (effectiveMode === 'cost') {
+    return round2(Number(eff.cost_price) || 0);
+  }
+
+  // 3. מחירון אישי של המשתמש
+  const customVal = finiteNonNeg(user?.custom_prices?.[product.id]);
+  if (customVal !== undefined) return round2(customVal);
+
+  // 4. מחיר ברירת מחדל לפי תאריך השישי ודרגת המחיר
+  if (priceTier === 'supplier_price' || (!priceTier && user?.role === 'supplier')) {
+    return round2(Number(eff.supplier_price) || Number(eff.preorder_price) || 0);
+  }
+  if (priceTier === 'customer_price') {
+    return round2(Number(eff.customer_price) || Number(eff.preorder_price) || 0);
+  }
+  return round2(Number(eff.preorder_price) || Number(eff.customer_price) || 0);
+}
+
+export type OrderItemLike = Pick<
+  OrderItem,
+  'product_id' | 'quantity' | 'unit_price_snapshot' | 'cost_price_snapshot'
+> & {
+  order_id?: number;
+  product_name?: string;
+};
+
+export interface OrderFinancialsResult {
+  billedAmount: number;
+  costAmount: number;
+  paidAmount: number;
+  openBalance: number;
+  isCharged: boolean;
+}
+
+/**
+ * 2. חישוב פיננסי אחיד להזמנה בודדת.
+ */
+export function computeOrderFinancials(params: {
+  order: Pick<
+    Order,
+    | 'id'
+    | 'friday_date'
+    | 'status'
+    | 'order_type'
+    | 'total_amount'
+    | 'paid_amount'
+    | 'total_subsidy_amount'
+    | 'items'
+  >;
+  items?: OrderItemLike[];
+  products: Array<
+    Pick<AdminProduct, 'id' | 'cost_price' | 'supplier_price' | 'preorder_price' | 'customer_price'>
+  >;
+  user?: Pick<User, 'role' | 'custom_prices' | 'default_pricing_mode'> | null;
+  transactions?: Transaction[];
+  priceHistory?: ProductPriceHistoryEntry[];
+  /** אם מגיע מ-computeUserLedger (כולל הקצאת FIFO) */
+  paidOverride?: number;
+  now?: Date;
+}): OrderFinancialsResult {
+  const { order, products, transactions, priceHistory, paidOverride, now = new Date() } = params;
+  const orderItems = params.items ?? order.items ?? [];
+  const prodMap = new Map(products.map((p) => [Number(p.id), p]));
+
+  let costAmount = 0;
+  for (const it of orderItems) {
+    const qty = Number(it.quantity) || 0;
+    if (qty <= 0) continue;
+    const prod = prodMap.get(Number(it.product_id));
+    const eff = prod ? getEffectiveProductSnapshot(prod, order.friday_date, priceHistory) : null;
+    const unitCost =
+      finiteNonNeg(it.cost_price_snapshot) !== undefined && Number(it.cost_price_snapshot) > 0
+        ? Number(it.cost_price_snapshot)
+        : Number(eff?.cost_price) || 0;
+    costAmount += qty * unitCost;
+  }
+  costAmount = round2(costAmount);
+
+  const st = String(order.status || '');
+  const isInactive =
+    st === 'cancelled' ||
+    st === 'deleted_by_vendor' ||
+    st === 'awaiting_approval' ||
+    st === 'future';
+
+  let isCharged = false;
+  if (!isInactive) {
+    if (st === 'delivered') {
+      isCharged = true;
+    } else {
+      const cutoff = getFridayBillingCutoff(order.friday_date);
+      isCharged = cutoff ? now.getTime() >= cutoff.getTime() : true;
+    }
+  }
+
+  let billedAmount = 0;
+  if (st !== 'cancelled' && st !== 'deleted_by_vendor') {
+    if (order.order_type === 'charity') {
+      if (Number(order.total_amount) > 0) {
+        billedAmount = round2(Number(order.total_amount));
+      } else if (Number(order.total_subsidy_amount) > 0) {
+        billedAmount = round2(Number(order.total_subsidy_amount));
+      } else {
+        billedAmount = costAmount;
+      }
+    } else {
+      billedAmount = round2(Math.max(0, Number(order.total_amount) || 0));
+    }
+  }
+
+  let paidAmount = 0;
+  if (paidOverride !== undefined) {
+    paidAmount = round2(Math.max(0, paidOverride));
+  } else if (transactions && transactions.length > 0) {
+    const linked = transactions.filter(
+      (t) =>
+        t.type === 'income' &&
+        (Number(t.order_id) === Number(order.id) || String(t.notes || '').includes(`#${order.id}`))
+    );
+    if (linked.length > 0) {
+      paidAmount = round2(linked.reduce((s, t) => s + (Number(t.amount) || 0), 0));
+    } else {
+      paidAmount = order.order_type === 'charity' ? 0 : round2(Math.max(0, Number(order.paid_amount) || 0));
+    }
+  } else {
+    paidAmount = order.order_type === 'charity' ? 0 : round2(Math.max(0, Number(order.paid_amount) || 0));
+  }
+
+  const openBalance = isCharged ? round2(Math.max(0, billedAmount - paidAmount)) : 0;
+
+  return {
+    billedAmount,
+    costAmount,
+    paidAmount,
+    openBalance,
+    isCharged,
+  };
+}
+
+export interface UserLedgerResult {
+  totalDebit: number;
+  totalCredit: number;
+  balance: number;
+  paidByOrderId: Record<number, number>;
+  openByOrderId: Record<number, number>;
+  billedByOrderId: Record<number, number>;
+}
+
+/**
+ * 3. מקור האמת היחיד לכרטסת משתמש/משלם (חובה / זכות / יתרה + הקצאת תשלומים FIFO ללא כפילות).
+ */
+export function computeUserLedger(params: {
+  userId: number;
+  users?: User[];
+  orders: Order[];
+  orderItems?: OrderItemLike[];
+  products: Array<
+    Pick<AdminProduct, 'id' | 'cost_price' | 'supplier_price' | 'preorder_price' | 'customer_price'>
+  >;
+  transactions: Transaction[];
+  priceHistory?: ProductPriceHistoryEntry[];
+  now?: Date;
+}): UserLedgerResult {
+  const { userId, users, orders, orderItems, products, transactions, priceHistory, now = new Date() } = params;
+  const uid = Number(userId);
+  const targetUser = users?.find((u) => Number(u.id) === uid) || null;
+
+  // אינדוקס פריטים לפי order_id אם הועברו בנפרד (כמו ב-localApi)
+  const itemsByOrder = new Map<number, OrderItemLike[]>();
+  if (orderItems) {
+    for (const oi of orderItems) {
+      const oid = Number(oi.order_id);
+      const list = itemsByOrder.get(oid) || [];
+      list.push(oi);
+      itemsByOrder.set(oid, list);
+    }
+  }
+
+  // התאמת הזמנות לפי user_id / payer_id בלבד (ללא שמות קשיחים)
+  const userOrders = orders.filter((o) => {
+    const ownerId = o.payer_id != null ? Number(o.payer_id) : o.user_id != null ? Number(o.user_id) : null;
+    return ownerId === uid || Number(o.user_id) === uid;
+  });
+
+  // הזמנות מחויבות ממוינות כרונולוגית לטובת FIFO
+  const chargedEntries = userOrders
+    .map((o) => {
+      const items = itemsByOrder.get(o.id) ?? o.items ?? [];
+      const fin = computeOrderFinancials({
+        order: o,
+        items,
+        products,
+        user: targetUser,
+        priceHistory,
+        paidOverride: 0,
+        now,
+      });
+      return { order: o, fin };
+    })
+    .filter((x) => x.fin.isCharged && x.fin.billedAmount > 0)
+    .sort(
+      (a, b) =>
+        (a.order.friday_date || '').localeCompare(b.order.friday_date || '') ||
+        a.order.id - b.order.id
+    );
+
+  const userIncomeTx = transactions
+    .filter((t) => Number(t.user_id) === uid && t.type === 'income' && Number(t.amount) > 0)
+    .sort((a, b) => (a.date || '').localeCompare(b.date || '') || a.id - b.id);
+
+  const paidByOrderId: Record<number, number> = {};
+  const billedByOrderId: Record<number, number> = {};
+  const remainingByOrderId = new Map<number, number>();
+
+  for (const { order, fin } of chargedEntries) {
+    billedByOrderId[order.id] = fin.billedAmount;
+    paidByOrderId[order.id] = 0;
+    remainingByOrderId.set(order.id, fin.billedAmount);
+  }
+
+  const allocateToOrder = (oid: number, amt: number): number => {
+    if (amt <= 0) return 0;
+    const rem = remainingByOrderId.get(oid) ?? 0;
+    if (rem <= 0) return 0;
+    const applied = round2(Math.min(rem, amt));
+    paidByOrderId[oid] = round2((paidByOrderId[oid] || 0) + applied);
+    remainingByOrderId.set(oid, round2(Math.max(0, rem - applied)));
+    return applied;
+  };
+
+  // זיהוי תנועות מקושרות להזמנה ספציפית (למניעת ספירה כפולה עם order.paid_amount היסטורי)
+  const linkedOrderIds = new Set<number>();
+  const txRemaining = new Map<number, number>();
+  for (const t of userIncomeTx) {
+    txRemaining.set(t.id, round2(Number(t.amount) || 0));
+  }
+
+  // שלב 1: שיוך תשלומים עם order_id ספציפי (או #id בהערה)
+  for (const t of userIncomeTx) {
+    let rem = txRemaining.get(t.id) || 0;
+    if (rem <= 0) continue;
+    let targetOid: number | null = t.order_id ? Number(t.order_id) : null;
+    if (!targetOid) {
+      const m = String(t.notes || '').match(/#(\d+)/);
+      if (m) {
+        const parsedId = Number(m[1]);
+        if (remainingByOrderId.has(parsedId)) targetOid = parsedId;
+      }
+    }
+    if (targetOid && remainingByOrderId.has(targetOid)) {
+      linkedOrderIds.add(targetOid);
+      const applied = allocateToOrder(targetOid, rem);
+      rem = round2(Math.max(0, rem - applied));
+      txRemaining.set(t.id, rem);
+    }
+  }
+
+  // זיהוי תנועות היסטוריות של "תשלום הזמנת"/"מכירה מיוחדת" לפי friday_date + amount (מניעת כפל ספירה)
+  for (const { order } of chargedEntries) {
+    if (linkedOrderIds.has(order.id) || order.order_type === 'charity') continue;
+    const ordPaid = Number(order.paid_amount) || 0;
+    if (ordPaid <= 0) continue;
+    const hasLegacyTx = userIncomeTx.some((t) => {
+      const cat = String(t.category || '');
+      return (
+        (cat.includes('תשלום הזמנת') || cat.includes('מכירה מיוחדת')) &&
+        t.friday_date === order.friday_date &&
+        Math.abs((Number(t.amount) || 0) - ordPaid) < 0.01
+      );
+    });
+    if (hasLegacyTx) linkedOrderIds.add(order.id);
+  }
+
+  // שלב 2: שיוך תשלומים עם friday_date להזמנות של אותו שישי
+  for (const t of userIncomeTx) {
+    let rem = txRemaining.get(t.id) || 0;
+    if (rem <= 0) continue;
+    if (t.friday_date && (t.allocation_type === 'friday' || !t.allocation_type)) {
+      for (const { order } of chargedEntries) {
+        if (rem <= 0) break;
+        if (order.friday_date !== t.friday_date) continue;
+        const applied = allocateToOrder(order.id, rem);
+        rem = round2(Math.max(0, rem - applied));
+      }
+      txRemaining.set(t.id, rem);
+    }
+  }
+
+  // שלב 3: הקצאת FIFO לתשלומים כלליים (ויתרות תשלום שנותרו)
+  for (const t of userIncomeTx) {
+    let rem = txRemaining.get(t.id) || 0;
+    if (rem <= 0) continue;
+    for (const { order } of chargedEntries) {
+      if (rem <= 0) break;
+      const applied = allocateToOrder(order.id, rem);
+      rem = round2(Math.max(0, rem - applied));
+    }
+    txRemaining.set(t.id, rem);
+  }
+
+  // שלב 4: order.paid_amount היסטורי רק אם אין תנועת transaction מקושרת לאותה הזמנה
+  let unlinkedOrderPaidTotal = 0;
+  for (const { order } of chargedEntries) {
+    if (order.order_type === 'charity' || linkedOrderIds.has(order.id)) continue;
+    const ordPaid = round2(Number(order.paid_amount) || 0);
+    if (ordPaid > 0) {
+      unlinkedOrderPaidTotal = round2(unlinkedOrderPaidTotal + ordPaid);
+      allocateToOrder(order.id, ordPaid);
+    }
+  }
+
+  const totalDebit = round2(
+    chargedEntries.reduce((s, x) => s + x.fin.billedAmount, 0)
+  );
+  const txTotalCredit = round2(
+    userIncomeTx.reduce((s, t) => s + (Number(t.amount) || 0), 0)
+  );
+  const totalCredit = round2(txTotalCredit + unlinkedOrderPaidTotal);
+  const balance = round2(totalCredit - totalDebit);
+
+  const openByOrderId: Record<number, number> = {};
+  for (const { order } of chargedEntries) {
+    openByOrderId[order.id] = round2(remainingByOrderId.get(order.id) ?? 0);
+  }
+
+  return {
+    totalDebit,
+    totalCredit,
+    balance,
+    paidByOrderId,
+    openByOrderId,
+    billedByOrderId,
+  };
+}
+
+export interface FridayPnLResult {
+  totalRevenue: number;
+  ledgerNonCashPaymentsForFriday: number;
+  soldCogs: number;
+  wasteCogs: number;
+  fixedExpenses: number;
+  oneTimeExpenses: number;
+  netProfit: number;
+  openReceivables: number;
+  cogsSource: 'inventory' | 'orders_fallback';
+}
+
+/**
+ * 4. מנוע רווח והפסד (P&L) יחיד ליום שישי — עבור "5 סיכום" ו-"כספים".
+ */
+export function computeFridayPnL(params: {
+  fridayDate: string;
+  orders: Order[];
+  orderItems?: OrderItemLike[];
+  products: Array<
+    Pick<AdminProduct, 'id' | 'cost_price' | 'supplier_price' | 'preorder_price' | 'customer_price'>
+  >;
+  users: User[];
+  transactions: Transaction[];
+  priceHistory?: ProductPriceHistoryEntry[];
+  registerNetCash: number;
+  walkInDigital: number;
+  inventoryEnteredByProduct?: Record<number, number>;
+  leftoverByProduct?: Record<number, number>;
+  wasteByProduct?: Record<number, number>;
+  fixedExpenses: number;
+  oneTimeExpenses: number;
+  now?: Date;
+}): FridayPnLResult {
+  const {
+    fridayDate,
+    orders,
+    orderItems,
+    products,
+    users,
+    transactions,
+    priceHistory,
+    registerNetCash,
+    walkInDigital,
+    inventoryEnteredByProduct = {},
+    leftoverByProduct = {},
+    wasteByProduct = {},
+    fixedExpenses,
+    oneTimeExpenses,
+    now = new Date(),
+  } = params;
+
+  const itemsByOrder = new Map<number, OrderItemLike[]>();
+  if (orderItems) {
+    for (const oi of orderItems) {
+      const oid = Number(oi.order_id);
+      const list = itemsByOrder.get(oid) || [];
+      list.push(oi);
+      itemsByOrder.set(oid, list);
+    }
+  }
+
+  const weekOrders = orders.filter(
+    (o) =>
+      o.friday_date === fridayDate &&
+      o.status !== 'cancelled' &&
+      o.status !== 'deleted_by_vendor' &&
+      o.status !== 'awaiting_approval'
+  );
+
+  // חישוב הקצאות תשלום FIFO לכל המשלמים הרלוונטיים
+  const relevantUserIds = new Set<number>();
+  for (const o of weekOrders) {
+    const owner = o.payer_id != null ? Number(o.payer_id) : o.user_id != null ? Number(o.user_id) : null;
+    if (owner) relevantUserIds.add(owner);
+  }
+  const paidByOrderGlobal: Record<number, number> = {};
+  for (const uid of relevantUserIds) {
+    const ledger = computeUserLedger({
+      userId: uid,
+      users,
+      orders,
+      orderItems,
+      products,
+      transactions,
+      priceHistory,
+      now,
+    });
+    for (const [oid, amt] of Object.entries(ledger.paidByOrderId)) {
+      paidByOrderGlobal[Number(oid)] = amt;
+    }
+  }
+
+  // חישוב עלות סחורה שנמכרה (soldCogs): מלאי פיזי אם הוזן, אחרת נפילה אוטומטית ל-weekOrders
+  const totalEnteredQty = Object.values(inventoryEnteredByProduct).reduce(
+    (s, q) => s + Math.max(0, Number(q) || 0),
+    0
+  );
+
+  let soldCogs = 0;
+  let cogsSource: 'inventory' | 'orders_fallback' = 'orders_fallback';
+
+  if (totalEnteredQty > 0) {
+    cogsSource = 'inventory';
+    for (const p of products) {
+      const entered = Math.max(0, Number(inventoryEnteredByProduct[p.id]) || 0);
+      if (entered <= 0) continue;
+      const leftover = Math.max(0, Number(leftoverByProduct[p.id]) || 0);
+      const waste = Math.max(0, Number(wasteByProduct[p.id]) || 0);
+      const soldUnits = Math.max(0, entered - leftover - waste);
+      const eff = getEffectiveProductSnapshot(p, fridayDate, priceHistory);
+      soldCogs += soldUnits * (Number(eff.cost_price) || 0);
+    }
+    soldCogs = round2(soldCogs);
+  } else {
+    cogsSource = 'orders_fallback';
+    for (const o of weekOrders) {
+      const fin = computeOrderFinancials({
+        order: o,
+        items: itemsByOrder.get(o.id) ?? o.items ?? [],
+        products,
+        priceHistory,
+        now,
+      });
+      soldCogs += fin.costAmount;
+    }
+    soldCogs = round2(soldCogs);
+  }
+
+  // עלות פחת
+  let wasteCogs = 0;
+  for (const p of products) {
+    const wasteQty = Math.max(0, Number(wasteByProduct[p.id]) || 0);
+    if (wasteQty <= 0) continue;
+    const eff = getEffectiveProductSnapshot(p, fridayDate, priceHistory);
+    wasteCogs += wasteQty * (Number(eff.cost_price) || 0);
+  }
+  wasteCogs = round2(wasteCogs);
+
+  // תשלומים בכרטסת שאינם מזומן (ביט / פייבוקס / העברה / צ'ק) המשויכים לשישי/הזמנות אלו
+  const weekOrderIds = new Set(weekOrders.map((o) => Number(o.id)));
+  const ledgerNonCashPaymentsForFriday = round2(
+    transactions
+      .filter((t) => {
+        if (t.type !== 'income' || t.payment_method === 'cash') return false;
+        if (t.order_id && weekOrderIds.has(Number(t.order_id))) return true;
+        if (t.friday_date === fridayDate) return true;
+        return false;
+      })
+      .reduce((s, t) => s + (Number(t.amount) || 0), 0)
+  );
+
+  const totalRevenue = round2(
+    (Number(registerNetCash) || 0) +
+      (Number(walkInDigital) || 0) +
+      ledgerNonCashPaymentsForFriday
+  );
+
+  const safeFixed = round2(Math.max(0, Number(fixedExpenses) || 0));
+  const safeOneTime = round2(Math.max(0, Number(oneTimeExpenses) || 0));
+  const netProfit = round2(totalRevenue - soldCogs - wasteCogs - safeFixed - safeOneTime);
+
+  // יתרות פתוחות של כלל ההזמנות המחויבות (פרטי + ספק + מסובסדות, ללא הפחתת settlements)
+  let openReceivables = 0;
+  for (const o of weekOrders) {
+    const paidOverride =
+      paidByOrderGlobal[o.id] !== undefined ? paidByOrderGlobal[o.id] : undefined;
+    const fin = computeOrderFinancials({
+      order: o,
+      items: itemsByOrder.get(o.id) ?? o.items ?? [],
+      products,
+      transactions,
+      priceHistory,
+      paidOverride,
+      now,
+    });
+    if (fin.isCharged) {
+      openReceivables += fin.openBalance;
+    }
+  }
+  openReceivables = round2(openReceivables);
+
+  return {
+    totalRevenue,
+    ledgerNonCashPaymentsForFriday,
+    soldCogs,
+    wasteCogs,
+    fixedExpenses: safeFixed,
+    oneTimeExpenses: safeOneTime,
+    netProfit,
+    openReceivables,
+    cogsSource,
+  };
+}

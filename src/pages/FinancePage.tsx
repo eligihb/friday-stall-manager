@@ -27,8 +27,9 @@ import { TableExportActions } from '../components/TableExportActions';
 import { useFriday } from '../context/FridayContext';
 import { useContactDrawer } from '../context/ContactDrawerContext';
 import { loadAllCashRegisters } from '../lib/cashRegisterStore';
-import { computeRecurringExpensesForRange } from '../lib/stallOpsStore';
-import type { FixedExpense, Order, PaymentMethod, Transaction, WasteLogResponse } from '../types';
+import { computeRecurringExpensesForRange, loadFridayOps } from '../lib/stallOpsStore';
+import { computeFridayPnL } from '../lib/accountingEngine';
+import type { AdminProduct, FixedExpense, Order, PaymentMethod, Transaction, User, WasteLogResponse } from '../types';
 
 type FinancePeriodKey = 'this_friday' | 'this_month' | 'prev_month' | 'yearly';
 
@@ -100,6 +101,8 @@ export function FinancePage() {
 
   const [period, setPeriod] = useState<FinancePeriodKey>('this_friday');
   const [orders, setOrders] = useState<Order[]>([]);
+  const [products, setProducts] = useState<AdminProduct[]>([]);
+  const [users, setUsers] = useState<User[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [fixedExpenses, setFixedExpenses] = useState<FixedExpense[]>([]);
   const [wasteByFriday, setWasteByFriday] = useState<Record<string, number>>({});
@@ -143,10 +146,12 @@ export function FinancePage() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [ordRes, txRes, fixRes, wasteRes] = await Promise.all([
+      const [ordRes, txRes, fixRes, prodRes, usrRes, wasteRes] = await Promise.all([
         apiFetch<{ orders: Order[] }>('/api/orders'),
         apiFetch<{ transactions: Transaction[] }>('/api/finance/transactions'),
         apiFetch<{ fixed_expenses: FixedExpense[] }>('/api/finance/fixed-expenses'),
+        apiFetch<{ products: AdminProduct[] }>('/api/products').catch(() => ({ products: [] as AdminProduct[] })),
+        apiFetch<{ users: User[] }>('/api/users').catch(() => ({ users: [] as User[] })),
         apiFetch<WasteLogResponse>(`/api/finance/waste?friday_date=${globalFriday}`).catch(() => ({
           friday_date: globalFriday,
           items: [],
@@ -157,6 +162,8 @@ export function FinancePage() {
       setOrders(ordRes.orders || []);
       setTransactions(txRes.transactions || []);
       setFixedExpenses(fixRes.fixed_expenses || []);
+      setProducts(prodRes.products || []);
+      setUsers(usrRes.users || []);
       setWasteByFriday((prev) => ({
         ...prev,
         [globalFriday]: wasteRes.total_waste_cost || 0,
@@ -245,42 +252,61 @@ export function FinancePage() {
           o.status !== 'awaiting_approval'
       );
 
-      // 1. הכנסות מהזמנות + פדיון מזומן נטו מהקופה / דוכן
-      const ordersRevenue = validOrders
-        .filter((o) => o.order_type !== 'charity')
-        .reduce((s, o) => s + (Number(o.total_amount) || 0), 0);
-
+      // איחוד כל תאריכי השישי בטווח והרצת מנוע computeFridayPnL היחיד לכל שישי
+      const fridaySet = new Set<string>();
+      for (const o of validOrders) if (o.friday_date) fridaySet.add(o.friday_date);
+      for (const fDate of Object.keys(cashRegisters)) if (inRange(fDate)) fridaySet.add(fDate);
       const rangeTx = transactions.filter((t) => inRange(t.friday_date || t.date));
-      const stallTxIncome = rangeTx
-        .filter((t) => t.type === 'income' && t.category.includes('דוכן'))
-        .reduce((s, t) => s + (Number(t.amount) || 0), 0);
+      for (const t of rangeTx) if (t.friday_date && inRange(t.friday_date)) fridaySet.add(t.friday_date);
 
-      let registerNetCash = 0;
-      for (const [fDate, reg] of Object.entries(cashRegisters)) {
-        if (!inRange(fDate)) continue;
-        const alreadyInTx = rangeTx.some(
-          (t) =>
-            (t.friday_date || t.date) === fDate &&
-            t.type === 'income' &&
-            t.category.includes('דוכן')
-        );
-        if (!alreadyInTx && reg.netCashRevenue > 0) {
-          registerNetCash += reg.netCashRevenue;
+      let revenueAcc = 0;
+      let soldCogsAcc = 0;
+      let wasteAcc = 0;
+      let oneTimeAcc = 0;
+
+      for (const fDate of fridaySet) {
+        const reg = cashRegisters[fDate];
+        const ops = loadFridayOps(fDate);
+        const walkInDigital =
+          (Number(ops.digitalBit) || 0) +
+          (Number(ops.digitalPaybox) || 0) +
+          (Number(ops.digitalTransfer) || 0) +
+          (Number(ops.digitalOther) || 0);
+        const invEntered: Record<number, number> = {};
+        for (const [pid, qty] of Object.entries(ops.supplierOrderedQty || {})) {
+          const n = Math.max(0, Number(qty) || 0);
+          if (n > 0) invEntered[Number(pid)] = n;
         }
+        const oneTimeForDay = (ops.oneTimeExpenses || []).reduce(
+          (s, e) => s + (Number(e.amount) || 0),
+          0
+        );
+        const dayPnl = computeFridayPnL({
+          fridayDate: fDate,
+          orders,
+          products,
+          users,
+          transactions,
+          registerNetCash: Math.max(0, Number(reg?.netCashRevenue) || 0),
+          walkInDigital,
+          inventoryEnteredByProduct: invEntered,
+          leftoverByProduct: ops.leftoverQty || {},
+          wasteByProduct: {},
+          fixedExpenses: 0,
+          oneTimeExpenses: oneTimeForDay,
+        });
+        revenueAcc += dayPnl.totalRevenue;
+        soldCogsAcc += dayPnl.soldCogs;
+        oneTimeAcc += dayPnl.oneTimeExpenses;
+        wasteAcc += wasteByFriday[fDate] || 0;
       }
 
-      const revenue = Math.round((ordersRevenue + stallTxIncome + registerNetCash) * 100) / 100;
+      // תשלומים כלליים בטווח (ללא friday_date) מתווספים להכנסות הטווח
+      const generalNonFridayIncome = rangeTx
+        .filter((t) => t.type === 'income' && !t.friday_date)
+        .reduce((s, t) => s + (Number(t.amount) || 0), 0);
 
-      // 2. הוצאות (עלות סחורה / הוצאות תפעול + הוצאות קבועות יחסיות + פחת אבוד)
-      const ordersCogs = validOrders.reduce(
-        (s, o) =>
-          s +
-          (o.items || []).reduce(
-            (isum, it) => isum + it.quantity * (Number(it.cost_price_snapshot) || 0),
-            0
-          ),
-        0
-      );
+      const revenue = Math.round((revenueAcc + generalNonFridayIncome) * 100) / 100;
 
       const txExpenses = rangeTx
         .filter((t) => t.type === 'expense')
@@ -300,20 +326,14 @@ export function FinancePage() {
         existingFixedNames
       ).total;
 
-      // אם כבר נרשמו רכישות מאפייה בתנועות, לא נכפיל מול ordersCogs
       const hasBakeryTx = rangeTx.some(
         (t) => t.type === 'expense' && t.category.includes('מאפייה')
       );
-      const effectiveCogs = hasBakeryTx ? 0 : ordersCogs;
-
-      let wasteLoss = 0;
-      for (const [fDate, wCost] of Object.entries(wasteByFriday)) {
-        if (inRange(fDate)) wasteLoss += wCost;
-      }
+      const effectiveCogs = hasBakeryTx ? 0 : soldCogsAcc;
 
       const expenses =
         Math.round(
-          (effectiveCogs + txExpenses + proratedFixed + recurringStallExpenses + wasteLoss) * 100
+          (effectiveCogs + txExpenses + proratedFixed + recurringStallExpenses + oneTimeAcc + wasteAcc) * 100
         ) / 100;
       const netProfit = Math.round((revenue - expenses) * 100) / 100;
 
@@ -336,7 +356,7 @@ export function FinancePage() {
         uniqueCustomers,
       };
     },
-    [orders, transactions, fixedExpenses, wasteByFriday]
+    [orders, products, users, transactions, fixedExpenses, wasteByFriday]
   );
 
   const currentMetrics = useMemo(

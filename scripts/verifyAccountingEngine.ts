@@ -1,0 +1,358 @@
+import assert from 'node:assert/strict';
+import {
+  computeFridayPnL,
+  computeOrderFinancials,
+  computeUserLedger,
+  resolveEffectiveUnitPrice,
+} from '../src/lib/accountingEngine';
+import type { AdminProduct, Order, Transaction, User } from '../src/types';
+
+const products: AdminProduct[] = [
+  {
+    id: 1,
+    name: 'לחוח',
+    cost_price: 2.5,
+    supplier_price: 3.7,
+    preorder_price: 6.0,
+    customer_price: 6.5,
+    is_active: true,
+  },
+  {
+    id: 2,
+    name: 'סאלוף',
+    cost_price: 2.5,
+    supplier_price: 3.7,
+    preorder_price: 6.0,
+    customer_price: 6.5,
+    is_active: true,
+  },
+  {
+    id: 3,
+    name: 'פרנה',
+    cost_price: 4.5,
+    supplier_price: 6.5,
+    preorder_price: 10.0,
+    customer_price: 11.0,
+    is_active: true,
+  },
+];
+
+const users: User[] = [
+  {
+    id: 10,
+    name: 'לקוח פרטי א',
+    phone: '0501111111',
+    email: '',
+    role: 'customer',
+    balance: 0,
+    notes: '',
+    default_pricing_mode: 'regular',
+  },
+  {
+    id: 20,
+    name: 'משלם מסובסד',
+    phone: '0502222222',
+    email: '',
+    role: 'customer',
+    balance: 0,
+    notes: '',
+    default_pricing_mode: 'cost',
+  },
+  {
+    id: 30,
+    name: 'ספק מותאם',
+    phone: '0503333333',
+    email: '',
+    role: 'supplier',
+    balance: 0,
+    notes: '',
+    default_pricing_mode: 'custom',
+    custom_prices: { 1: 3.4, 2: 3.5 },
+  },
+];
+
+const pastNow = new Date(2026, 11, 27, 10, 0, 0); // 2026-12-27 10:00
+
+// ============================================================================
+// תרחיש 1: הזמנת לקוח רגילה + תשלום חלקי -> openBalance מדויק
+// ============================================================================
+{
+  const ord: Order = {
+    id: 101,
+    user_id: 10,
+    recipient_name: 'לקוח פרטי א',
+    friday_date: '2026-12-18',
+    order_type: 'customer',
+    delivery_fee: 0,
+    credit_discount: 0,
+    total_amount: 120,
+    paid_amount: 0,
+    status: 'delivered',
+    notes: '',
+    created_at: '2026-12-17T10:00:00Z',
+    items: [
+      { id: 1, order_id: 101, product_id: 1, product_name: 'לחוח', quantity: 10, unit_price_snapshot: 6, cost_price_snapshot: 2.5 },
+      { id: 2, order_id: 101, product_id: 2, product_name: 'סאלוף', quantity: 10, unit_price_snapshot: 6, cost_price_snapshot: 2.5 },
+    ],
+  };
+  const txs: Transaction[] = [
+    {
+      id: 1,
+      date: '2026-12-18',
+      friday_date: '2026-12-18',
+      type: 'income',
+      category: 'תשלום מלקוח',
+      payment_method: 'bit',
+      amount: 50,
+      user_id: 10,
+      order_id: 101,
+      allocation_type: 'order',
+      notes: 'תשלום חלקי להזמנה #101',
+    },
+  ];
+  const fin = computeOrderFinancials({ order: ord, products, user: users[0], transactions: txs, now: pastNow });
+  assert.equal(fin.billedAmount, 120);
+  assert.equal(fin.costAmount, 50);
+  assert.equal(fin.paidAmount, 50);
+  assert.equal(fin.openBalance, 70);
+  assert.equal(fin.isCharged, true);
+  console.log('✓ Test 1 passed: regular customer order + partial payment -> exact openBalance (70)');
+}
+
+// ============================================================================
+// תרחיש 2: הזמנה מסובסדת (10 מארזים במחיר עלות) -> billedAmount === costAmount ולא 0
+// ============================================================================
+{
+  const subOrder: Order = {
+    id: 201,
+    user_id: 20,
+    payer_id: 20,
+    recipient_name: 'כולל (10 מארזים)',
+    friday_date: '2026-12-18',
+    order_type: 'charity',
+    delivery_fee: 0,
+    credit_discount: 0,
+    total_amount: 0, // שדה היסטורי 0 בהזמנות charity
+    paid_amount: 0,
+    status: 'delivered',
+    notes: '',
+    created_at: '2026-12-17T10:00:00Z',
+    items: [
+      { id: 10, order_id: 201, product_id: 1, product_name: 'לחוח', quantity: 30, unit_price_snapshot: 0, cost_price_snapshot: 2.5 },
+      { id: 11, order_id: 201, product_id: 2, product_name: 'סאלוף', quantity: 30, unit_price_snapshot: 0, cost_price_snapshot: 2.5 },
+      { id: 12, order_id: 201, product_id: 3, product_name: 'פרנה', quantity: 20, unit_price_snapshot: 0, cost_price_snapshot: 4.5 },
+    ],
+  };
+  const fin = computeOrderFinancials({ order: subOrder, products, user: users[1], now: pastNow });
+  // 30*2.5 + 30*2.5 + 20*4.5 = 75 + 75 + 90 = 240
+  assert.equal(fin.costAmount, 240);
+  assert.equal(fin.billedAmount, 240);
+  assert.notEqual(fin.billedAmount, 0);
+  assert.equal(fin.openBalance, 240);
+  console.log('✓ Test 2 passed: subsidized order (10 packages at cost) -> billedAmount === costAmount (240)');
+}
+
+// ============================================================================
+// תרחיש 3: ספק עם custom_prices + דריסה ידנית overridePrice -> סדר עדיפות נעול
+// ============================================================================
+{
+  const supplier = users[2];
+  // 1) overridePrice מנצח הכל
+  const pOverride = resolveEffectiveUnitPrice({
+    product: products[0],
+    user: supplier,
+    pricingMode: 'cost',
+    overridePrice: 5.25,
+    fridayDate: '2026-12-18',
+  });
+  assert.equal(pOverride, 5.25);
+
+  // 2) pricingMode === 'cost' מנצח custom_prices
+  const pCost = resolveEffectiveUnitPrice({
+    product: products[0],
+    user: supplier,
+    pricingMode: 'cost',
+    fridayDate: '2026-12-18',
+  });
+  assert.equal(pCost, 2.5);
+
+  // 3) custom_prices של הספק מנצח מחיר ברירת מחדל
+  const pCustom = resolveEffectiveUnitPrice({
+    product: products[0],
+    user: supplier,
+    pricingMode: 'custom',
+    fridayDate: '2026-12-18',
+  });
+  assert.equal(pCustom, 3.4);
+
+  // 4) מוצר ללא custom_prices נופל למחיר ברירת מחדל של ספק
+  const pDefaultSup = resolveEffectiveUnitPrice({
+    product: products[2],
+    user: supplier,
+    pricingMode: 'regular',
+    fridayDate: '2026-12-18',
+  });
+  assert.equal(pDefaultSup, 6.5);
+  console.log('✓ Test 3 passed: unit price priority (override > cost > custom_prices > default)');
+}
+
+// ============================================================================
+// תרחיש 4: תשלום general בכרטסת על פני 2 ימי שישי -> הקצאת FIFO סוגרת את הישן קודם ללא כפילות
+// ============================================================================
+{
+  const orders: Order[] = [
+    {
+      id: 301,
+      user_id: 30,
+      recipient_name: 'ספק מותאם',
+      friday_date: '2026-12-18',
+      order_type: 'supplier',
+      delivery_fee: 0,
+      credit_discount: 0,
+      total_amount: 1000,
+      paid_amount: 0,
+      status: 'delivered',
+      notes: '',
+      created_at: '2026-12-17T10:00:00Z',
+      items: [],
+    },
+    {
+      id: 302,
+      user_id: 30,
+      recipient_name: 'ספק מותאם',
+      friday_date: '2026-12-25',
+      order_type: 'supplier',
+      delivery_fee: 0,
+      credit_discount: 0,
+      total_amount: 1200,
+      paid_amount: 0,
+      status: 'delivered',
+      notes: '',
+      created_at: '2026-12-24T10:00:00Z',
+      items: [],
+    },
+  ];
+  const txs: Transaction[] = [
+    {
+      id: 10,
+      date: '2026-12-26',
+      friday_date: null,
+      type: 'income',
+      category: 'סגירת חוב ספק',
+      payment_method: 'transfer',
+      amount: 1400,
+      user_id: 30,
+      allocation_type: 'general',
+      notes: 'העברה כללית',
+    },
+  ];
+  const ledger = computeUserLedger({
+    userId: 30,
+    users,
+    orders,
+    products,
+    transactions: txs,
+    now: pastNow,
+  });
+  assert.equal(ledger.totalDebit, 2200);
+  assert.equal(ledger.totalCredit, 1400);
+  assert.equal(ledger.balance, -800);
+  // FIFO: 18/12 (#301) נסגרת במלואה (1000), ו-400 מוקצים ל-25/12 (#302 -> פתוח 800)
+  assert.equal(ledger.paidByOrderId[301], 1000);
+  assert.equal(ledger.openByOrderId[301], 0);
+  assert.equal(ledger.paidByOrderId[302], 400);
+  assert.equal(ledger.openByOrderId[302], 800);
+  console.log('✓ Test 4 passed: general payment FIFO closes oldest Friday first without double counting');
+}
+
+// ============================================================================
+// תרחיש 5: computeFridayPnL עם מלאי מוזן (ללא כפל ספירה) וללא מלאי מוזן (נפילה ל-weekOrders)
+// ============================================================================
+{
+  const weekOrders: Order[] = [
+    {
+      id: 401,
+      user_id: 10,
+      recipient_name: 'לקוח פרטי א',
+      friday_date: '2026-12-18',
+      order_type: 'customer',
+      delivery_fee: 0,
+      credit_discount: 0,
+      total_amount: 120,
+      paid_amount: 0,
+      status: 'delivered',
+      notes: '',
+      created_at: '2026-12-17T10:00:00Z',
+      items: [
+        { id: 1, order_id: 401, product_id: 1, product_name: 'לחוח', quantity: 20, unit_price_snapshot: 6, cost_price_snapshot: 2.5 },
+      ],
+    },
+    {
+      id: 402,
+      user_id: 20,
+      payer_id: 20,
+      recipient_name: 'כולל',
+      friday_date: '2026-12-18',
+      order_type: 'charity',
+      delivery_fee: 0,
+      credit_discount: 0,
+      total_amount: 0,
+      paid_amount: 0,
+      status: 'delivered',
+      notes: '',
+      created_at: '2026-12-17T10:00:00Z',
+      items: [
+        { id: 2, order_id: 402, product_id: 2, product_name: 'סאלוף', quantity: 40, unit_price_snapshot: 0, cost_price_snapshot: 2.5 },
+      ],
+    },
+  ];
+
+  // א. עם מלאי פיזי מוזן: נכנסו 100 לחוח (2.5), נשאר 10, פחת 10 -> נמכרו 80 = 200 ₪ (לא מוסיף מעל weekOrders!)
+  const pnlWithInv = computeFridayPnL({
+    fridayDate: '2026-12-18',
+    orders: weekOrders,
+    products,
+    users,
+    transactions: [],
+    registerNetCash: 1000,
+    walkInDigital: 500,
+    inventoryEnteredByProduct: { 1: 100 },
+    leftoverByProduct: { 1: 10 },
+    wasteByProduct: { 1: 10 },
+    fixedExpenses: 100,
+    oneTimeExpenses: 50,
+    now: pastNow,
+  });
+  assert.equal(pnlWithInv.cogsSource, 'inventory');
+  assert.equal(pnlWithInv.soldCogs, 200);
+  assert.equal(pnlWithInv.wasteCogs, 25);
+  assert.equal(pnlWithInv.totalRevenue, 1500);
+  assert.equal(pnlWithInv.netProfit, 1500 - 200 - 25 - 100 - 50);
+  // יתרות פתוחות: 120 (פרטי) + 100 (מסובסד עלות) = 220
+  assert.equal(pnlWithInv.openReceivables, 220);
+
+  // ב. ללא מלאי פיזי מוזן (כמו 18/12): נפילה אוטומטית ל-weekOrders -> soldCogs = 50 + 100 = 150 > 0
+  const pnlNoInv = computeFridayPnL({
+    fridayDate: '2026-12-18',
+    orders: weekOrders,
+    products,
+    users,
+    transactions: [],
+    registerNetCash: 1000,
+    walkInDigital: 500,
+    inventoryEnteredByProduct: {},
+    leftoverByProduct: {},
+    wasteByProduct: {},
+    fixedExpenses: 100,
+    oneTimeExpenses: 50,
+    now: pastNow,
+  });
+  assert.equal(pnlNoInv.cogsSource, 'orders_fallback');
+  assert.equal(pnlNoInv.soldCogs, 150);
+  assert.ok(pnlNoInv.soldCogs > 0);
+  assert.equal(pnlNoInv.openReceivables, 220);
+  assert.ok(pnlNoInv.openReceivables > 0);
+  console.log('✓ Test 5 passed: computeFridayPnL with inventory (no double count) & without inventory (orders fallback > 0)');
+}
+
+console.log('\n✅ All 5 accountingEngine verification tests passed!');

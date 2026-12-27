@@ -20,6 +20,7 @@ import type {
 } from '../types';
 import { getActiveWeekRange, getNextFridayISO, isBeforeFridayCancelCutoff } from './format';
 import { CUSTOMER_LOCKED_MESSAGE, isOrderBillableInLedger } from './orderLifecycle';
+import { computeUserLedger } from './accountingEngine';
 import { getFridayPricingStatus } from './pricingCutoff';
 import { isTrayAllowedForProduct } from './storefrontConfig';
 import { loadImportedOrdersBackup, removeImportedOrderBackup } from './orderLinkCodec';
@@ -124,6 +125,7 @@ interface LocalDb {
   accountsOrderV243?: boolean;
   catalogCleanOrderV248?: boolean;
   catalogFrenaPacksV249?: boolean;
+  legacyPayerPaymentsMigratedV310?: boolean;
   settings: BusinessSettings;
 }
 
@@ -3903,86 +3905,80 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
   }
 
   // --- USERS ---
+  // מיגרציה חד-פעמית בטוחה של תשלומי משלמים ישנים (fsm_subsidized_payer_payments_v1) אל db.transactions
+  const migrateLegacyPayerPaymentsOnce = (): boolean => {
+    if (db.legacyPayerPaymentsMigratedV310) return false;
+    let changed = false;
+    try {
+      const raw = safeGetItem('fsm_subsidized_payer_payments_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as Array<{
+          id?: string;
+          payerName?: string;
+          amount?: number;
+          date?: string;
+          paymentMethod?: string;
+          notes?: string;
+        }>;
+        if (Array.isArray(parsed)) {
+          for (const p of parsed) {
+            const amt = round2(Number(p.amount) || 0);
+            if (amt <= 0) continue;
+            const normName = String(p.payerName || '').trim().toLowerCase();
+            const matchedUser = db.users.find(
+              (u) => String(u.name || '').trim().toLowerCase() === normName
+            );
+            if (!matchedUser) continue;
+            const legacyTag = p.id ? `[migrated:${p.id}]` : '';
+            const already = db.transactions.some(
+              (t) =>
+                Number(t.user_id) === Number(matchedUser.id) &&
+                ((legacyTag && String(t.notes || '').includes(legacyTag)) ||
+                  (t.date === String(p.date || '').slice(0, 10) &&
+                    Math.abs((Number(t.amount) || 0) - amt) < 0.01))
+            );
+            if (!already) {
+              db.transactions.push({
+                id: db.nextIds.transactions++,
+                date: String(p.date || new Date().toISOString().slice(0, 10)).slice(0, 10),
+                friday_date: null,
+                type: 'income',
+                category: matchedUser.role === 'supplier' ? 'סגירת חוב ספק' : 'תשלום מלקוח',
+                payment_method: normalizePM(p.paymentMethod, 'transfer'),
+                amount: amt,
+                user_id: matchedUser.id,
+                allocation_type: 'general',
+                notes: [String(p.notes || `תשלום מאת ${matchedUser.name}`).trim(), legacyTag]
+                  .filter(Boolean)
+                  .join(' '),
+              });
+              changed = true;
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+    db.legacyPayerPaymentsMigratedV310 = true;
+    return changed || true;
+  };
+
   const recalculateUserBalance = (uid: number): boolean => {
     const target = db.users.find((u) => Number(u.id) === Number(uid));
     if (!target || target.role === 'admin' || target.role === 'staff') return false;
-    const uNameNorm = String(target.name || '').trim().toLowerCase();
-    const isYairSharafi = /יאיר\s*שרפי|שרפי\s*יאיר/.test(uNameNorm);
-    const subEntityMap = new Map((db.subsidized_entities || []).map((e) => [e.id, e]));
-    const activeUserOrders = db.orders.filter((o) => {
-      if (!isOrderBillableInLedger(o)) {
-        return false;
-      }
-      if (Number(o.user_id) === Number(uid)) return true;
-      if (o.payer_id != null && Number(o.payer_id) === Number(uid)) return true;
-      if (uNameNorm && String(o.payer_name || '').trim().toLowerCase() === uNameNorm) return true;
-      if (o.order_type === 'charity') {
-        const notesLow = String(o.notes || '').toLowerCase();
-        if (uNameNorm && notesLow.includes(uNameNorm)) return true;
-        const ent = o.subsidized_entity_id ? subEntityMap.get(o.subsidized_entity_id) : undefined;
-        if (ent && uNameNorm && String(ent.name || '').toLowerCase().includes(uNameNorm)) return true;
-        if (
-          isYairSharafi &&
-          (String(o.recurring_template_id || '').startsWith('kollel-') ||
-            String(o.recurring_template_id || '').startsWith('sharafi-') ||
-            (ent && (ent.name.includes('כולל') || ent.name.includes('שרפי'))))
-        ) {
-          return true;
-        }
-      }
-      return false;
+    const ledger = computeUserLedger({
+      userId: uid,
+      users: db.users,
+      orders: db.orders as unknown as Order[],
+      orderItems: db.order_items,
+      products: db.products,
+      transactions: db.transactions as Transaction[],
+      priceHistory: db.product_price_history,
     });
-    const userIncomeTx = db.transactions.filter(
-      (t) => Number(t.user_id) === Number(uid) && t.type === 'income'
-    );
-    if (activeUserOrders.length === 0 && userIncomeTx.length === 0) return false;
-
-    const getOrderDebitAmount = (o: StoredOrder): number => {
-      if (o.order_type !== 'charity') return round2(Number(o.total_amount) || 0);
-      const items = db.order_items.filter((oi) => oi.order_id === o.id);
-      let costSum = 0;
-      for (const oi of items) {
-        const p = prodMap.get(oi.product_id);
-        const unitCost =
-          p && p.cost_price > 0
-            ? p.cost_price
-            : Number(oi.cost_price_snapshot) || 0;
-        costSum += unitCost * (Number(oi.quantity) || 0);
-      }
-      return round2(costSum);
-    };
-
-    const totalBilled = round2(
-      activeUserOrders.reduce((s, o) => s + getOrderDebitAmount(o), 0)
-    );
-    // זיהוי הזמנות שכבר יש להן תנועת תשלום מקושרת ב-transactions (למניעת כפל ספירה)
-    const hasLinkedTx = (o: StoredOrder) =>
-      userIncomeTx.some((t) => {
-        const note = String(t.notes || '');
-        const cat = String(t.category || '');
-        if (note.includes(`#${o.id}`)) return true;
-        if (
-          (cat.includes('תשלום הזמנת') || cat.includes('מכירה מיוחדת')) &&
-          t.friday_date === o.friday_date &&
-          Math.abs((Number(t.amount) || 0) - (Number(o.paid_amount) || 0)) < 0.01
-        ) {
-          return true;
-        }
-        return false;
-      });
-
-    const txTotalPaid = round2(
-      userIncomeTx.reduce((s, t) => s + (Number(t.amount) || 0), 0)
-    );
-    const unlinkedOrderPaid = round2(
-      activeUserOrders
-        .filter((o) => o.order_type !== 'charity' && (Number(o.paid_amount) || 0) > 0 && !hasLinkedTx(o))
-        .reduce((s, o) => s + (Number(o.paid_amount) || 0), 0)
-    );
-
-    const computedBalance = round2(txTotalPaid + unlinkedOrderPaid - totalBilled);
-    if (Math.abs((Number(target.balance) || 0) - computedBalance) > 0.005) {
-      target.balance = computedBalance;
+    if (ledger.totalDebit === 0 && ledger.totalCredit === 0) return false;
+    if (Math.abs((Number(target.balance) || 0) - ledger.balance) > 0.005) {
+      target.balance = ledger.balance;
       return true;
     }
     return false;
@@ -3990,7 +3986,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
 
   if (path === '/api/users' && method === 'GET') {
     requireAdmin();
-    let healed = false;
+    let healed = migrateLegacyPayerPaymentsOnce();
     for (const u of db.users) {
       if (recalculateUserBalance(u.id)) healed = true;
     }
@@ -4373,31 +4369,19 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       return { ok: true } as T;
     }
     if (action === 'ledger' && method === 'GET') {
-      if (recalculateUserBalance(uid)) {
+      const migrated = migrateLegacyPayerPaymentsOnce();
+      if (recalculateUserBalance(uid) || migrated) {
         saveDb(db);
       }
       const uNameNorm = String(u.name || '').trim().toLowerCase();
-      const isYairSharafi = /יאיר\s*שרפי|שרפי\s*יאיר/.test(uNameNorm);
-      const subEntityMap = new Map((db.subsidized_entities || []).map((e) => [e.id, e]));
       const orders = db.orders
         .filter((o) => {
           if (o.status === 'deleted_by_vendor') return false;
-          if (o.user_id === uid) return true;
+          if (Number(o.user_id) === uid) return true;
           if (o.payer_id != null && Number(o.payer_id) === uid) return true;
-          if (uNameNorm && String(o.payer_name || '').trim().toLowerCase() === uNameNorm) return true;
-          if (o.order_type === 'charity') {
-            const notesLow = String(o.notes || '').toLowerCase();
-            if (uNameNorm && notesLow.includes(uNameNorm)) return true;
-            const ent = o.subsidized_entity_id ? subEntityMap.get(o.subsidized_entity_id) : undefined;
-            if (ent && uNameNorm && String(ent.name || '').toLowerCase().includes(uNameNorm)) return true;
-            if (
-              isYairSharafi &&
-              (String(o.recurring_template_id || '').startsWith('kollel-') ||
-                String(o.recurring_template_id || '').startsWith('sharafi-') ||
-                (ent && (ent.name.includes('כולל') || ent.name.includes('שרפי'))))
-            ) {
-              return true;
-            }
+          // תאימות לאחור להזמנות ישנות שנוצרו לפני payer_id
+          if (o.payer_id == null && uNameNorm && String(o.payer_name || '').trim().toLowerCase() === uNameNorm) {
+            return true;
           }
           return false;
         })

@@ -26,8 +26,7 @@ import {
   PAYMENT_METHOD_LABELS,
 } from '../lib/format';
 import { computeOrderCostAndPreorder } from '../lib/pricing';
-import { loadSubsidizedGroups } from '../lib/subsidizedGroups';
-import { loadPayerLedgerPayments } from '../lib/subsidizedRecurring';
+import { computeOrderFinancials, computeUserLedger } from '../lib/accountingEngine';
 import { filterUsersByNameOrPhone } from '../lib/whatsappParser';
 import { BottomSheet } from './BottomSheet';
 import { QuickAdminOrderModal } from './QuickAdminOrderModal';
@@ -270,24 +269,15 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
 
   const orderCountsByUser = useMemo(() => countOrdersByUser(orders), [orders]);
 
-  const subsidizedPayerNames = useMemo(() => {
-    const set = new Set<string>(['יאיר שרפי']);
-    for (const g of loadSubsidizedGroups()) {
-      if (g.payerName.trim()) set.add(g.payerName.trim().toLowerCase());
-    }
-    return set;
-  }, [loading]);
-
   const isSupplierOrPayer = useCallback(
     (u: User) => {
       const cType = getEffectiveCustomerType(u, orderCountsByUser.get(u.id) || 0);
       if (u.role === 'supplier') return true;
       if (cType === 'supplier' || cType === 'bakery' || cType === 'vip_regular') return true;
-      const norm = u.name.trim().toLowerCase();
-      if (subsidizedPayerNames.has(norm) || /יאיר\s*שרפי|נחמה\s*גיאת/.test(norm)) return true;
+      if (u.default_pricing_mode === 'cost' || u.default_pricing_mode === 'custom') return true;
       return false;
     },
-    [orderCountsByUser, subsidizedPayerNames]
+    [orderCountsByUser]
   );
 
   // חישוב סיכום מהיר לכל בלוק ברמה 1 (כולל הזמנות משויכות כמשלם!)
@@ -698,16 +688,11 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
       (s, t) => s + (Number(t.amount) || 0),
       0
     );
-    const localPayerPays = selectedUser
-      ? loadPayerLedgerPayments()
-          .filter((p) => p.payerName.trim().toLowerCase() === selectedUser.name.trim().toLowerCase())
-          .reduce((s, p) => s + p.amount, 0)
-      : 0;
     return {
       totalCost: round2(totalCost),
       totalPreorder: round2(totalPreorder),
       totalBilled: round2(totalBilled),
-      totalPaid: round2(Math.max(totalPaidOrders, txPaid) + localPayerPays),
+      totalPaid: round2(Math.max(totalPaidOrders, txPaid)),
       hasSubsidized,
     };
   }, [profileLedger, products, selectedUser]);
@@ -762,7 +747,8 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
     for (const o of ords) {
       const isSub = o.order_type === 'charity';
       const dual = computeOrderCostAndPreorder(o.items || [], products);
-      const debitAmt = isSub ? dual.costTotal : Number(o.total_amount) || 0;
+      const fin = computeOrderFinancials({ order: o, products, user: selectedUser });
+      const debitAmt = fin.billedAmount;
       const recipientTag =
         selectedUser && o.recipient_name && o.recipient_name !== selectedUser.name
           ? ` — ${o.recipient_name}`
@@ -858,13 +844,23 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
       return { ...r, runningBalance: running };
     });
 
+    const engineSummary = selectedUser
+      ? computeUserLedger({
+          userId: selectedUser.id,
+          users,
+          orders: profileLedger?.orders || [],
+          products,
+          transactions: profileLedger?.transactions || [],
+        })
+      : null;
+
     return {
       rows: rows.reverse(), // חדש למעלה עם היתרה המצטברת הכרונולוגית על כל שורה
-      totalDebits: round2(totalDebits),
-      totalCredits: round2(totalCredits),
-      netBalance: round2(totalCredits - totalDebits),
+      totalDebits: engineSummary ? engineSummary.totalDebit : round2(totalDebits),
+      totalCredits: engineSummary ? engineSummary.totalCredit : round2(totalCredits),
+      netBalance: engineSummary ? engineSummary.balance : round2(totalCredits - totalDebits),
     };
-  }, [profileLedger, products, selectedUser]);
+  }, [profileLedger, products, selectedUser, users]);
 
   // =========================================================================
   // רמה 2: תיק לקוח / ספק (כותרת קומפקטית + 3 לשוניות נקיות בלבד)
@@ -875,8 +871,8 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
     const isSubsidizedPayer =
       profileDualTotals.hasSubsidized ||
       selectedUser.customer_type === 'vip_regular' ||
-      /יאיר\s*שרפי|שרפי\s*יאיר/.test(selectedUser.name || '') ||
-      subsidizedPayerNames.has(selectedUser.name.trim().toLowerCase());
+      selectedUser.default_pricing_mode === 'cost' ||
+      selectedUser.default_pricing_mode === 'custom';
 
     return (
       <div className="space-y-4">
