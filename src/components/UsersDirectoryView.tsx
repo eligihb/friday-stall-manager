@@ -4,11 +4,14 @@ import {
   ChevronDown,
   ChevronUp,
   CreditCard,
+  Edit3,
   Plus,
   Search,
   ShoppingBag,
   Trash2,
 } from 'lucide-react';
+import { ReportExportBar } from './ReportExportBar';
+import { IconTooltipButton } from './ui/IconTooltipButton';
 import { apiFetch } from '../lib/api';
 import { pushLocalStateToCloud } from '../lib/supabaseSync';
 import {
@@ -1322,7 +1325,27 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                     </div>
                   )}
 
-                  <div className="flex justify-end">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <ReportExportBar
+                      title={`כרטסת — ${selectedUser.name}`}
+                      periodLabel="תקופה: כלל התנועות בכרטסת"
+                      filename={`ledger-${selectedUser.id}.csv`}
+                      headers={['תאריך', 'תיאור', 'סוג', 'סכום (₪)', 'יתרה מצטברת (₪)']}
+                      rows={unifiedLedger.rows.map((r) => [
+                        r.date,
+                        r.label,
+                        r.kind === 'credit' ? 'זכות (תשלום)' : 'חובה (חיוב)',
+                        r.kind === 'credit' ? r.amount : -r.amount,
+                        r.runningBalance,
+                      ])}
+                      summaryRow={[
+                        'סה״כ',
+                        `חיובים: ${unifiedLedger.totalDebits} | תשלומים: ${unifiedLedger.totalCredits}`,
+                        '',
+                        '',
+                        unifiedLedger.netBalance,
+                      ]}
+                    />
                     <button
                       type="button"
                       onClick={() => {
@@ -1594,23 +1617,20 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
 
                             {t && (
                               <div className="flex items-center justify-end gap-1.5 pt-0.5">
-                                <button
-                                  type="button"
+                                <IconTooltipButton
+                                  icon={<Edit3 className="w-3.5 h-3.5" />}
+                                  tooltip="ערוך תשלום בדיעבד"
                                   onClick={() => openEditTxModal(t)}
-                                  className="px-2.5 py-1 rounded-lg border border-[#E8D5BE] bg-[#FAF6F0] hover:bg-[#F3E9DC] text-[11px] font-bold text-slate-700"
-                                >
-                                  ערוך
-                                </button>
-                                <button
-                                  type="button"
+                                />
+                                <IconTooltipButton
+                                  icon={<Trash2 className="w-3.5 h-3.5" />}
+                                  tooltip="מחק תשלום היסטורי"
+                                  variant="danger"
                                   onClick={() => {
                                     setDeleteTxError('');
                                     setDeletingTx(t);
                                   }}
-                                  className="px-2.5 py-1 rounded-lg border border-red-200 bg-white hover:bg-red-50 text-[11px] font-bold text-red-600"
-                                >
-                                  מחק
-                                </button>
+                                />
                               </div>
                             )}
 

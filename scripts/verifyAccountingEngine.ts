@@ -3,6 +3,7 @@ import {
   computeFridayPnL,
   computeOrderFinancials,
   computeUserLedger,
+  resolveAccountingFriday,
   resolveEffectiveUnitPrice,
 } from '../src/lib/accountingEngine';
 import type { AdminProduct, Order, Transaction, User } from '../src/types';
@@ -355,4 +356,57 @@ const pastNow = new Date(2026, 11, 27, 10, 0, 0); // 2026-12-27 10:00
   console.log('✓ Test 5 passed: computeFridayPnL with inventory (no double count) & without inventory (orders fallback > 0)');
 }
 
-console.log('\n✅ All 5 accountingEngine verification tests passed!');
+// ============================================================================
+// תרחיש 6: הזמנת יום שלישי שנמסרה ביום שלישי -> משויכת לשישי הקרוב ונכללת ב-computeFridayPnL
+// ============================================================================
+{
+  const tuesdayDate = '2026-12-22'; // יום שלישי
+  const expectedFriday = resolveAccountingFriday(tuesdayDate);
+  assert.equal(expectedFriday, '2026-12-25'); // יום שישי של אותו שבוע
+  assert.equal(resolveAccountingFriday('2026-12-25'), '2026-12-25'); // שישי -> אותו שישי
+  assert.equal(resolveAccountingFriday('2026-12-26'), '2027-01-01'); // שבת -> שישי הבא
+
+  const tuesdayNow = new Date(2026, 11, 22, 14, 0, 0); // שלישי ב-14:00 (לפני יום שישי!)
+  const midweekOrder: Order = {
+    id: 501,
+    user_id: 10,
+    recipient_name: 'לקוח אמצע שבוע',
+    delivery_date: tuesdayDate,
+    friday_date: expectedFriday,
+    order_type: 'customer',
+    delivery_fee: 0,
+    credit_discount: 0,
+    total_amount: 90,
+    paid_amount: 0,
+    status: 'delivered',
+    notes: '',
+    created_at: '2026-12-21T10:00:00Z',
+    items: [
+      { id: 1, order_id: 501, product_id: 1, product_name: 'לחוח', quantity: 15, unit_price_snapshot: 6, cost_price_snapshot: 2.5 },
+    ],
+  };
+
+  const fin = computeOrderFinancials({ order: midweekOrder, products, user: users[0], now: tuesdayNow });
+  assert.equal(fin.isCharged, true);
+  assert.equal(fin.billedAmount, 90);
+  assert.equal(fin.costAmount, 37.5);
+  assert.equal(fin.openBalance, 90);
+
+  const pnl = computeFridayPnL({
+    fridayDate: expectedFriday,
+    orders: [midweekOrder],
+    products,
+    users,
+    transactions: [],
+    registerNetCash: 0,
+    walkInDigital: 0,
+    fixedExpenses: 0,
+    oneTimeExpenses: 0,
+    now: tuesdayNow,
+  });
+  assert.equal(pnl.soldCogs, 37.5);
+  assert.equal(pnl.openReceivables, 90);
+  console.log('✓ Test 6 passed: Tuesday mid-week delivered order resolves to upcoming Friday (2026-12-25) and is included in PnL');
+}
+
+console.log('\n✅ All 6 accountingEngine verification tests passed!');

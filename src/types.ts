@@ -151,6 +151,8 @@ export interface Order {
   subsidized_entity_id?: number | null;
   recipient_name: string;
   friday_date: string;
+  /** תאריך אספקה בפועל להזמנת אמצע שבוע (אופציונלי — משויך אוטומטית לשישי הקרוב ב-friday_date) */
+  delivery_date?: string | null;
   order_type: OrderType;
   price_tier?: OrderPriceTier;
   special_event_label?: string | null;

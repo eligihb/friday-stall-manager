@@ -1,5 +1,6 @@
 import React from 'react';
 import { FileSpreadsheet, Printer } from 'lucide-react';
+import { IconTooltipButton } from './ui/IconTooltipButton';
 
 interface TableExportActionsProps {
   onExportExcel?: () => void;
@@ -11,7 +12,7 @@ interface TableExportActionsProps {
 }
 
 /**
- * סרגל פעולות אחיד לכל טבלה ודוח במערכת: ייצוא אקסל (CSV עם UTF-8 BOM לעברית) + הדפסה נקייה.
+ * סרגל פעולות אחיד לכל טבלה ודוח במערכת — באייקונים נקיים עם בועת הסבר צפה (Tooltip).
  */
 export function TableExportActions({
   onExportExcel,
@@ -29,30 +30,23 @@ export function TableExportActions({
     }
   };
 
-  const pad = compact ? 'px-2.5 py-1.5 text-[11px]' : 'px-3 py-2 text-xs';
-
   return (
-    <div className={`inline-flex items-center gap-1.5 flex-wrap print:hidden ${className}`}>
+    <div className={`inline-flex items-center gap-1.5 print:hidden ${className}`}>
       {onExportExcel && (
-        <button
-          type="button"
+        <IconTooltipButton
+          icon={<FileSpreadsheet className="w-4 h-4 text-emerald-700" />}
+          tooltip={excelLabel}
+          variant="success"
+          size={compact ? 'sm' : 'md'}
           onClick={onExportExcel}
-          className={`inline-flex items-center gap-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-900 font-extrabold transition-colors ${pad}`}
-          title="ייצוא הטבלה לקובץ אקסל (CSV)"
-        >
-          <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
-          <span>{excelLabel}</span>
-        </button>
+        />
       )}
-      <button
-        type="button"
+      <IconTooltipButton
+        icon={<Printer className="w-4 h-4 text-slate-700" />}
+        tooltip={printLabel}
+        size={compact ? 'sm' : 'md'}
         onClick={handlePrint}
-        className={`inline-flex items-center gap-1.5 rounded-xl bg-white hover:bg-[#FAF6F0] border border-[#E8D5BE] text-slate-800 font-extrabold transition-colors ${pad}`}
-        title="הדפסה או שמירה כ-PDF"
-      >
-        <Printer className="w-3.5 h-3.5 shrink-0" />
-        <span>{printLabel}</span>
-      </button>
+      />
     </div>
   );
 }

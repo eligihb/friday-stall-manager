@@ -17,6 +17,7 @@ import {
 import { apiFetch } from '../lib/api';
 import { formatFridayLabel, formatHebrewDate, formatILS, formatShortFriday, getActiveWeekRange } from '../lib/format';
 import { addDaysToIso, PRICING_MODE_LABELS } from '../lib/payerRecurring';
+import { resolveAccountingFriday } from '../lib/accountingEngine';
 import { filterUsersByNameOrPhone, getPhoneLast4 } from '../lib/whatsappParser';
 import { getCurrentHHMM, saveOrderPaymentMeta, type PaymentMethodLabel } from '../lib/paymentMeta';
 import { pushLocalStateToCloud } from '../lib/supabaseSync';
@@ -73,6 +74,8 @@ export function QuickAdminOrderModal({
   const [loading, setLoading] = useState(false);
   const [entryMode, setEntryMode] = useState<'form' | 'whatsapp'>('form');
   const [orderFridayDate, setOrderFridayDate] = useState<string>(fridayDate);
+  const [midweekDeliveryEnabled, setMidweekDeliveryEnabled] = useState(false);
+  const [deliveryDate, setDeliveryDate] = useState<string>('');
   const [customerPriceTier, setCustomerPriceTier] = useState<'preorder_price' | 'customer_price'>('preorder_price');
   const [pricingMode, setPricingMode] = useState<DefaultPricingMode>('regular');
   const [recipientOverride, setRecipientOverride] = useState('');
@@ -124,6 +127,8 @@ export function QuickAdminOrderModal({
     setError('');
     setEntryMode('form');
     setOrderFridayDate(editOrder?.friday_date || fridayDate);
+    setMidweekDeliveryEnabled(Boolean(editOrder?.delivery_date && editOrder.delivery_date !== editOrder.friday_date));
+    setDeliveryDate(editOrder?.delivery_date || '');
     setCustomerPriceTier(
       editOrder?.price_tier === 'customer_price' ? 'customer_price' : 'preorder_price'
     );
@@ -479,12 +484,18 @@ export function QuickAdminOrderModal({
           ? customerPriceTier
           : 'preorder_price';
 
+      const resolvedDeliveryDate = midweekDeliveryEnabled && deliveryDate ? deliveryDate : null;
+      const resolvedAccountingFriday = resolvedDeliveryDate
+        ? resolveAccountingFriday(resolvedDeliveryDate)
+        : orderFridayDate || editOrder?.friday_date || fridayDate;
+
       let savedOrderId = editOrder?.id || 0;
       if (editOrder) {
         await apiFetch(`/api/orders/${editOrder.id}`, {
           method: 'PUT',
           body: JSON.stringify({
-            friday_date: orderFridayDate || editOrder.friday_date || fridayDate,
+            friday_date: resolvedAccountingFriday,
+            delivery_date: resolvedDeliveryDate,
             order_type: orderType,
             special_event_label: orderType === 'special' ? specialEventLabel.trim() : null,
             price_tier: effectivePriceTier,
@@ -515,7 +526,8 @@ export function QuickAdminOrderModal({
         const res = await apiFetch<{ id: number; total_amount: number }>('/api/orders', {
           method: 'POST',
           body: JSON.stringify({
-            friday_date: orderFridayDate || fridayDate,
+            friday_date: resolvedAccountingFriday,
+            ...(resolvedDeliveryDate ? { delivery_date: resolvedDeliveryDate } : {}),
             order_type: orderType,
             special_event_label: orderType === 'special' ? specialEventLabel.trim() : null,
             price_tier: effectivePriceTier,
@@ -736,6 +748,48 @@ export function QuickAdminOrderModal({
                   <span>{label}</span>
                 </button>
               ))}
+            </div>
+
+            {/* אפשרות אספקה באמצע שבוע — משייכת אוטומטית לשישי החשבונאי הקרוב */}
+            <div className="px-3 py-2 rounded-xl bg-white border border-[#E8D5BE] space-y-1.5">
+              <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={midweekDeliveryEnabled}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setMidweekDeliveryEnabled(checked);
+                    if (checked && !deliveryDate) {
+                      const now = new Date();
+                      const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+                      setDeliveryDate(todayIso);
+                      setOrderFridayDate(resolveAccountingFriday(todayIso));
+                    }
+                  }}
+                  className="w-4 h-4 accent-[#C85A17]"
+                />
+                <span>אספקה באמצע שבוע</span>
+              </label>
+              {midweekDeliveryEnabled && (
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <input
+                    type="date"
+                    dir="ltr"
+                    value={deliveryDate}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setDeliveryDate(v);
+                      if (v) setOrderFridayDate(resolveAccountingFriday(v));
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-bold tabular-nums"
+                  />
+                  {deliveryDate && (
+                    <span className="text-[11px] font-extrabold text-amber-900 bg-amber-50 border border-amber-200 px-2 py-1 rounded-lg">
+                      משויך לחישוב של: {formatFridayLabel(resolveAccountingFriday(deliveryDate))}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
 
             {orderType !== 'charity' && (

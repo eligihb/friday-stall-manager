@@ -26,6 +26,38 @@ function getFridayBillingCutoff(fridayDate: string): Date | null {
   return Number.isNaN(dt.getTime()) ? null : dt;
 }
 
+/**
+ * ממיר כל תאריך (YYYY-MM-DD) ליום השישי החשבונאי הקרוב:
+ * - יום שישי -> אותו יום שישי
+ * - ימים א׳–ה׳ -> יום השישי של אותו שבוע
+ * - יום שבת -> יום השישי של השבוע הבא
+ */
+export function resolveAccountingFriday(dateStr: string): string {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(y, (m || 1) - 1, d || 1, 12, 0, 0, 0);
+  if (Number.isNaN(dt.getTime())) return dateStr;
+  const dow = dt.getDay(); // 0=Sun..4=Thu, 5=Fri, 6=Sat
+  const deltaDays = dow === 5 ? 0 : dow === 6 ? 6 : 5 - dow;
+  dt.setDate(dt.getDate() + deltaDays);
+  const yy = dt.getFullYear();
+  const mm = String(dt.getMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+/** מחזיר תגית אספקה קומפקטית להזמנת אמצע שבוע, למשל: "אספקה: יום ג׳ 22/12" */
+export function formatDeliveryDayBadge(deliveryDate: string): string {
+  if (!deliveryDate || !/^\d{4}-\d{2}-\d{2}$/.test(deliveryDate)) return '';
+  const [y, m, d] = deliveryDate.split('-').map(Number);
+  const dt = new Date(y, (m || 1) - 1, d || 1, 12, 0, 0, 0);
+  if (Number.isNaN(dt.getTime())) return '';
+  const dayNames = ['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'שבת'];
+  const dd = String(d).padStart(2, '0');
+  const mm = String(m).padStart(2, '0');
+  return `אספקה: יום ${dayNames[dt.getDay()]} ${dd}/${mm}`;
+}
+
 function getEffectiveProductSnapshot(
   product: Pick<
     AdminProduct,
@@ -469,13 +501,16 @@ export function computeFridayPnL(params: {
     }
   }
 
-  const weekOrders = orders.filter(
-    (o) =>
-      o.friday_date === fridayDate &&
+  const weekOrders = orders.filter((o) => {
+    const effectiveFri =
+      o.friday_date || (o.delivery_date ? resolveAccountingFriday(o.delivery_date) : '');
+    return (
+      effectiveFri === fridayDate &&
       o.status !== 'cancelled' &&
       o.status !== 'deleted_by_vendor' &&
       o.status !== 'awaiting_approval'
-  );
+    );
+  });
 
   // חישוב הקצאות תשלום FIFO לכל המשלמים הרלוונטיים
   const relevantUserIds = new Set<number>();

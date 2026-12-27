@@ -62,6 +62,7 @@ import {
 } from '../lib/stallOpsStore';
 import { pushLocalStateToCloud } from '../lib/supabaseSync';
 import { computeFridayPnL } from '../lib/accountingEngine';
+import { ReportExportBar } from '../components/ReportExportBar';
 import type { AdminProduct, Order, Transaction, User } from '../types';
 
 const STEPS = [
@@ -2304,6 +2305,28 @@ export function CashAndWastePage() {
       {/* ==================== שלב 5: סיכום רווח נטו והוצאות מתחדשות ==================== */}
       {step === 5 && (
         <div className="space-y-3">
+          {/* שורת תקופה + כפתורי הדפסה / אקסל / וואטסאפ באייקונים בלבד */}
+          <div className="bg-white rounded-2xl border border-[#E8D5BE] px-4 py-2.5 flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-xs font-extrabold text-slate-700">
+              תקופה: {formatFridayLabel(fridayDate)}
+            </span>
+            <ReportExportBar
+              title="דוח סיכום שישי (5 סיכום)"
+              periodLabel={`תקופה: ${formatFridayLabel(fridayDate)}`}
+              filename={`friday-summary-${fridayDate}.csv`}
+              headers={['סעיף', 'סכום (₪)']}
+              rows={[
+                ['פדיון כולל', pnlSummary.totalRevenue],
+                ['עלות סחורה שנמכרה', -pnlSummary.soldCogs],
+                ['עלות פחת משוקללת', -pnlSummary.weightedWasteCost],
+                ['הוצאות קבועות מתחדשות', -pnlSummary.activeRecurringTotal],
+                ['הוצאות חד-פעמיות', -pnlSummary.oneTimeTotal],
+                ['יתרות פתוחות / לגבייה', pnlSummary.openReceivables],
+              ]}
+              summaryRow={['רווח נטו ליום השישי', pnlSummary.netProfit]}
+            />
+          </div>
+
           <div className="bg-white rounded-2xl border border-[#E8D5BE] divide-y divide-[#F1E6D8] overflow-hidden text-sm tabular-nums">
             <div className="px-4 py-2.5 flex items-center justify-between">
               <span className="text-slate-600">

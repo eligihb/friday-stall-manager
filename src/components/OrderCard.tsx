@@ -23,7 +23,9 @@ import {
   ORDER_TYPE_LABELS,
 } from '../lib/format';
 import { isCustomerEditLocked } from '../lib/orderLifecycle';
+import { formatDeliveryDayBadge } from '../lib/accountingEngine';
 import { apiFetch } from '../lib/api';
+import { IconTooltipButton } from './ui/IconTooltipButton';
 import { buildCustomerPortalUrl, buildWhatsAppShareUrl, formatOrderWhatsApp } from '../lib/whatsappFormat';
 import { getOrderPaymentMeta } from '../lib/paymentMeta';
 import { useContactDrawer } from '../context/ContactDrawerContext';
@@ -383,6 +385,11 @@ export function OrderCard({
                 )}
               </div>
             )}
+            {order.delivery_date && order.delivery_date !== order.friday_date && (
+              <span className="inline-block mt-1 px-2 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-sky-900 text-[10px] font-extrabold">
+                {formatDeliveryDayBadge(order.delivery_date)}
+              </span>
+            )}
           </div>
 
           {/* סכום + תגית תשלום לחיצה הפותחת חלונית אישור תשלום */}
@@ -699,15 +706,13 @@ export function OrderCard({
             )}
 
             {stageFlow.prevStatus && (
-              <button
-                type="button"
+              <IconTooltipButton
+                icon={<RotateCcw className="w-4 h-4 text-slate-600" />}
+                tooltip="החזר שלב אחד אחורה"
+                size="md"
                 onClick={() => onCycleStatus(order, stageFlow.prevStatus!)}
-                className="min-h-[42px] px-3 rounded-xl bg-[#FAF6F0] hover:bg-[#F3E9DC] border border-[#E8D5BE] text-slate-700 text-xs font-extrabold inline-flex items-center justify-center gap-1 shrink-0 active:scale-[0.98] transition-colors"
-                title="החזר שלב אחד אחורה"
-              >
-                <RotateCcw className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                <span>החזר שלב</span>
-              </button>
+                className="min-h-[42px] w-[42px]"
+              />
             )}
           </div>
         )}

@@ -27,7 +27,9 @@ import { BottomSheet } from '../components/BottomSheet';
 import { QuickPaymentSheet } from '../components/QuickPaymentSheet';
 import { QuickAdminOrderModal } from '../components/QuickAdminOrderModal';
 import { BundleOrdersModal, type OrderBundleGroup } from '../components/BundleOrdersModal';
-import { computeOrderFinancials, computeUserLedger } from '../lib/accountingEngine';
+import { ReportExportBar } from '../components/ReportExportBar';
+import { IconTooltipButton } from '../components/ui/IconTooltipButton';
+import { computeOrderFinancials, computeUserLedger, formatDeliveryDayBadge } from '../lib/accountingEngine';
 import type {
   AdminProduct,
   BusinessSettings,
@@ -1391,11 +1393,34 @@ export function CustomerOrdersPage() {
         )
       ) : (
         <div className="bg-white rounded-2xl border border-[#E8D5BE] overflow-hidden">
-          <div className="px-3.5 py-2 bg-[#FAF6F0] border-b border-[#E8D5BE] flex items-center justify-between text-xs font-bold text-slate-600 tabular-nums">
+          <div className="px-3.5 py-2 bg-[#FAF6F0] border-b border-[#E8D5BE] flex items-center justify-between gap-2 text-xs font-bold text-slate-600 tabular-nums">
             <span>
-              {groupedDisplay.entries.length} שורות ({filteredOrders.length} הזמנות)
+              {groupedDisplay.entries.length} שורות ({filteredOrders.length} הזמנות) · {consolidatedSummary.totalUnits} יח׳
             </span>
-            <span>{consolidatedSummary.totalUnits} יחידות פעילות</span>
+            <ReportExportBar
+              title="דוח הזמנות"
+              periodLabel={`תקופה: ${fridayDate ? formatFridayLabel(fridayDate) : 'כל התאריכים'}`}
+              filename={`orders-${fridayDate || 'all'}.csv`}
+              headers={['#', 'לקוח / מקבל', 'שישי', 'אספקה', 'סטטוס', 'סכום', 'שולם']}
+              rows={filteredOrders.map((o) => {
+                const fin = computeOrderFinancials({
+                  order: o,
+                  products,
+                  transactions: allTransactions,
+                  paidOverride: paidByOrderFromLedger[o.id],
+                });
+                return [
+                  o.id,
+                  o.recipient_name,
+                  o.friday_date,
+                  o.delivery_date || o.friday_date,
+                  ORDER_STATUS_LABELS[o.status],
+                  fin.billedAmount,
+                  fin.paidAmount,
+                ];
+              })}
+              summaryRow={['סה״כ', `${consolidatedSummary.count} הזמנות`, '', '', '', consolidatedSummary.totalAmount, consolidatedSummary.totalPaid]}
+            />
           </div>
 
           {filteredOrders.length === 0 ? (
@@ -1509,6 +1534,11 @@ export function CustomerOrdersPage() {
                         <span className="font-extrabold text-sm text-slate-900 truncate">
                           {o.recipient_name}
                         </span>
+                        {o.delivery_date && o.delivery_date !== o.friday_date && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-sky-900 text-[10px] font-extrabold whitespace-nowrap shrink-0">
+                            {formatDeliveryDayBadge(o.delivery_date)}
+                          </span>
+                        )}
                       </div>
 
                       <div
@@ -1518,14 +1548,12 @@ export function CustomerOrdersPage() {
                         <span className="font-extrabold text-sm text-slate-900">
                           {o.order_type === 'charity' || isInactive ? '₪0' : formatILS(effTotal)}
                         </span>
-                        <button
-                          type="button"
+                        <IconTooltipButton
+                          icon={<Trash2 className="w-3.5 h-3.5" />}
+                          tooltip="מחק הזמנה"
+                          variant="danger"
                           onClick={() => setConfirmTableDeleteOrder(o)}
-                          className="p-1.5 rounded-lg bg-white/80 hover:bg-red-100 border border-red-200/70 text-red-600 transition-colors"
-                          title="מחק הזמנה"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        />
                       </div>
                     </div>
 
@@ -1607,7 +1635,7 @@ export function CustomerOrdersPage() {
         }}
       />
 
-      {/* מודאל פירוט כרטיסיות סיכום (לגבייה / שולם / סה״כ) עם תיעוד תשלום, סמן שולם ועריכת הזמנה */}
+      {/* מודאל פירוט כרטיסיות סיכום (לגבייה / שולם / סה״כ) עם ציון תקופה, תיעוד תשלום, סמן שולם ועריכת הזמנה */}
       <BottomSheet
         open={Boolean(summaryModalKind)}
         onClose={() => setSummaryModalKind(null)}
@@ -1618,6 +1646,7 @@ export function CustomerOrdersPage() {
             ? `פירוט ששולם (${formatILS(totals.totalPaid)})`
             : `פירוט כלל ההזמנות (${formatILS(totals.totalAmount)})`
         }
+        subtitle={`תקופה: ${fridayDate ? formatFridayLabel(fridayDate) : 'כל התאריכים'}`}
         maxWidthClass="md:max-w-xl"
       >
         {(() => {

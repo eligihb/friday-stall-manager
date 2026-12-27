@@ -20,7 +20,7 @@ import type {
 } from '../types';
 import { getActiveWeekRange, getNextFridayISO, isBeforeFridayCancelCutoff } from './format';
 import { CUSTOMER_LOCKED_MESSAGE, isOrderBillableInLedger } from './orderLifecycle';
-import { computeUserLedger } from './accountingEngine';
+import { computeUserLedger, resolveAccountingFriday } from './accountingEngine';
 import { getFridayPricingStatus } from './pricingCutoff';
 import { isTrayAllowedForProduct } from './storefrontConfig';
 import { loadImportedOrdersBackup, removeImportedOrderBackup } from './orderLinkCodec';
@@ -3269,7 +3269,10 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
   }
 
   if (path === '/api/orders' && method === 'POST') {
-    const friday_date = String(body.friday_date || getActiveWeekRange().fridayDate).slice(0, 10);
+    const delivery_date = body.delivery_date ? String(body.delivery_date).slice(0, 10) : null;
+    const friday_date = delivery_date
+      ? resolveAccountingFriday(delivery_date)
+      : String(body.friday_date || getActiveWeekRange().fridayDate).slice(0, 10);
     const recurringTplId = body.recurring_template_id ? String(body.recurring_template_id).trim() : null;
     if (recurringTplId) {
       const existingRecurring = db.orders.find(
@@ -3425,6 +3428,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
           : null,
       recipient_name,
       friday_date,
+      ...(delivery_date ? { delivery_date } : {}),
       order_type,
       price_tier: tier,
       special_event_label: specialEventLabel,
@@ -3663,7 +3667,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
 
     if (method === 'PUT') {
       const oldTotal = ord.total_amount;
-      if (body.friday_date) ord.friday_date = String(body.friday_date).slice(0, 10);
+      if (body.delivery_date !== undefined) {
+        const nextDel = body.delivery_date ? String(body.delivery_date).slice(0, 10) : null;
+        ord.delivery_date = nextDel;
+        if (nextDel) ord.friday_date = resolveAccountingFriday(nextDel);
+      }
+      if (body.friday_date && !body.delivery_date) ord.friday_date = String(body.friday_date).slice(0, 10);
       if (body.recipient_name !== undefined) ord.recipient_name = String(body.recipient_name).trim();
       if (body.notes !== undefined) ord.notes = String(body.notes).trim();
       if (body.payer_id !== undefined) ord.payer_id = body.payer_id ? Number(body.payer_id) : null;

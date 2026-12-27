@@ -24,6 +24,7 @@ import {
 } from '../lib/format';
 import { downloadCsv } from '../lib/csvExport';
 import { TableExportActions } from '../components/TableExportActions';
+import { ReportExportBar } from '../components/ReportExportBar';
 import { useFriday } from '../context/FridayContext';
 import { useContactDrawer } from '../context/ContactDrawerContext';
 import { loadAllCashRegisters } from '../lib/cashRegisterStore';
@@ -648,8 +649,29 @@ export function FinancePage() {
             <Plus className="w-4 h-4" />
             <span>+ הזן הוצאה חודשית</span>
           </button>
+          <ReportExportBar
+            title="דוח כספים וביצועים"
+            periodLabel={`תקופה: ${periodBounds.current.label}`}
+            filename={`finance-${periodBounds.current.from}_${periodBounds.current.to}.csv`}
+            headers={['מדד', 'סכום / כמות']}
+            rows={[
+              ['הכנסות', currentMetrics.revenue],
+              ['הוצאות ועלות סחורה', currentMetrics.expenses],
+              ['יחידות שהוזמנו', currentMetrics.unitsOrdered],
+              ['לקוחות פעילים', currentMetrics.uniqueCustomers],
+            ]}
+            summaryRow={['רווח נקי', currentMetrics.netProfit]}
+          />
           <TableExportActions onExportExcel={exportTransactionsCsv} />
         </div>
+      </div>
+
+      {/* תגית תקופה ברורה */}
+      <div className="px-3.5 py-2 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] text-xs font-extrabold text-slate-700 flex items-center justify-between gap-2">
+        <span>תקופה: {periodBounds.current.label}</span>
+        <span className="text-[11px] text-slate-500 tabular-nums" dir="ltr">
+          {periodBounds.current.from} → {periodBounds.current.to}
+        </span>
       </div>
 
       {/* בורר תקופות מהיר: שישי הזה | חודש נוכחי | חודש קודם | שנתי */}
