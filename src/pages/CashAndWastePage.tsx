@@ -88,10 +88,10 @@ type BreakdownComponentKey =
   | 'prevRetail';
 
 const PULL_DATA_CATEGORIES: Array<{ key: LoadOrderSourceKey; label: string }> = [
-  { key: 'preorder', label: 'הזמנות מוקדמות' },
-  { key: 'subsidized', label: 'הזמנות מסובסדות' },
-  { key: 'giat', label: 'הזמנות נחמה גיאת' },
-  { key: 'special', label: 'הזמנות מכירה מיוחדת' },
+  { key: 'subsidized', label: 'קבועות מתחדשות' },
+  { key: 'giat', label: 'הזמנות ספק' },
+  { key: 'preorder', label: 'הזמנות לקוחות' },
+  { key: 'special', label: 'הזמנות מיוחדות' },
 ];
 
 function round2(n: number): number {
@@ -371,6 +371,13 @@ export function CashAndWastePage() {
       giat: new Map(),
       special: new Map(),
     };
+    // פירוט כמויות לפי מקור -> מוצר בסיס -> שם משלם/לקוח/קבוצה
+    const breakdowns: Record<LoadOrderSourceKey, Map<number, Map<string, number>>> = {
+      preorder: new Map(),
+      subsidized: new Map(),
+      giat: new Map(),
+      special: new Map(),
+    };
     const counts: Record<LoadOrderSourceKey, { orders: number; units: number }> = {
       preorder: { orders: 0, units: 0 },
       subsidized: { orders: 0, units: 0 },
@@ -390,11 +397,12 @@ export function CashAndWastePage() {
       // 4. הזמנות לקוחות (שאר הלקוחות הפרטיים)
       const isAutoRecurring = isRecurringOrder(o);
       const isSupplierOrder = o.order_type === 'supplier' || owner?.role === 'supplier';
-      const isSpecialOrSubsidized =
-        o.order_type === 'special' ||
+      const isSubsidizedTagged =
         o.order_type === 'charity' ||
         owner?.default_pricing_mode === 'cost' ||
-        owner?.default_pricing_mode === 'custom';
+        owner?.default_pricing_mode === 'custom' ||
+        String(o.notes || '').includes('מסובסד');
+      const isSpecialOrSubsidized = o.order_type === 'special' || isSubsidizedTagged;
 
       const src: LoadOrderSourceKey = isAutoRecurring
         ? 'subsidized'
@@ -403,6 +411,12 @@ export function CashAndWastePage() {
           : isSpecialOrSubsidized
             ? 'special'
             : 'preorder';
+
+      const rawOwnerName = String(owner?.name || o.payer_name || o.recipient_name || 'לקוח').trim();
+      const payerLabel =
+        isSubsidizedTagged && !rawOwnerName.includes('מסובסד')
+          ? `${rawOwnerName} מסובסדות`
+          : rawOwnerName;
 
       counts[src].orders += 1;
       for (const it of o.items) {
@@ -416,9 +430,15 @@ export function CashAndWastePage() {
         const mult = itemProd?.base_product_id ? Math.max(1, Number(itemProd.units_per_pack) || 1) : 1;
         const bakeryUnits = rawQty * mult;
         maps[src].set(resolvedBaseId, (maps[src].get(resolvedBaseId) || 0) + bakeryUnits);
+        let prodBreakdown = breakdowns[src].get(resolvedBaseId);
+        if (!prodBreakdown) {
+          prodBreakdown = new Map<string, number>();
+          breakdowns[src].set(resolvedBaseId, prodBreakdown);
+        }
+        prodBreakdown.set(payerLabel, (prodBreakdown.get(payerLabel) || 0) + bakeryUnits);
       }
     }
-    return { maps, counts };
+    return { maps, breakdowns, counts };
   }, [products, allProducts, weekOrders, allUsers]);
 
   // --- פירוק מלא של 6 רכיבי "שבוע שעבר" (מלאי קודם, מוקדמות, קבועות, יאיר שרפי, נחמה גיאת, מזדמנים) ---
@@ -542,6 +562,24 @@ export function CashAndWastePage() {
         const fridayQty = preorderUnits;
         const closedTotal = preorderUnits + recurringQty;
 
+        // פירוט שמות משלם/לקוח/קבוצה לפי הקטגוריות המסומנות בלבד
+        const breakdownTotals = new Map<string, number>();
+        const activeSourceKeys: LoadOrderSourceKey[] = (
+          ['subsidized', 'giat', 'preorder', 'special'] as const
+        ).filter((k) => loadedSources[k]);
+        for (const k of activeSourceKeys) {
+          const perPayer = orderSourcesData.breakdowns[k]?.get(pid);
+          if (!perPayer) continue;
+          for (const [label, qty] of perPayer.entries()) {
+            if (qty > 0) {
+              breakdownTotals.set(label, (breakdownTotals.get(label) || 0) + qty);
+            }
+          }
+        }
+        const pulledBreakdown = Array.from(breakdownTotals.entries())
+          .map(([label, qty]) => ({ label, qty }))
+          .sort((a, b) => b.qty - a.qty);
+
         // 6 רכיבים נפרדים של שבוע שעבר + מלאי שנשאר משישי שעבר (נמשך אוטומטית וניתן לדריסה ידנית)
         const opsPrevOrdered =
           prevOps && prevOps.fridayDate === prevWeekData.resolvedPrevDate
@@ -622,6 +660,7 @@ export function CashAndWastePage() {
           giatQty: giatUnits,
           specialQty: specialUnits,
           closedTotal,
+          pulledBreakdown,
           prevOrderedQty,
           prevStock,
           prevPreorder,
@@ -2112,6 +2151,28 @@ export function CashAndWastePage() {
                 );
               })}
             </div>
+            {/* שורת סיכום קומפקטית של סך היחידות שנמשכו מהקטגוריות המסומנות */}
+            {(() => {
+              const allKeys: LoadOrderSourceKey[] = ['subsidized', 'giat', 'preorder', 'special'];
+              const totalPulledUnits = allKeys.reduce(
+                (sum, k) => sum + (loadedSources[k] ? orderSourcesData.counts[k]?.units || 0 : 0),
+                0
+              );
+              const totalWeekUnits = allKeys.reduce(
+                (sum, k) => sum + (orderSourcesData.counts[k]?.units || 0),
+                0
+              );
+              return (
+                <div className="flex items-center justify-between px-1 pt-0.5 text-xs font-extrabold text-slate-800 tabular-nums">
+                  <span>סה״כ נמשך להזמנה: {totalPulledUnits} יח׳</span>
+                  {totalWeekUnits > 0 && totalPulledUnits !== totalWeekUnits && (
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      מתוך {totalWeekUnits} יח׳ בהזמנות השישי
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           <div className="flex items-center justify-between gap-2 px-1">
@@ -2196,19 +2257,16 @@ export function CashAndWastePage() {
                                 </span>
                               )}
                             </div>
-                            <div className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] font-semibold text-slate-500">
-                              {[
-                                ['הזמנות לקוחות', r.fridayQty],
-                                ['קבועות מתחדשות', r.subsidizedQty],
-                                ['הזמנות ספק', r.giatQty],
-                                ['הזמנות מיוחדות', r.specialQty],
-                                ['מלאי שלא נמכר', r.prevLeftover],
-                              ]
-                                .filter(([, quantity]) => Number(quantity) > 0)
-                                .map(([label, quantity]) => (
-                                  <span key={String(label)}>{label} ×{quantity}</span>
-                                ))}
-                            </div>
+                            {r.closedTotal > 0 && (
+                              <div className="mt-1 text-xs font-semibold text-slate-600 leading-snug">
+                                <span className="font-extrabold text-slate-800">נמשך: {r.closedTotal}</span>
+                                {r.pulledBreakdown.length > 0 && (
+                                  <span className="text-slate-500">
+                                    {' '}({r.pulledBreakdown.map((b) => `${b.label} ×${b.qty}`).join(', ')})
+                                  </span>
+                                )}
+                              </div>
+                            )}
                             <div className="text-[10px] text-slate-500 tabular-nums flex flex-wrap items-center gap-2 mt-0.5">
                               <span>נכנס: {r.incomingStock}</span>
                               <span>· מוזמן: {r.closedTotal}</span>
