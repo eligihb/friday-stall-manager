@@ -114,6 +114,9 @@ interface LocalDb {
   supplier_payment_reports?: SupplierPaymentReport[];
   waste_logs?: StoredWasteLog[];
   deleted_order_notices?: DeletedOrderNotice[];
+  deleted_user_ids?: number[];
+  deleted_transaction_ids?: number[];
+  cleanupDuplicateGiatV1?: boolean;
   demoPurgedV191?: boolean;
   catalogUpdatedV228?: boolean;
   wastePctV229?: boolean;
@@ -195,18 +198,6 @@ function createInitialDb(): LocalDb {
       mustChangePassword: true,
       balance: 0,
       notes: 'מנהל דוכן — הרשאות מלאות (למעט מחיקה/שינוי של המנהל הראשי)',
-      created_at: today,
-    },
-    {
-      id: 3,
-      name: 'נחמה גיאת (פיצוחי גיאת פרדס חנה)',
-      phone: '',
-      email: 'giat@supplier.local',
-      password: DEFAULT_TEMP_PASSWORD,
-      role: 'supplier',
-      mustChangePassword: true,
-      balance: 0,
-      notes: 'לקוח גדול / ספק — פיצוחי גיאת פרדס חנה',
       created_at: today,
     },
     {
@@ -803,26 +794,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
   );
 
   if (!db.supplierGiatV234) {
-    // ודא ש"פיצוחי גיאת" קיים כספק (שאני מוכר לו במחירון ספק) ושכל מוצרי הקטלוג פעילים לספקים
-    if (!db.users.some((u) => u.role === 'supplier' && u.name.includes('גיאת'))) {
-      const nextUid = Math.max(
-        Number(db.nextIds.users) || 1,
-        db.users.reduce((m, u) => Math.max(m, Number(u.id) || 0), 0) + 1
-      );
-      db.nextIds.users = nextUid + 1;
-      db.users.push({
-        id: nextUid,
-        name: 'פיצוחי גיאת',
-        phone: '',
-        email: `giat@supplier.local`,
-        password: DEFAULT_TEMP_PASSWORD,
-        role: 'supplier',
-        mustChangePassword: true,
-        balance: 0,
-        notes: 'ספק סיטונאי',
-        created_at: new Date().toISOString().slice(0, 10),
-      });
-    }
+    // בוטלה הזרקה אוטומטית של "פיצוחי גיאת" כדי למנוע חזרת רשומה כפולה
     db.supplierGiatV234 = true;
     dbMutated = true;
   }
@@ -1653,34 +1625,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       }
     }
 
-    // 3) לקוח גדול / ספק — נחמה גיאת (פיצוחי גיאת פרדס חנה)
-    let giat = db.users.find(
-      (u) =>
-        u.role === 'supplier' &&
-        (u.name.includes('גיאת') || (u.email || '').toLowerCase() === 'giat@supplier.local')
-    );
-    if (!giat) {
-      giat = {
-        id: allocUserId(),
-        name: 'נחמה גיאת (פיצוחי גיאת פרדס חנה)',
-        phone: '',
-        email: 'giat@supplier.local',
-        password: DEFAULT_TEMP_PASSWORD,
-        role: 'supplier',
-        mustChangePassword: true,
-        balance: 0,
-        notes: 'לקוח גדול / ספק — פיצוחי גיאת פרדס חנה',
-        created_at: todayIso,
-      };
-      db.users.push(giat);
-    } else {
-      giat.name = 'נחמה גיאת (פיצוחי גיאת פרדס חנה)';
-      if (!giat.email) giat.email = 'giat@supplier.local';
-      if (!giat.password || giat.password === '123456') {
-        giat.password = DEFAULT_TEMP_PASSWORD;
-        giat.mustChangePassword = true;
-      }
-    }
+    // 3) בוטלה הזרקה/דריסת שם אוטומטית של "נחמה גיאת (פיצוחי גיאת פרדס חנה)" כדי למנוע כפילות רפאים
 
     // 4) לקוח גדול — יאיר שרפי (כולל ומשפחות)
     const yairEntity = (db.subsidized_entities || []).find((e) => e.name.includes('יאיר שרפי'));
@@ -1896,8 +1841,51 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     dbMutated = true;
   }
 
+  // מיגרציה חד-פעמית בטוחה: ניקוי כפילות הרפאים "נחמה גיאת (פיצוחי גיאת פרדס חנה)" + תנועת זכות יתומה (0 הזמנות בלבד)
+  let cleanedDuplicateGiat = false;
+  if (!db.cleanupDuplicateGiatV1) {
+    if (!Array.isArray(db.deleted_user_ids)) db.deleted_user_ids = [];
+    if (!Array.isArray(db.deleted_transaction_ids)) db.deleted_transaction_ids = [];
+
+    const ghostGiats = db.users.filter((u) => {
+      if (u.role === 'admin' || Number(u.id) === 1) return false;
+      const nm = String(u.name || '');
+      const isGhostName = /פיצוחי\s*גיאת|פרדס\s*חנה/.test(nm);
+      if (!isGhostName) return false;
+      // בטיחות מוחלטת: מוחק רק רשומה שיש לה 0 הזמנות פעילות/היסטוריות (לעולם לא נוגע בנחמה גיאת האמיתית)
+      const hasAnyOrder = db.orders.some(
+        (o) =>
+          o.status !== 'deleted_by_vendor' &&
+          (Number(o.user_id) === Number(u.id) || Number(o.payer_id) === Number(u.id))
+      );
+      return !hasAnyOrder;
+    });
+
+    if (ghostGiats.length > 0) {
+      const ghostIds = new Set(ghostGiats.map((u) => Number(u.id)));
+      const orphanTxs = db.transactions.filter((t) => t.user_id != null && ghostIds.has(Number(t.user_id)));
+      for (const uid of ghostIds) {
+        if (!db.deleted_user_ids.includes(uid)) db.deleted_user_ids.push(uid);
+      }
+      for (const t of orphanTxs) {
+        const tid = Number(t.id);
+        if (tid && !db.deleted_transaction_ids.includes(tid)) db.deleted_transaction_ids.push(tid);
+      }
+      db.transactions = db.transactions.filter((t) => !(t.user_id != null && ghostIds.has(Number(t.user_id))));
+      db.users = db.users.filter((u) => !ghostIds.has(Number(u.id)));
+      cleanedDuplicateGiat = true;
+    }
+
+    db.cleanupDuplicateGiatV1 = true;
+    dbMutated = true;
+  }
+
   if (dbMutated) {
     saveDb(db, false, false);
+    if (cleanedDuplicateGiat) {
+      // דחיפה יזומה של המצב הנקי כולל tombstones ל-stall_sync כדי שהכפילות לא תחזור
+      void pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+    }
   }
 
   // --- PUBLIC STOREFRONT (ללא התחברות — מחיר עלות ומחיר סבסוד חסויים לחלוטין) ---
@@ -4186,6 +4174,25 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       }
       db.order_items = db.order_items.filter((oi) => !userOrderIds.has(String(oi.order_id)));
       db.orders = db.orders.filter((o) => String(o.user_id) !== targetIdStr);
+      if (!Array.isArray(db.deleted_user_ids)) db.deleted_user_ids = [];
+      if (!Array.isArray(db.deleted_transaction_ids)) db.deleted_transaction_ids = [];
+      const numericTargetId = Number(targetUser.id);
+      if (numericTargetId && !db.deleted_user_ids.includes(numericTargetId)) {
+        db.deleted_user_ids.push(numericTargetId);
+      }
+      const removedTxs = db.transactions.filter((t) => {
+        if (String(t.user_id) === targetIdStr) return true;
+        for (const oidStr of userOrderIds) {
+          if (String(t.notes || '').includes(`#${oidStr}`)) return true;
+        }
+        return false;
+      });
+      for (const rt of removedTxs) {
+        const rtid = Number(rt.id);
+        if (rtid && !db.deleted_transaction_ids.includes(rtid)) {
+          db.deleted_transaction_ids.push(rtid);
+        }
+      }
       db.transactions = db.transactions.filter((t) => {
         if (String(t.user_id) === targetIdStr) return false;
         for (const oidStr of userOrderIds) {
@@ -4347,6 +4354,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         ...(target.custom_prices || {}),
       };
 
+      if (!Array.isArray(db.deleted_user_ids)) db.deleted_user_ids = [];
+      if (!db.deleted_user_ids.includes(sourceId)) db.deleted_user_ids.push(sourceId);
       db.users = db.users.filter((x) => Number(x.id) !== sourceId);
       recalculateUserBalance(target.id);
       appendActivityLog({
@@ -4488,6 +4497,11 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     const tx = db.transactions.find((t) => String(t.id) === txIdRaw);
     if (!tx) throwErr('רשומת התשלום/תנועה לא נמצאה', 404);
 
+    if (!Array.isArray(db.deleted_transaction_ids)) db.deleted_transaction_ids = [];
+    const numTxId = Number(tx.id);
+    if (numTxId && !db.deleted_transaction_ids.includes(numTxId)) {
+      db.deleted_transaction_ids.push(numTxId);
+    }
     db.transactions = db.transactions.filter((t) => String(t.id) !== txIdRaw);
     // חישוב מחדש עקבי של היתרה מתוך ההזמנות והתנועות שנותרו (מונע סטיות)
     if (tx.user_id != null) {

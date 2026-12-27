@@ -427,28 +427,48 @@ function mergeRemoteAndLocalMainDb(
       }
     }
 
-    const baseUsers: Array<{ id: number; phone?: string }> = Array.isArray(baseDb.users)
-      ? [...baseDb.users]
-      : [];
+    // איחוד tombstones של משתמשים ותנועות שנמחקו כדי שמחיקות לעולם לא יחזרו במיזוג בין מכשירים
+    const deletedUserIdSet = new Set<string>();
+    for (const src of [baseDb.deleted_user_ids, secondaryDb.deleted_user_ids]) {
+      if (Array.isArray(src)) {
+        for (const uid of src) {
+          if (uid != null && String(uid).trim() !== '') deletedUserIdSet.add(String(uid));
+        }
+      }
+    }
+    const deletedTxIdSet = new Set<string>();
+    for (const src of [baseDb.deleted_transaction_ids, secondaryDb.deleted_transaction_ids]) {
+      if (Array.isArray(src)) {
+        for (const tid of src) {
+          if (tid != null && String(tid).trim() !== '') deletedTxIdSet.add(String(tid));
+        }
+      }
+    }
+
+    const baseUsers: Array<{ id: number; phone?: string }> = (
+      Array.isArray(baseDb.users) ? [...baseDb.users] : []
+    ).filter((u) => !deletedUserIdSet.has(String(u.id)));
     const baseUserIds = new Set(baseUsers.map((u) => String(u.id)));
     const secUsers: Array<{ id: number; phone?: string }> = Array.isArray(secondaryDb.users)
       ? secondaryDb.users
       : [];
     for (const u of secUsers) {
+      if (deletedUserIdSet.has(String(u.id))) continue;
       if (!baseUserIds.has(String(u.id))) {
         baseUsers.push(u);
         baseUserIds.add(String(u.id));
       }
     }
 
-    const baseTx: Array<{ id: number }> = Array.isArray(baseDb.transactions)
-      ? [...baseDb.transactions]
-      : [];
+    const baseTx: Array<{ id: number }> = (
+      Array.isArray(baseDb.transactions) ? [...baseDb.transactions] : []
+    ).filter((t) => !deletedTxIdSet.has(String(t.id)));
     const baseTxIds = new Set(baseTx.map((t) => String(t.id)));
     const secTx: Array<{ id: number }> = Array.isArray(secondaryDb.transactions)
       ? secondaryDb.transactions
       : [];
     for (const t of secTx) {
+      if (deletedTxIdSet.has(String(t.id))) continue;
       if (!baseTxIds.has(String(t.id))) {
         baseTx.push(t);
         baseTxIds.add(String(t.id));
@@ -469,6 +489,13 @@ function mergeRemoteAndLocalMainDb(
       }
     }
 
+    const mergedDeletedUserIds = Array.from(deletedUserIdSet)
+      .map((x) => Number(x))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    const mergedDeletedTxIds = Array.from(deletedTxIdSet)
+      .map((x) => Number(x))
+      .filter((n) => Number.isFinite(n) && n > 0);
+
     const merged = {
       ...baseDb,
       orders: baseOrders,
@@ -476,6 +503,9 @@ function mergeRemoteAndLocalMainDb(
       users: baseUsers,
       transactions: baseTx,
       deleted_order_notices: baseNotices,
+      deleted_user_ids: mergedDeletedUserIds,
+      deleted_transaction_ids: mergedDeletedTxIds,
+      cleanupDuplicateGiatV1: Boolean(baseDb.cleanupDuplicateGiatV1 || secondaryDb.cleanupDuplicateGiatV1),
       nextIds: {
         ...(baseDb.nextIds || {}),
         users: Math.max(1, ...baseUsers.map((u) => Number(u.id) || 0)) + 1,
