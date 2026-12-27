@@ -19,6 +19,8 @@ export interface FridayStallOpsRecord {
   fridayDate: string;
   /** שלב 1: כמות סופית שהוזמנה לספק לכל מוצר (משמש את המנוע הלומד בשבוע הבא) */
   supplierOrderedQty: Record<number, number>;
+  /** שלב 1: תוספת חופשית לדוכן בלבד (נפרדת לחלוטין מהכמות שנמשכה מההזמנות) */
+  freeExtraByProduct?: Record<string, number>;
   /** מלאי ידני נוסף שהוזן לדוכן */
   manualAddedQty?: Record<number, number>;
   /** משיכת מלאי קפוא משישי קודם (ידנית בלבד — מסומן ב-*) */

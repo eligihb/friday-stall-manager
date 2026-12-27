@@ -441,9 +441,13 @@ export function CashAndWastePage() {
     return { maps, breakdowns, counts };
   }, [products, allProducts, weekOrders, allUsers]);
 
-  // --- פירוק מלא של 6 רכיבי "שבוע שעבר" (מלאי קודם, מוקדמות, קבועות, יאיר שרפי, נחמה גיאת, מזדמנים) ---
+  // --- פירוק מלא של "שבוע שעבר" לפי משלמים/ספקים, הזמנות ומזדמנים ---
   const prevWeekData = useMemo(() => {
-    const prodById = new Map(products.map((p) => [p.id, p]));
+    const productPool = allProducts.length > 0 ? allProducts : products;
+    const prodById = new Map<number, AdminProduct>(productPool.map((p) => [Number(p.id), p]));
+    const prodByName = new Map<string, AdminProduct>(
+      productPool.map((p) => [String(p.name || '').trim(), p])
+    );
     const prevDatesFromOrders = Array.from(
       new Set(
         allHistoryOrders
@@ -458,7 +462,13 @@ export function CashAndWastePage() {
       opsDate && ordersDate ? (opsDate >= ordersDate ? opsDate : ordersDate) : opsDate || ordersDate;
 
     const prevOrders = resolvedPrevDate
-      ? allHistoryOrders.filter((o) => o.friday_date === resolvedPrevDate)
+      ? allHistoryOrders.filter(
+          (o) =>
+            o.friday_date === resolvedPrevDate &&
+            o.status !== 'cancelled' &&
+            o.status !== 'deleted_by_vendor' &&
+            o.status !== 'awaiting_approval'
+        )
       : [];
 
     const prevPreorderMap = new Map<number, number>();
@@ -466,11 +476,16 @@ export function CashAndWastePage() {
     const prevYairMap = new Map<number, number>();
     const prevGiatMap = new Map<number, number>();
     const prevRetailMap = new Map<number, number>();
+    const prevPayerBreakdowns = new Map<number, Map<string, number>>();
+    const prevCustomerOrdersMap = new Map<number, number>();
+    const prevTotalPreorderedMap = new Map<number, number>();
 
     const addUnits = (map: Map<number, number>, o: Order) => {
       for (const it of o.items) {
-        const itemProd = prodById.get(it.product_id);
-        const resolvedBaseId = itemProd?.base_product_id || it.product_id;
+        const itemProd =
+          prodById.get(Number(it.product_id)) ||
+          (it.product_name ? prodByName.get(String(it.product_name).trim()) : undefined);
+        const resolvedBaseId = Number(itemProd?.base_product_id || itemProd?.id || it.product_id);
         const mult = itemProd?.base_product_id ? Math.max(1, Number(itemProd.units_per_pack) || 1) : 1;
         const units = Number(it.quantity || 0) * mult;
         map.set(resolvedBaseId, (map.get(resolvedBaseId) || 0) + units);
@@ -500,6 +515,36 @@ export function CashAndWastePage() {
       } else {
         addUnits(prevPreorderMap, o);
       }
+
+      // קיבוץ מפורט לשבוע שעבר: ספקים/משלמים מרכזיים בשמם, ושאר הזמנות לקוחות תחת "הזמנות"
+      const isMajorPayer = isSupplier || isSubsidized || isRec;
+      const payerName = String(owner?.name || o.payer_name || o.recipient_name || 'ספק').trim();
+      for (const it of o.items) {
+        const itemProd =
+          prodById.get(Number(it.product_id)) ||
+          (it.product_name ? prodByName.get(String(it.product_name).trim()) : undefined);
+        const resolvedBaseId = Number(itemProd?.base_product_id || itemProd?.id || it.product_id);
+        const mult = itemProd?.base_product_id ? Math.max(1, Number(itemProd.units_per_pack) || 1) : 1;
+        const units = Number(it.quantity || 0) * mult;
+        if (units <= 0) continue;
+        prevTotalPreorderedMap.set(
+          resolvedBaseId,
+          (prevTotalPreorderedMap.get(resolvedBaseId) || 0) + units
+        );
+        if (isMajorPayer) {
+          let pMap = prevPayerBreakdowns.get(resolvedBaseId);
+          if (!pMap) {
+            pMap = new Map<string, number>();
+            prevPayerBreakdowns.set(resolvedBaseId, pMap);
+          }
+          pMap.set(payerName, (pMap.get(payerName) || 0) + units);
+        } else if (!isRetail) {
+          prevCustomerOrdersMap.set(
+            resolvedBaseId,
+            (prevCustomerOrdersMap.get(resolvedBaseId) || 0) + units
+          );
+        }
+      }
     }
 
     return {
@@ -509,8 +554,11 @@ export function CashAndWastePage() {
       prevYairMap,
       prevGiatMap,
       prevRetailMap,
+      prevPayerBreakdowns,
+      prevCustomerOrdersMap,
+      prevTotalPreorderedMap,
     };
-  }, [products, allHistoryOrders, fridayDate, prevOps]);
+  }, [products, allProducts, allHistoryOrders, allUsers, fridayDate, prevOps]);
 
   const applyOrderSources = async (
     nextSources: Record<LoadOrderSourceKey, boolean>,
@@ -547,9 +595,9 @@ export function CashAndWastePage() {
     showToast(`נמשכו ${importedUnits} פריטים`);
   };
 
-  // --- חישובי שלב 1: טבלת הזמנה קומפקטית (ממיר אוטומטית מארזים/מגשים ליחידות מוצר הבסיס) ---
+  // --- חישובי שלב 1: טבלת הזמנה קומפקטית (הפרדה מלאה בין "נמשך" ל-"תוספת חופשית") ---
   const step1Rows = useMemo(() => {
-    const hasManualOverrides = Object.values(ops.supplierOrderedQty || {}).some((v) => Number(v) > 0);
+    const lockedStatus = ops.bakeryOrderStatus === 'sent' || ops.bakeryOrderStatus === 'picked_up';
     return products
       .filter((p) => isBakeryOrderProduct(p))
       .map((p) => {
@@ -561,6 +609,7 @@ export function CashAndWastePage() {
         const recurringQty = subsidizedUnits + giatUnits + specialUnits;
         const fridayQty = preorderUnits;
         const closedTotal = preorderUnits + recurringQty;
+        const freeExtraQty = Math.max(0, Number(ops.freeExtraByProduct?.[String(p.id)] ?? 0) || 0);
 
         // פירוט שמות משלם/לקוח/קבוצה לפי הקטגוריות המסומנות בלבד
         const breakdownTotals = new Map<string, number>();
@@ -590,13 +639,39 @@ export function CashAndWastePage() {
             ? Math.max(0, Number(prevOps.leftoverQty[p.id] ?? 0))
             : 0;
 
-        const prevPreorder = prevWeekData.prevPreorderMap.get(p.id) || 0;
-        const prevRecurring = prevWeekData.prevRecurringMap.get(p.id) || 0;
-        const prevYair = prevWeekData.prevYairMap.get(p.id) || 0;
-        const prevGiat = prevWeekData.prevGiatMap.get(p.id) || 0;
-        const ordersPrevRetail = prevWeekData.prevRetailMap.get(p.id) || 0;
-        const orderedChannelsSum = prevPreorder + prevRecurring + prevYair + prevGiat;
-        const prevRetail = Math.max(ordersPrevRetail, opsPrevOrdered - orderedChannelsSum);
+        const prevPreorder = prevWeekData.prevPreorderMap.get(pid) || 0;
+        const prevRecurring = prevWeekData.prevRecurringMap.get(pid) || 0;
+        const prevYair = prevWeekData.prevYairMap.get(pid) || 0;
+        const prevGiat = prevWeekData.prevGiatMap.get(pid) || 0;
+        const ordersPrevRetail = prevWeekData.prevRetailMap.get(pid) || 0;
+        const prevTotalPreordered = prevWeekData.prevTotalPreorderedMap.get(pid) || 0;
+        const prevCustomerOrdersQty = prevWeekData.prevCustomerOrdersMap.get(pid) || 0;
+        const prevActualSold = opsPrevOrdered > 0 ? Math.max(0, opsPrevOrdered - prevLeftover) : 0;
+        const prevWalkinFromSales = Math.max(0, prevActualSold - prevTotalPreordered);
+        const prevFreeExtraSaved =
+          prevOps && prevOps.fridayDate === prevWeekData.resolvedPrevDate
+            ? Math.max(0, Number(prevOps.freeExtraByProduct?.[String(p.id)] ?? 0) || 0)
+            : 0;
+        const prevRetail =
+          prevWalkinFromSales > 0
+            ? prevWalkinFromSales
+            : Math.max(ordersPrevRetail, prevFreeExtraSaved);
+
+        // פירוט שבוע שעבר לפי משלמים/ספקים, הזמנות ומזדמנים (רק קטגוריות > 0)
+        const prevBreakdownParts: Array<{ label: string; qty: number }> = [];
+        const prevPayers = prevWeekData.prevPayerBreakdowns.get(pid);
+        if (prevPayers) {
+          Array.from(prevPayers.entries())
+            .filter(([, q]) => q > 0)
+            .sort((a, b) => b[1] - a[1])
+            .forEach(([label, qty]) => prevBreakdownParts.push({ label, qty }));
+        }
+        if (prevCustomerOrdersQty > 0) {
+          prevBreakdownParts.push({ label: 'הזמנות', qty: prevCustomerOrdersQty });
+        }
+        if (prevRetail > 0) {
+          prevBreakdownParts.push({ label: 'מזדמנים', qty: prevRetail });
+        }
 
         // מלאי משבוע שעבר: נמשך אוטומטית מהשאריות שנשמרו בשישי הקודם, וניתן לדריסה ידנית תמיד
         const prevStock =
@@ -638,11 +713,11 @@ export function CashAndWastePage() {
         }
 
         const recommendedTotal = closedTotal + recommendedExtra;
-        // כמות הזמנה סופית תואמת 1:1 לסכום הקטגוריות שסומנו בבורר המשיכה (ללא ניפוח סמוי של 15% מהמלצה)
+        // בטיוטה: סה״כ למאפייה = נמשך מההזמנות + תוספת חופשית. בנעול: הכמות הסופית שננעלה
         const finalOrderedQty =
-          hasManualOverrides && ops.supplierOrderedQty[p.id] !== undefined
-            ? ops.supplierOrderedQty[p.id]
-            : closedTotal;
+          lockedStatus && ops.supplierOrderedQty[p.id] !== undefined
+            ? Math.max(0, Number(ops.supplierOrderedQty[p.id]) || 0)
+            : closedTotal + freeExtraQty;
 
         const diffUnits = finalOrderedQty - prevOrderedQty;
         const diffPct =
@@ -660,7 +735,9 @@ export function CashAndWastePage() {
           giatQty: giatUnits,
           specialQty: specialUnits,
           closedTotal,
+          freeExtraQty,
           pulledBreakdown,
+          prevBreakdownParts,
           prevOrderedQty,
           prevStock,
           prevPreorder,
@@ -688,6 +765,8 @@ export function CashAndWastePage() {
     prevWeekData,
     activeComponents,
     ops.supplierOrderedQty,
+    ops.freeExtraByProduct,
+    ops.bakeryOrderStatus,
     ops.frozenPulledQty,
   ]);
 
@@ -695,6 +774,8 @@ export function CashAndWastePage() {
   const activeSupplierRows = useMemo(() => step1Rows, [step1Rows]);
 
   const activeSupplierFooter = useMemo(() => {
+    const totalPulledUnits = activeSupplierRows.reduce((s, r) => s + r.closedTotal, 0);
+    const totalFreeExtraUnits = activeSupplierRows.reduce((s, r) => s + r.freeExtraQty, 0);
     const totalUnits = activeSupplierRows.reduce((s, r) => s + r.finalOrderedQty, 0);
     const prevTotalUnits = activeSupplierRows.reduce((s, r) => s + r.prevOrderedQty, 0);
     const totalCost = round2(
@@ -702,7 +783,14 @@ export function CashAndWastePage() {
     );
     const totalDiffPct =
       prevTotalUnits > 0 ? Math.round(((totalUnits - prevTotalUnits) / prevTotalUnits) * 100) : null;
-    return { totalUnits, prevTotalUnits, totalCost, totalDiffPct };
+    return {
+      totalPulledUnits,
+      totalFreeExtraUnits,
+      totalUnits,
+      prevTotalUnits,
+      totalCost,
+      totalDiffPct,
+    };
   }, [activeSupplierRows]);
 
   // --- ניתוח רווחים באחוזים (ProfitBreakdownModal) ---
@@ -747,15 +835,17 @@ export function CashAndWastePage() {
     });
   };
 
-  const updateSupplierOrderedQty = (productId: number, closedTotal: number, nextVal: number) => {
-    const safe = Math.max(0, Math.round(nextVal));
+  const updateFreeExtraQty = (productId: number, closedTotal: number, nextFreeVal: number) => {
+    const safeFree = Math.max(0, Math.round(nextFreeVal));
+    const combined = Math.max(0, Math.round(closedTotal + safeFree));
     const next: FridayStallOpsRecord = {
       ...ops,
-      supplierOrderedQty: { ...ops.supplierOrderedQty, [productId]: safe },
+      freeExtraByProduct: { ...(ops.freeExtraByProduct || {}), [String(productId)]: safeFree },
+      supplierOrderedQty: { ...ops.supplierOrderedQty, [productId]: combined },
       plannedPreorderQty: { ...ops.plannedPreorderQty, [productId]: closedTotal },
     };
     setOps(saveFridayOps(next));
-    void persistBakeryOrderQty(productId, safe).catch((err: unknown) =>
+    void persistBakeryOrderQty(productId, combined).catch((err: unknown) =>
       setError(err instanceof Error ? err.message : 'שגיאה בסנכרון ההזמנה למלאי')
     );
   };
@@ -1651,24 +1741,41 @@ export function CashAndWastePage() {
 
   const handleLockAndSendBakeryOrder = async () => {
     const lockedQtys: Record<number, number> = { ...ops.supplierOrderedQty };
+    const nextPlannedPreorder: Record<number, number> = { ...ops.plannedPreorderQty };
+    const nextFreeExtra: Record<string, number> = { ...(ops.freeExtraByProduct || {}) };
+    const updates: Array<Promise<void>> = [];
+    let totalCombined = 0;
     for (const r of step1Rows) {
-      lockedQtys[r.product.id] = r.finalOrderedQty;
+      const combined = Math.max(0, Math.round(r.closedTotal + r.freeExtraQty));
+      lockedQtys[r.product.id] = combined;
+      nextPlannedPreorder[r.product.id] = r.closedTotal;
+      nextFreeExtra[String(r.product.id)] = r.freeExtraQty;
+      totalCombined += combined;
+      updates.push(persistBakeryOrderQty(r.product.id, combined));
     }
+    await Promise.all(updates).catch(() => {});
     const nowIso = new Date().toISOString();
     const nextOps = saveFridayOps({
       ...ops,
       supplierOrderedQty: lockedQtys,
+      plannedPreorderQty: nextPlannedPreorder,
+      freeExtraByProduct: nextFreeExtra,
       bakeryOrderStatus: 'sent',
       bakerySentAt: nowIso,
       lastBakerySentAt: nowIso,
     });
     setOps(nextOps);
     await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
-    showToast('✓ הזמנת המאפייה ננעלה ונשלחה');
+    showToast(`✓ חוברו ${totalCombined} יח׳ — הזמנת המאפייה ננעלה ומוכנה לשליחה`);
   };
 
   const handleMarkBakeryPickedUp = async () => {
     const nowIso = new Date().toISOString();
+    const updates: Array<Promise<void>> = [];
+    for (const r of step1Rows) {
+      updates.push(persistBakeryOrderQty(r.product.id, r.finalOrderedQty));
+    }
+    await Promise.all(updates).catch(() => {});
     const nextOps = saveFridayOps({
       ...ops,
       bakeryOrderStatus: 'picked_up',
@@ -2006,8 +2113,13 @@ export function CashAndWastePage() {
         <div className="space-y-3">
           {/* כפתור נעילה ושליחה למאפייה */}
           <div className="bg-white rounded-2xl border border-[#E8D5BE] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs font-bold text-slate-600">
-              סטטוס הזמנת מאפייה: <strong className="text-slate-900">בהכנה (טיוטה)</strong>
+            <div className="space-y-0.5">
+              <div className="text-xs font-bold text-slate-600">
+                סטטוס הזמנת מאפייה: <strong className="text-slate-900">בהכנה (טיוטה)</strong>
+              </div>
+              <div className="text-[11px] font-extrabold text-[#9A3412] tabular-nums">
+                נמשך {activeSupplierFooter.totalPulledUnits} + תוספת {activeSupplierFooter.totalFreeExtraUnits} = סה״כ {activeSupplierFooter.totalUnits} יח׳
+              </div>
             </div>
             <div className="flex items-center gap-2 flex-wrap">
               <button
@@ -2022,7 +2134,7 @@ export function CashAndWastePage() {
                 onClick={() => void handleLockAndSendBakeryOrder()}
                 className="px-3.5 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white text-xs font-extrabold"
               >
-                🔒 נעל ושלח למאפייה
+                🔒 חבר כמויות ונעל לשליחה למאפייה
               </button>
             </div>
           </div>
@@ -2203,7 +2315,7 @@ export function CashAndWastePage() {
                     <tr>
                       <th className="py-2.5 px-3">מוצר</th>
                       <th className="py-2.5 px-2 text-center">שבוע שעבר</th>
-                      <th className="py-2.5 px-2 text-center">כמות היום</th>
+                      <th className="py-2.5 px-2 text-center">תוספת חופשית</th>
                       <th className="py-2.5 px-2 text-left">הפרש (%)</th>
                     </tr>
                   </thead>
@@ -2257,16 +2369,27 @@ export function CashAndWastePage() {
                                 </span>
                               )}
                             </div>
-                            {r.closedTotal > 0 && (
-                              <div className="mt-1 text-xs font-semibold text-slate-600 leading-snug">
-                                <span className="font-extrabold text-slate-800">נמשך: {r.closedTotal}</span>
-                                {r.pulledBreakdown.length > 0 && (
-                                  <span className="text-slate-500">
-                                    {' '}({r.pulledBreakdown.map((b) => `${b.label} ×${b.qty}`).join(', ')})
-                                  </span>
-                                )}
-                              </div>
-                            )}
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-[11px] font-black tabular-nums ${
+                                  r.finalOrderedQty > 0
+                                    ? 'bg-[#1E242B] text-white'
+                                    : 'bg-slate-100 text-slate-500'
+                                }`}
+                              >
+                                סה״כ למאפייה: {r.finalOrderedQty}
+                              </span>
+                              {r.closedTotal > 0 && (
+                                <span className="text-xs font-semibold text-slate-600 leading-snug">
+                                  <span className="font-extrabold text-slate-800">נמשך: {r.closedTotal}</span>
+                                  {r.pulledBreakdown.length > 0 && (
+                                    <span className="text-slate-500">
+                                      {' '}({r.pulledBreakdown.map((b) => `${b.label} ×${b.qty}`).join(', ')})
+                                    </span>
+                                  )}
+                                </span>
+                              )}
+                            </div>
                             <div className="text-[10px] text-slate-500 tabular-nums flex flex-wrap items-center gap-2 mt-0.5">
                               <span>נכנס: {r.incomingStock}</span>
                               <span>· מוזמן: {r.closedTotal}</span>
@@ -2314,14 +2437,14 @@ export function CashAndWastePage() {
                               </div>
                             )}
                           </td>
-                          <td className="py-2 px-2 text-center font-bold text-slate-600 tabular-nums">
+                          <td className="py-2 px-2 text-center font-bold text-slate-600 tabular-nums align-top">
                             <button
                               type="button"
                               onClick={() =>
                                 setExpandedBreakdownProdId(isExpanded ? null : r.product.id)
                               }
                               className="inline-flex items-center justify-center gap-0.5 px-2 py-1 rounded-lg hover:bg-[#FAF6F0] border border-transparent hover:border-[#E8D5BE] transition-colors"
-                              title="לחץ לפירוק 6 רכיבי שבוע שעבר"
+                              title="לחץ לפירוק רכיבי שבוע שעבר"
                             >
                               <span className={prevDisplayVal > 0 ? 'text-slate-900 font-extrabold' : 'text-slate-400'}>
                                 {prevDisplayVal > 0 ? prevDisplayVal : '—'}
@@ -2332,19 +2455,25 @@ export function CashAndWastePage() {
                                 <ChevronDown className="w-3 h-3 text-slate-400" />
                               )}
                             </button>
+                            {r.prevBreakdownParts.length > 0 && (
+                              <div className="mt-0.5 text-[10px] font-semibold text-slate-500 leading-tight max-w-[160px] mx-auto">
+                                {r.prevBreakdownParts.map((part) => `${part.label} ×${part.qty}`).join(' · ')}
+                              </div>
+                            )}
                           </td>
                           <td className="py-2 px-2">
                             <div className="flex items-center justify-center gap-1">
                               <button
                                 type="button"
                                 onClick={() =>
-                                  updateSupplierOrderedQty(
+                                  updateFreeExtraQty(
                                     r.product.id,
                                     r.closedTotal,
-                                    Math.max(0, r.finalOrderedQty - 1)
+                                    Math.max(0, r.freeExtraQty - 1)
                                   )
                                 }
                                 className="w-7 h-7 rounded-lg bg-[#FAF6F0] border border-[#E8D5BE] flex items-center justify-center"
+                                aria-label={`הפחת תוספת חופשית ל-${r.product.name}`}
                               >
                                 <Minus className="w-3 h-3" />
                               </button>
@@ -2353,12 +2482,12 @@ export function CashAndWastePage() {
                                 inputMode="numeric"
                                 min="0"
                                 dir="ltr"
-                                value={r.finalOrderedQty > 0 ? r.finalOrderedQty : ''}
+                                value={r.freeExtraQty > 0 ? r.freeExtraQty : ''}
                                 placeholder="0"
                                 onFocus={(e) => e.currentTarget.select()}
                                 onChange={(e) => {
                                   const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
-                                  updateSupplierOrderedQty(
+                                  updateFreeExtraQty(
                                     r.product.id,
                                     r.closedTotal,
                                     Math.max(0, Number(cleaned) || 0)
@@ -2369,13 +2498,14 @@ export function CashAndWastePage() {
                               <button
                                 type="button"
                                 onClick={() =>
-                                  updateSupplierOrderedQty(
+                                  updateFreeExtraQty(
                                     r.product.id,
                                     r.closedTotal,
-                                    r.finalOrderedQty + 1
+                                    r.freeExtraQty + 1
                                   )
                                 }
                                 className="w-7 h-7 rounded-lg bg-[#C85A17] text-white flex items-center justify-center"
+                                aria-label={`הוסף תוספת חופשית ל-${r.product.name}`}
                               >
                                 <Plus className="w-3 h-3" />
                               </button>
