@@ -1,0 +1,1021 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  Clock,
+  Edit3,
+  Package,
+  Plus,
+  RefreshCw,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
+import { apiFetch } from '../lib/api';
+import { formatFridayLabel, formatILS, formatShortFriday, getActiveWeekRange } from '../lib/format';
+import { pushLocalStateToCloud } from '../lib/supabaseSync';
+import {
+  addDaysToIso,
+  computeRecurrenceEndFriday,
+  isFridayCoveredByTemplate,
+  loadPayerRecurringPackages,
+  parseFreeTextNames,
+  PRICING_MODE_LABELS,
+  resolvePackageUnitPrice,
+  savePayerRecurringPackages,
+  type PackageTemplateKind,
+  type PayerPackageItem,
+  type PayerRecurringPackage,
+  type RecurrenceDurationUnit,
+} from '../lib/payerRecurring';
+import { FridaySelector } from './FridaySelector';
+import type { AdminProduct, DefaultPricingMode, Order, User } from '../types';
+
+interface PayerRecurringPackagesPanelProps {
+  fridayDate: string;
+  products: AdminProduct[];
+  users: User[];
+  allOrders?: Order[];
+  fixedPayer?: { id: number; name: string } | null;
+  onRefresh: () => Promise<void> | void;
+  onToast?: (msg: string) => void;
+  onError?: (msg: string) => void;
+}
+
+function round2(n: number): number {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+export function PayerRecurringPackagesPanel({
+  fridayDate,
+  products,
+  users,
+  allOrders = [],
+  fixedPayer = null,
+  onRefresh,
+  onToast,
+  onError,
+}: PayerRecurringPackagesPanelProps) {
+  const activeFriday = getActiveWeekRange().fridayDate;
+  const [selectedFriday, setSelectedFriday] = useState<string>(fridayDate || activeFriday);
+  const [templates, setTemplates] = useState<PayerRecurringPackage[]>(() =>
+    loadPayerRecurringPackages()
+  );
+
+  // בחירת משלם (אם אין fixedPayer)
+  const [selectedPayerId, setSelectedPayerId] = useState<number>(() => {
+    if (fixedPayer?.id) return fixedPayer.id;
+    const sharafi = users.find((u) => /יאיר\s*שרפי|שרפי/.test(u.name || ''));
+    return sharafi?.id || users[0]?.id || 0;
+  });
+
+  useEffect(() => {
+    if (fixedPayer?.id) {
+      setSelectedPayerId(fixedPayer.id);
+    } else if (!selectedPayerId && users.length > 0) {
+      const sharafi = users.find((u) => /יאיר\s*שרפי|שרפי/.test(u.name || ''));
+      setSelectedPayerId(sharafi?.id || users[0].id);
+    }
+  }, [fixedPayer?.id, users, selectedPayerId]);
+
+  useEffect(() => {
+    if (fridayDate) setSelectedFriday(fridayDate);
+  }, [fridayDate]);
+
+  const activePayer = useMemo(
+    () =>
+      users.find((u) => Number(u.id) === Number(fixedPayer?.id || selectedPayerId)) || null,
+    [users, fixedPayer?.id, selectedPayerId]
+  );
+
+  const payerDefaultPricing: DefaultPricingMode =
+    activePayer?.default_pricing_mode || 'regular';
+
+  const payerTemplates = useMemo(() => {
+    const pid = Number(fixedPayer?.id || selectedPayerId);
+    if (!pid) return templates;
+    return templates.filter((t) => Number(t.payerUserId) === pid);
+  }, [templates, fixedPayer?.id, selectedPayerId]);
+
+  const activeProducts = useMemo(
+    () => products.filter((p) => p.is_active !== false),
+    [products]
+  );
+
+  // טיוטת טופס הוספה / עריכה
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [kind, setKind] = useState<PackageTemplateKind>('single');
+  const [title, setTitle] = useState('');
+  const [packageCount, setPackageCount] = useState('10');
+  const [pricingMode, setPricingMode] = useState<DefaultPricingMode>(payerDefaultPricing);
+  const [quantities, setQuantities] = useState<Record<number, number>>({});
+  const [customPrices, setCustomPrices] = useState<Record<number, string>>({});
+  const [rawNamesText, setRawNamesText] = useState('');
+  const [isRecurring, setIsRecurring] = useState(true);
+  const [durationValue, setDurationValue] = useState('4');
+  const [durationUnit, setDurationUnit] = useState<RecurrenceDurationUnit>('weeks');
+  const [startFriday, setStartFriday] = useState(selectedFriday);
+  const [notes, setNotes] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  // עריכת שמות זמנית בתוך תור האישור השבועי לפני אישור
+  const [pendingNamesDraft, setPendingNamesDraft] = useState<Record<string, string>>({});
+
+  const parsedFormNames = useMemo(() => parseFreeTextNames(rawNamesText), [rawNamesText]);
+
+  const openNewForm = (initialKind: PackageTemplateKind) => {
+    setEditingId(null);
+    setKind(initialKind);
+    setTitle(initialKind === 'multi' ? 'כולל' : '');
+    setPackageCount(initialKind === 'multi' ? '10' : '1');
+    setPricingMode(payerDefaultPricing);
+    setQuantities({});
+    setCustomPrices({});
+    setRawNamesText('');
+    setIsRecurring(true);
+    setDurationValue('4');
+    setDurationUnit('weeks');
+    setStartFriday(selectedFriday);
+    setNotes('');
+    setFormOpen(true);
+  };
+
+  const openEditForm = (tpl: PayerRecurringPackage) => {
+    setEditingId(tpl.id);
+    setKind(tpl.kind);
+    setTitle(tpl.title);
+    setPackageCount(String(tpl.packageCount || 1));
+    setPricingMode(tpl.pricingMode || payerDefaultPricing);
+    const qMap: Record<number, number> = {};
+    const cMap: Record<number, string> = {};
+    for (const it of tpl.items || []) {
+      qMap[it.productId] = it.quantity;
+      if (it.customUnitPrice !== undefined) cMap[it.productId] = String(it.customUnitPrice);
+    }
+    setQuantities(qMap);
+    setCustomPrices(cMap);
+    setRawNamesText(tpl.rawNamesText || '');
+    setIsRecurring(tpl.isRecurring);
+    setDurationValue(String(tpl.durationValue || 4));
+    setDurationUnit(tpl.durationUnit || 'weeks');
+    setStartFriday(tpl.startFriday || selectedFriday);
+    setNotes(tpl.notes || '');
+    setFormOpen(true);
+  };
+
+  const computeItemsCost = (
+    items: PayerPackageItem[],
+    mode: DefaultPricingMode,
+    count: number
+  ): { perPackage: number; total: number } => {
+    let perPkg = 0;
+    for (const it of items) {
+      const prod = products.find((p) => p.id === it.productId);
+      if (!prod) continue;
+      const unit = resolvePackageUnitPrice(
+        prod,
+        mode,
+        activePayer?.custom_prices,
+        it.customUnitPrice
+      );
+      perPkg += unit * it.quantity;
+    }
+    perPkg = round2(perPkg);
+    return { perPackage: perPkg, total: round2(perPkg * Math.max(1, count)) };
+  };
+
+  const formItems: PayerPackageItem[] = useMemo(() => {
+    const list: PayerPackageItem[] = [];
+    for (const p of activeProducts) {
+      const q = quantities[p.id] || 0;
+      if (q <= 0) continue;
+      const rawCp = customPrices[p.id];
+      const cp =
+        rawCp !== undefined && rawCp.trim() !== '' && !Number.isNaN(Number(rawCp))
+          ? Number(rawCp)
+          : undefined;
+      list.push({
+        productId: p.id,
+        productName: p.name,
+        quantity: q,
+        ...(cp !== undefined ? { customUnitPrice: cp } : {}),
+      });
+    }
+    return list;
+  }, [activeProducts, quantities, customPrices]);
+
+  const effectiveFormCount =
+    kind === 'multi'
+      ? Math.max(1, Number(packageCount) || parsedFormNames.length || 1)
+      : 1;
+
+  const formSummary = useMemo(
+    () => computeItemsCost(formItems, pricingMode, effectiveFormCount),
+    [formItems, pricingMode, effectiveFormCount, activePayer, products]
+  );
+
+  // תבניות הממתינות לאישור ידני לשישי הנבחר
+  const pendingForSelectedFriday = useMemo(() => {
+    return payerTemplates.filter((tpl) => {
+      if (!isFridayCoveredByTemplate(tpl, selectedFriday)) return false;
+      if ((tpl.approvedFridays || []).includes(selectedFriday)) return false;
+      // בדיקה אם כבר קיימת הזמנה פעילה מאושרת לאותה תבנית בשישי זה
+      const alreadyCreated = allOrders.some(
+        (o) =>
+          o.friday_date === selectedFriday &&
+          o.status !== 'cancelled' &&
+          o.status !== 'deleted_by_vendor' &&
+          o.status !== 'awaiting_approval' &&
+          String(o.recurring_template_id || '').startsWith(`pr2:${tpl.id}:`)
+      );
+      return !alreadyCreated;
+    });
+  }, [payerTemplates, selectedFriday, allOrders]);
+
+  /** יצירת הזמנות בפועל עבור תבנית ביום שישי נתון (אישור שבועי או יצירה מיידית/בדיעבד) */
+  const materializeTemplateForFriday = async (
+    tpl: PayerRecurringPackage,
+    targetFriday: string,
+    overrideRawNames?: string
+  ): Promise<number> => {
+    const payerId = tpl.payerUserId;
+    const payerName = tpl.payerName;
+    const payerUser = users.find((u) => Number(u.id) === Number(payerId));
+    const names = parseFreeTextNames(
+      overrideRawNames !== undefined ? overrideRawNames : tpl.rawNamesText
+    );
+    const count = tpl.kind === 'multi' ? Math.max(1, tpl.packageCount || names.length || 1) : 1;
+
+    const apiItems = tpl.items
+      .filter((it) => it.quantity > 0)
+      .map((it) => {
+        const prod = products.find((p) => p.id === it.productId);
+        const unitPrice = prod
+          ? resolvePackageUnitPrice(
+              prod,
+              tpl.pricingMode,
+              payerUser?.custom_prices,
+              it.customUnitPrice
+            )
+          : it.customUnitPrice ?? 0;
+        return {
+          product_id: it.productId,
+          quantity: it.quantity,
+          unit_price: unitPrice,
+        };
+      });
+
+    if (apiItems.length === 0) {
+      throw new Error('לא הוגדרו מוצרים במארז');
+    }
+
+    const recipients: string[] = [];
+    if (tpl.kind === 'single') {
+      recipients.push(tpl.title.trim() || payerName);
+    } else {
+      for (let i = 0; i < count; i++) {
+        const person = names[i];
+        recipients.push(person ? `${tpl.title} — ${person}` : `${tpl.title} #${i + 1}`);
+      }
+    }
+
+    let created = 0;
+    const pricingLabel = PRICING_MODE_LABELS[tpl.pricingMode] || 'מחיר רגיל';
+    for (let i = 0; i < recipients.length; i++) {
+      const recName = recipients[i];
+      const recId = `pr2:${tpl.id}:${targetFriday}:${i + 1}`;
+      await apiFetch('/api/orders', {
+        method: 'POST',
+        body: JSON.stringify({
+          friday_date: targetFriday,
+          order_type: payerUser?.role === 'supplier' ? 'supplier' : 'customer',
+          price_tier: payerUser?.role === 'supplier' ? 'supplier_price' : 'preorder_price',
+          user_id: payerId,
+          payer_id: payerId,
+          payer_name: payerName,
+          recipient_name: recName,
+          recurring_template_id: recId,
+          status: 'pending',
+          notes: [tpl.notes?.trim(), `משלם: ${payerName} · ${pricingLabel}`]
+            .filter(Boolean)
+            .join(' | '),
+          items: apiItems,
+        }),
+      });
+      created += 1;
+    }
+    return created;
+  };
+
+  const handleSaveTemplate = async (alsoCreateForSelectedFriday: boolean) => {
+    if (!activePayer) {
+      onError?.('יש לבחור משלם');
+      return;
+    }
+    if (!title.trim()) {
+      onError?.('יש להזין שם למארז / להזמנה (למשל "שרפי 1 - מעין" או "כולל")');
+      return;
+    }
+    if (formItems.length === 0) {
+      onError?.('יש לבחור לפחות מוצר אחד');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const existing = editingId ? templates.find((t) => t.id === editingId) : null;
+      const nextTpl: PayerRecurringPackage = {
+        id: existing?.id || `pkg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        payerUserId: activePayer.id,
+        payerName: activePayer.name,
+        kind,
+        title: title.trim(),
+        packageCount: kind === 'multi' ? effectiveFormCount : 1,
+        pricingMode,
+        items: formItems,
+        rawNamesText: kind === 'multi' ? rawNamesText : '',
+        isRecurring,
+        durationValue: Math.max(1, Number(durationValue) || 1),
+        durationUnit,
+        startFriday: startFriday || selectedFriday,
+        approvedFridays: existing?.approvedFridays || [],
+        isActive: existing ? existing.isActive : true,
+        notes: notes.trim(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      let createdCount = 0;
+      if (alsoCreateForSelectedFriday) {
+        createdCount = await materializeTemplateForFriday(nextTpl, selectedFriday);
+        if (!nextTpl.approvedFridays.includes(selectedFriday)) {
+          nextTpl.approvedFridays = [...nextTpl.approvedFridays, selectedFriday];
+        }
+      }
+
+      const nextList = existing
+        ? templates.map((t) => (t.id === existing.id ? nextTpl : t))
+        : [nextTpl, ...templates];
+      setTemplates(nextList);
+      savePayerRecurringPackages(nextList, true);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+      await onRefresh();
+
+      setFormOpen(false);
+      setEditingId(null);
+      if (alsoCreateForSelectedFriday) {
+        onToast?.(
+          `✓ נשמר והוכנסו ${createdCount} הזמנות לשישי ${formatShortFriday(selectedFriday)} תחת כרטסת ${activePayer.name}`
+        );
+      } else {
+        onToast?.('✓ התבנית נשמרה ותמתין לאישור ידני בכל יום שישי');
+      }
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : 'שגיאה בשמירה');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleApproveTemplate = async (tpl: PayerRecurringPackage) => {
+    setBusy(true);
+    try {
+      const draftNames =
+        pendingNamesDraft[tpl.id] !== undefined ? pendingNamesDraft[tpl.id] : tpl.rawNamesText;
+      const created = await materializeTemplateForFriday(tpl, selectedFriday, draftNames);
+      const nextList = templates.map((t) =>
+        t.id === tpl.id
+          ? {
+              ...t,
+              rawNamesText: tpl.kind === 'multi' ? draftNames : t.rawNamesText,
+              approvedFridays: Array.from(new Set([...(t.approvedFridays || []), selectedFriday])),
+              updatedAt: new Date().toISOString(),
+            }
+          : t
+      );
+      setTemplates(nextList);
+      savePayerRecurringPackages(nextList, true);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+      await onRefresh();
+      onToast?.(
+        `✓ אושר! ${created} הזמנות נכנסו לייצור ולכרטסת ${tpl.payerName} לשישי ${formatShortFriday(selectedFriday)}`
+      );
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : 'שגיאה באישור התבנית');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleApproveAllPending = async () => {
+    if (pendingForSelectedFriday.length === 0) return;
+    setBusy(true);
+    try {
+      let totalCreated = 0;
+      let nextList = [...templates];
+      for (const tpl of pendingForSelectedFriday) {
+        const draftNames =
+          pendingNamesDraft[tpl.id] !== undefined ? pendingNamesDraft[tpl.id] : tpl.rawNamesText;
+        totalCreated += await materializeTemplateForFriday(tpl, selectedFriday, draftNames);
+        nextList = nextList.map((t) =>
+          t.id === tpl.id
+            ? {
+                ...t,
+                rawNamesText: tpl.kind === 'multi' ? draftNames : t.rawNamesText,
+                approvedFridays: Array.from(new Set([...(t.approvedFridays || []), selectedFriday])),
+                updatedAt: new Date().toISOString(),
+              }
+            : t
+        );
+      }
+      setTemplates(nextList);
+      savePayerRecurringPackages(nextList, true);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+      await onRefresh();
+      onToast?.(
+        `✓ אושרו כל ההזמנות (${totalCreated}) לשישי ${formatShortFriday(selectedFriday)}`
+      );
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : 'שגיאה באישור הגורף');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleActive = (id: string) => {
+    const nextList = templates.map((t) =>
+      t.id === id ? { ...t, isActive: !t.isActive, updatedAt: new Date().toISOString() } : t
+    );
+    setTemplates(nextList);
+    savePayerRecurringPackages(nextList, true);
+  };
+
+  const handleDeleteTemplate = (id: string) => {
+    const nextList = templates.filter((t) => t.id !== id);
+    setTemplates(nextList);
+    savePayerRecurringPackages(nextList, true);
+    onToast?.('✓ התבנית הוסרה (הזמנות עבר לא נפגעו)');
+  };
+
+  const quickFridays = useMemo(
+    () => [
+      { label: 'לפני שבועיים', iso: addDaysToIso(activeFriday, -14) },
+      { label: 'שישי קודם', iso: addDaysToIso(activeFriday, -7) },
+      { label: 'שישי הקרוב', iso: activeFriday },
+    ],
+    [activeFriday]
+  );
+
+  return (
+    <div className="bg-white rounded-3xl border border-[#E8D5BE] p-4 sm:p-5 space-y-4">
+      {/* כותרת + בורר שישי (כולל עבר בדיעבד) */}
+      <div className="flex flex-col gap-3 border-b border-[#F1E6D8] pb-3.5">
+        <div className="flex items-start justify-between gap-2 flex-wrap">
+          <div>
+            <h3 className="text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-2">
+              <RefreshCw className="w-4 h-4 text-[#C85A17]" />
+              <span>הזמנות קבועות ומארזים {activePayer ? `— ${activePayer.name}` : ''}</span>
+            </h3>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              תמחור ברירת מחדל של המשלם:{' '}
+              <strong className="text-slate-800">{PRICING_MODE_LABELS[payerDefaultPricing]}</strong>
+              {' · '}כל מופע שבועי ממתין לאישור ידני לפני כניסה לייצור ולכרטסת.
+            </p>
+          </div>
+
+          {!fixedPayer && (
+            <select
+              value={selectedPayerId}
+              onChange={(e) => setSelectedPayerId(Number(e.target.value))}
+              className="px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-bold text-slate-800"
+            >
+              {users.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.name} ({PRICING_MODE_LABELS[u.default_pricing_mode || 'regular']})
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+
+        {/* בחירת יום שישי — תמיכה מלאה בשישי קודם ובדיעבד */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-[#FAF6F0] rounded-2xl p-2.5 border border-[#EFE4D6]">
+          <div className="flex items-center gap-2 flex-wrap">
+            <FridaySelector
+              value={selectedFriday}
+              onChange={setSelectedFriday}
+              label="שישי יעד:"
+            />
+            <div className="flex items-center gap-1 flex-wrap">
+              {quickFridays.map((qf) => (
+                <button
+                  key={qf.iso}
+                  type="button"
+                  onClick={() => setSelectedFriday(qf.iso)}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-bold transition-colors ${
+                    selectedFriday === qf.iso
+                      ? 'bg-[#1E242B] text-white'
+                      : 'bg-white border border-[#E8D5BE] text-slate-600 hover:bg-[#FFF7ED]'
+                  }`}
+                >
+                  {qf.label} ({formatShortFriday(qf.iso)})
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => openNewForm('single')}
+              className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white text-xs font-extrabold"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>מארז בודד</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openNewForm('multi')}
+              className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#C85A17] hover:bg-[#B24D12] text-white text-xs font-extrabold"
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>מארזים מרובים + שמות</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* תור אישור שבועי ידני ("ממתין לאישור") */}
+      {pendingForSelectedFriday.length > 0 && (
+        <div className="rounded-2xl border-2 border-amber-300 bg-amber-50/70 p-3.5 space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <Clock className="w-4 h-4 text-amber-700 shrink-0" />
+              <div>
+                <div className="text-xs sm:text-sm font-extrabold text-amber-950">
+                  ממתין לאישור לשישי {formatShortFriday(selectedFriday)} ({pendingForSelectedFriday.length})
+                </div>
+                <div className="text-[11px] text-amber-800">
+                  לא נכנס לייצור או לכרטסת עד שתלחץ על אישור.
+                </div>
+              </div>
+            </div>
+            {pendingForSelectedFriday.length > 1 && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleApproveAllPending()}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold"
+              >
+                אשר הכל לשישי זה
+              </button>
+            )}
+          </div>
+
+          <div className="space-y-2.5">
+            {pendingForSelectedFriday.map((tpl) => {
+              const draftText =
+                pendingNamesDraft[tpl.id] !== undefined
+                  ? pendingNamesDraft[tpl.id]
+                  : tpl.rawNamesText;
+              const detectedNames = parseFreeTextNames(draftText);
+              const costInfo = computeItemsCost(tpl.items, tpl.pricingMode, tpl.packageCount);
+
+              return (
+                <div
+                  key={tpl.id}
+                  className="bg-white rounded-2xl border border-amber-200 p-3 space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2 flex-wrap">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-extrabold text-sm text-slate-900">{tpl.title}</span>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900">
+                          ממתין לאישור
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">
+                          {tpl.kind === 'multi' ? `${tpl.packageCount} מארזים` : 'מארז בודד'}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-800">
+                          {PRICING_MODE_LABELS[tpl.pricingMode]}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-1">
+                        {tpl.items.map((it) => `${it.quantity}× ${it.productName}`).join(' · ')}
+                        {' · '}
+                        <strong className="text-slate-800 tabular-nums">
+                          סה״כ {formatILS(costInfo.total)}
+                        </strong>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleApproveTemplate(tpl)}
+                      className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold shrink-0"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>אשר והכנס לייצור</span>
+                    </button>
+                  </div>
+
+                  {tpl.kind === 'multi' && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-bold text-slate-600">
+                          שמות לשישי זה (הפרדה בירידת שורה או פסיק — שורות פתיחה מסוננות אוטומטית):
+                        </span>
+                        <span className="font-extrabold text-emerald-700 tabular-nums">
+                          זוהו {detectedNames.length} שמות
+                        </span>
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={draftText}
+                        onChange={(e) =>
+                          setPendingNamesDraft((prev) => ({ ...prev, [tpl.id]: e.target.value }))
+                        }
+                        placeholder="הדבק רשימת שמות מוואטסאפ (ירידת שורה או פסיק)..."
+                        className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs min-h-[68px]"
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* טופס יצירה / עריכה פשוט ונקי למובייל */}
+      {formOpen && (
+        <div className="rounded-2xl border-2 border-[#C85A17]/40 bg-[#FFFBF7] p-3.5 sm:p-4 space-y-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="text-sm font-extrabold text-slate-900">
+              {editingId ? 'עריכת תבנית מארז' : 'הגדרת מארז / הזמנה קבועה'}
+            </h4>
+            <button
+              type="button"
+              onClick={() => setFormOpen(false)}
+              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* בחירת סוג: מארז בודד vs מארזים מרובים */}
+          <div className="grid grid-cols-2 gap-2">
+            {(
+              [
+                ['single', 'מארז בודד / ייחודי', 'למשל: שרפי 1 - מעין'],
+                ['multi', 'מארזים קבועים מרובים', 'למשל: כולל (10 מארזים + שמות)'],
+              ] as const
+            ).map(([k, lbl, sub]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setKind(k)}
+                className={`p-2.5 rounded-xl border text-right transition-colors ${
+                  kind === k
+                    ? 'border-[#C85A17] bg-orange-50/70 text-slate-900'
+                    : 'border-[#E8D5BE] bg-white text-slate-600'
+                }`}
+              >
+                <div className="text-xs font-extrabold">{lbl}</div>
+                <div className="text-[10px] text-slate-500 mt-0.5">{sub}</div>
+              </button>
+            ))}
+          </div>
+
+          {/* שם + כמות מארזים */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className={kind === 'multi' ? 'sm:col-span-2' : 'sm:col-span-3'}>
+              <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                {kind === 'multi' ? 'שם הקבוצה (למשל כולל)' : 'שם המארז / מקבל (למשל שרפי 1 - מעין)'}
+              </label>
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder={kind === 'multi' ? 'כולל' : 'שרפי 1 - מעין'}
+                className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-white text-sm font-bold"
+              />
+            </div>
+            {kind === 'multi' && (
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">כמות מארזים</label>
+                <input
+                  type="number"
+                  min={1}
+                  dir="ltr"
+                  value={packageCount}
+                  onChange={(e) => setPackageCount(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-white text-left text-sm font-extrabold tabular-nums"
+                />
+              </div>
+            )}
+          </div>
+
+          {/* סוג תמחור (נמשך אוטומטית מהמשלם עם אפשרות דריסה) */}
+          <div className="space-y-1">
+            <label className="block text-[11px] font-bold text-slate-600">
+              תמחור להזמנה זו (ברירת מחדל מהמשלם: {PRICING_MODE_LABELS[payerDefaultPricing]})
+            </label>
+            <div className="grid grid-cols-3 gap-1.5">
+              {(['regular', 'cost', 'custom'] as const).map((pm) => (
+                <button
+                  key={pm}
+                  type="button"
+                  onClick={() => setPricingMode(pm)}
+                  className={`px-2 py-2 rounded-xl text-[11px] font-extrabold border transition-colors ${
+                    pricingMode === pm
+                      ? 'bg-[#1E242B] text-white border-[#1E242B]'
+                      : 'bg-white text-slate-700 border-[#E8D5BE]'
+                  }`}
+                >
+                  {PRICING_MODE_LABELS[pm]}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* בחירת מוצרים למארז */}
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-bold text-slate-600">
+              תכולת המארז (בחר כמויות מהמחירון):
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-56 overflow-y-auto p-2 rounded-xl bg-white border border-[#E8D5BE]">
+              {activeProducts.map((p) => {
+                const q = quantities[p.id] || 0;
+                const unitPrice = resolvePackageUnitPrice(
+                  p,
+                  pricingMode,
+                  activePayer?.custom_prices,
+                  customPrices[p.id] !== undefined && customPrices[p.id].trim() !== ''
+                    ? Number(customPrices[p.id])
+                    : undefined
+                );
+                return (
+                  <div
+                    key={p.id}
+                    className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border text-xs ${
+                      q > 0 ? 'border-[#C85A17]/50 bg-orange-50/40' : 'border-slate-100'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-800 truncate">{p.name}</div>
+                      <div className="text-[10px] text-slate-500 tabular-nums">
+                        {formatILS(unitPrice)} ליח׳
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {pricingMode === 'custom' && q > 0 && (
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          dir="ltr"
+                          placeholder={String(unitPrice)}
+                          value={customPrices[p.id] ?? ''}
+                          onChange={(e) =>
+                            setCustomPrices((prev) => ({ ...prev, [p.id]: e.target.value }))
+                          }
+                          className="w-14 px-1.5 py-1 rounded-lg border border-[#E8D5BE] text-[11px] text-left tabular-nums"
+                          title="מחיר מותאם ליחידה"
+                        />
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setQuantities((prev) => ({
+                            ...prev,
+                            [p.id]: Math.max(0, (prev[p.id] || 0) - 1),
+                          }))
+                        }
+                        className="w-7 h-7 rounded-lg bg-slate-100 hover:bg-slate-200 font-extrabold text-slate-700"
+                      >
+                        -
+                      </button>
+                      <span className="w-6 text-center font-extrabold tabular-nums">{q}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setQuantities((prev) => ({ ...prev, [p.id]: (prev[p.id] || 0) + 1 }))
+                        }
+                        className="w-7 h-7 rounded-lg bg-[#1E242B] text-white font-extrabold"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* חלון טקסט חופשי להדבקת שמות (במארזים מרובים) */}
+          {kind === 'multi' && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-bold text-slate-600">
+                  הדבקת שמות בטקסט חופשי (ירידת שורה או פסיק):
+                </label>
+                <span className="text-[11px] font-extrabold text-emerald-700 tabular-nums">
+                  זוהו {parsedFormNames.length} שמות
+                </span>
+              </div>
+              <textarea
+                rows={3}
+                value={rawNamesText}
+                onChange={(e) => setRawNamesText(e.target.value)}
+                placeholder={'ואלה שמות האנשים:\nיונתן שמחי, נועם כהן\nליאור סהור\n...'}
+                className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-white text-xs min-h-[88px]"
+              />
+              {parsedFormNames.length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {parsedFormNames.map((nm, idx) => (
+                    <span
+                      key={`${nm}-${idx}`}
+                      className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] font-bold"
+                    >
+                      {idx + 1}. {nm}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* הרצה קדימה כל שישי + משך (שבועות או חודשים) */}
+          <div className="rounded-xl border border-[#E8D5BE] bg-white p-3 space-y-2.5">
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isRecurring}
+                onChange={(e) => setIsRecurring(e.target.checked)}
+                className="w-4 h-4 accent-[#C85A17]"
+              />
+              <span className="text-xs font-extrabold text-slate-800">
+                רץ כל שישי קדימה (נפתח ב״ממתין לאישור״ בכל שבוע)
+              </span>
+            </label>
+
+            {isRecurring && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-1">משך</label>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="number"
+                      min={1}
+                      max={52}
+                      dir="ltr"
+                      value={durationValue}
+                      onChange={(e) => setDurationValue(e.target.value)}
+                      className="w-16 px-2 py-1.5 rounded-lg border border-[#E8D5BE] text-xs font-extrabold text-left tabular-nums"
+                    />
+                    <select
+                      value={durationUnit}
+                      onChange={(e) => setDurationUnit(e.target.value as RecurrenceDurationUnit)}
+                      className="flex-1 px-2 py-1.5 rounded-lg border border-[#E8D5BE] text-xs font-bold bg-[#FDFBF7]"
+                    >
+                      <option value="weeks">שבועות</option>
+                      <option value="months">חודשים</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-[10px] font-bold text-slate-500 mb-1">
+                    החל משישי (כולל עבר בדיעבד):
+                  </label>
+                  <FridaySelector value={startFriday} onChange={setStartFriday} />
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* סיכום וכפתורי שמירה */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-2 border-t border-[#F1E6D8]">
+            <div className="text-xs font-bold text-slate-700 tabular-nums">
+              {kind === 'multi'
+                ? `${effectiveFormCount} מארזים × ${formatILS(formSummary.perPackage)} = `
+                : 'סה״כ למארז: '}
+              <strong className="text-slate-900 text-sm">{formatILS(formSummary.total)}</strong>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSaveTemplate(false)}
+                className="px-3.5 py-2 rounded-xl border border-[#1E242B] text-[#1E242B] hover:bg-slate-50 disabled:opacity-50 text-xs font-extrabold"
+              >
+                שמור כתבנית (ממתין לאישור)
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSaveTemplate(true)}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold"
+              >
+                {busy
+                  ? 'שומר...'
+                  : `שמור והכנס לשישי ${formatShortFriday(selectedFriday)}`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* רשימת התבניות השמורות */}
+      {payerTemplates.length === 0 ? (
+        <div className="text-center py-6 text-xs text-slate-400">
+          אין עדיין הזמנות קבועות מוגדרות למשלם זה. לחץ למעלה על ״מארז בודד״ או ״מארזים מרובים + שמות״.
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {payerTemplates.map((tpl) => {
+            const costInfo = computeItemsCost(tpl.items, tpl.pricingMode, tpl.packageCount);
+            const namesCount = parseFreeTextNames(tpl.rawNamesText).length;
+            const endFri = tpl.isRecurring
+              ? computeRecurrenceEndFriday(tpl.startFriday, tpl.durationValue, tpl.durationUnit)
+              : null;
+            const isApprovedThisWeek = (tpl.approvedFridays || []).includes(selectedFriday);
+
+            return (
+              <div
+                key={tpl.id}
+                className={`rounded-2xl border p-3 flex flex-col gap-2 ${
+                  tpl.isActive
+                    ? 'border-[#E8D5BE] bg-[#FDFBF7]'
+                    : 'border-slate-200 bg-slate-50 opacity-70'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <Package className="w-3.5 h-3.5 text-[#C85A17] shrink-0" />
+                      <span className="font-extrabold text-sm text-slate-900">{tpl.title}</span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white border border-[#E8D5BE] text-slate-700">
+                        {tpl.kind === 'multi' ? `${tpl.packageCount} מארזים` : 'מארז בודד'}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-800">
+                        {PRICING_MODE_LABELS[tpl.pricingMode]}
+                      </span>
+                      {isApprovedThisWeek && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800">
+                          ✓ אושר ל-{formatShortFriday(selectedFriday)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-600 mt-1">
+                      {tpl.items.map((it) => `${it.quantity}× ${it.productName}`).join(' · ')}
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap text-[11px] text-slate-500 mt-1 tabular-nums">
+                      <strong className="text-slate-900">סה״כ {formatILS(costInfo.total)}</strong>
+                      {tpl.kind === 'multi' && namesCount > 0 && (
+                        <span>· {namesCount} שמות</span>
+                      )}
+                      {tpl.isRecurring && endFri && (
+                        <span>
+                          · כל שישי ({tpl.durationValue}{' '}
+                          {tpl.durationUnit === 'months' ? 'חודשים' : 'שבועות'}:{' '}
+                          {formatShortFriday(tpl.startFriday)}–{formatShortFriday(endFri)})
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => openEditForm(tpl)}
+                      className="p-1.5 rounded-lg text-slate-600 hover:bg-white border border-transparent hover:border-[#E8D5BE]"
+                      title="ערוך"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleActive(tpl.id)}
+                      className="px-2 py-1 rounded-lg text-[10px] font-bold border border-[#E8D5BE] bg-white text-slate-700"
+                    >
+                      {tpl.isActive ? 'השהה' : 'הפעל'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteTemplate(tpl.id)}
+                      className="p-1.5 rounded-lg text-red-500 hover:bg-red-50"
+                      title="מחק תבנית"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -15,7 +15,8 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { formatFridayLabel, formatHebrewDate, formatILS, getActiveWeekRange } from '../lib/format';
+import { formatFridayLabel, formatHebrewDate, formatILS, formatShortFriday, getActiveWeekRange } from '../lib/format';
+import { addDaysToIso, PRICING_MODE_LABELS } from '../lib/payerRecurring';
 import { filterUsersByNameOrPhone, getPhoneLast4 } from '../lib/whatsappParser';
 import { getCurrentHHMM, saveOrderPaymentMeta, type PaymentMethodLabel } from '../lib/paymentMeta';
 import { pushLocalStateToCloud } from '../lib/supabaseSync';
@@ -27,7 +28,7 @@ import { useAuth } from '../context/AuthContext';
 import { WhatsAppOrderParser } from './WhatsAppOrderParser';
 import { SensitiveEditConfirmModal } from './SensitiveEditConfirmModal';
 import { FridaySelector } from './FridaySelector';
-import type { AdminProduct, Order, OrderType, PaymentMethod, SpecialSaleHistorySuggestion, User } from '../types';
+import type { AdminProduct, DefaultPricingMode, Order, OrderType, PaymentMethod, SpecialSaleHistorySuggestion, User } from '../types';
 
 const SPECIAL_PRESETS = ['בית כנסת', 'שבת חתן', 'קידוש / אזכרה', 'אירוע משפחתי'];
 
@@ -73,6 +74,8 @@ export function QuickAdminOrderModal({
   const [entryMode, setEntryMode] = useState<'form' | 'whatsapp'>('form');
   const [orderFridayDate, setOrderFridayDate] = useState<string>(fridayDate);
   const [customerPriceTier, setCustomerPriceTier] = useState<'preorder_price' | 'customer_price'>('preorder_price');
+  const [pricingMode, setPricingMode] = useState<DefaultPricingMode>('regular');
+  const [recipientOverride, setRecipientOverride] = useState('');
   const [confirmPastEditOpen, setConfirmPastEditOpen] = useState(false);
 
   // שדות הטופס
@@ -143,6 +146,8 @@ export function QuickAdminOrderModal({
       setItemSubsidyOverrides(subMap);
     } else if (initialCustomer) {
       setOrderType(initialCustomer.role === 'supplier' ? 'supplier' : 'customer');
+      setPricingMode(initialCustomer.default_pricing_mode || 'regular');
+      setRecipientOverride('');
       setCustomerInput(initialCustomer.name || '');
       setPhoneInput(initialCustomer.phone || '');
       setSelectedUser(initialCustomer);
@@ -156,6 +161,8 @@ export function QuickAdminOrderModal({
       setItemSubsidyOverrides({});
     } else {
       setOrderType(initialOrderType);
+      setPricingMode('regular');
+      setRecipientOverride('');
       setSpecialEventLabel('בית כנסת');
       setCustomerInput('');
       setPhoneInput('');
@@ -246,11 +253,18 @@ export function QuickAdminOrderModal({
   };
 
   const getListPrice = (p: AdminProduct) =>
-    resolveListPrice(p, activeTier, selectedUser?.custom_prices, p.id);
+    pricingMode === 'cost'
+      ? Math.round((Number(p.cost_price) || 0) * 100) / 100
+      : resolveListPrice(p, activeTier, selectedUser?.custom_prices, p.id);
 
   const getUnitPrice = (p: AdminProduct) => {
     const rawOv = itemPriceOverrides[p.id];
     const ov = rawOv !== undefined && rawOv.trim() !== '' ? Number(rawOv) : undefined;
+    if (pricingMode === 'cost') {
+      return ov !== undefined && !Number.isNaN(ov) && ov >= 0
+        ? Math.round(ov * 100) / 100
+        : Math.round((Number(p.cost_price) || 0) * 100) / 100;
+    }
     return resolveUnitPrice(p, activeTier, selectedUser?.custom_prices, p.id, ov);
   };
 
@@ -337,7 +351,7 @@ export function QuickAdminOrderModal({
       profit,
       profitMarginPct,
     };
-  }, [products, quantities, itemPriceOverrides, itemSubsidyOverrides, discountPercent, fixedDiscount, orderType, selectedUser, customerPriceTier]);
+  }, [products, quantities, itemPriceOverrides, itemSubsidyOverrides, discountPercent, fixedDiscount, orderType, selectedUser, customerPriceTier, pricingMode]);
 
   const resetFormForNext = () => {
     setCustomerInput('');
@@ -378,10 +392,16 @@ export function QuickAdminOrderModal({
           rawSub.trim() !== '' &&
           !Number.isNaN(Number(rawSub)) &&
           Number(rawSub) >= 0;
+        const prod = products.find((p) => p.id === pid);
+        const resolvedOverridePrice = hasOv
+          ? Number(rawOv)
+          : pricingMode === 'cost' && prod
+          ? Math.round((Number(prod.cost_price) || 0) * 100) / 100
+          : undefined;
         return {
           product_id: pid,
           quantity,
-          ...(hasOv ? { unit_price: Number(rawOv) } : {}),
+          ...(resolvedOverridePrice !== undefined ? { unit_price: resolvedOverridePrice } : {}),
           ...(hasSub ? { subsidy_amount_per_unit: Number(rawSub) } : {}),
         };
       });
@@ -475,6 +495,7 @@ export function QuickAdminOrderModal({
           });
         }
       } else {
+        const finalRecipientName = recipientOverride.trim() || cleanName;
         const res = await apiFetch<{ id: number; total_amount: number }>('/api/orders', {
           method: 'POST',
           body: JSON.stringify({
@@ -483,7 +504,8 @@ export function QuickAdminOrderModal({
             special_event_label: orderType === 'special' ? specialEventLabel.trim() : null,
             price_tier: effectivePriceTier,
             user_id: resolvedUserId,
-            recipient_name: cleanName,
+            ...(resolvedUserId ? { payer_id: resolvedUserId, payer_name: cleanName } : {}),
+            recipient_name: finalRecipientName,
             discount_percent: orderType === 'charity' ? 0 : Math.max(0, Math.min(100, Number(discountPercent) || 0)),
             fixed_discount: orderType === 'charity' ? 0 : Math.max(0, Number(fixedDiscount) || 0),
             credit_discount: orderType === 'charity' ? 0 : Math.max(0, Number(fixedDiscount) || 0),
@@ -570,6 +592,37 @@ export function QuickAdminOrderModal({
                     label="שישי:"
                   />
                 </div>
+                {(() => {
+                  const baseFri = getActiveWeekRange().fridayDate;
+                  const prev1 = addDaysToIso(baseFri, -7);
+                  const prev2 = addDaysToIso(baseFri, -14);
+                  return (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setOrderFridayDate(prev1)}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-bold ${
+                          orderFridayDate === prev1
+                            ? 'bg-amber-400 text-slate-950'
+                            : 'bg-white/10 text-stone-200 hover:bg-white/20'
+                        }`}
+                      >
+                        שישי קודם ({formatShortFriday(prev1)})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setOrderFridayDate(prev2)}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-bold ${
+                          orderFridayDate === prev2
+                            ? 'bg-amber-400 text-slate-950'
+                            : 'bg-white/10 text-stone-200 hover:bg-white/20'
+                        }`}
+                      >
+                        לפני שבועיים ({formatShortFriday(prev2)})
+                      </button>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           </div>
@@ -687,7 +740,44 @@ export function QuickAdminOrderModal({
               ))}
             </div>
 
-            {orderType === 'customer' && (
+            {orderType !== 'charity' && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white border border-[#E8D5BE] text-xs">
+                <span className="font-bold text-slate-600">תמחור להזמנה:</span>
+                <div className="grid grid-cols-3 gap-1">
+                  {(['regular', 'cost', 'custom'] as const).map((pm) => (
+                    <button
+                      key={pm}
+                      type="button"
+                      onClick={() => setPricingMode(pm)}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-extrabold transition-colors ${
+                        pricingMode === pm
+                          ? 'bg-[#1E242B] text-white'
+                          : 'bg-[#FAF6F0] text-slate-700 hover:bg-[#F1E6D8]'
+                      }`}
+                    >
+                      {PRICING_MODE_LABELS[pm]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {selectedUser && !editOrder && (
+              <div className="px-3 py-2 rounded-xl bg-white border border-[#E8D5BE] space-y-1">
+                <label className="block text-[11px] font-bold text-slate-600">
+                  שם מקבל / כותרת מארז (אופציונלי — למשל ״שרפי 1 - מעין״; החיוב נכנס לכרטסת {selectedUser.name}):
+                </label>
+                <input
+                  type="text"
+                  value={recipientOverride}
+                  onChange={(e) => setRecipientOverride(e.target.value)}
+                  placeholder={selectedUser.name}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-bold"
+                />
+              </div>
+            )}
+
+            {orderType === 'customer' && pricingMode === 'regular' && (
               <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-white border border-[#E8D5BE] text-xs">
                 <span className="font-bold text-slate-600">מחירון להזמנה:</span>
                 <div className="inline-flex p-0.5 rounded-lg bg-[#FAF6F0] border border-[#E8D5BE]">
@@ -802,6 +892,7 @@ export function QuickAdminOrderModal({
                       type="button"
                       onClick={() => {
                         setSelectedUser(u);
+                        setPricingMode(u.default_pricing_mode || 'regular');
                         setCustomerInput(u.name);
                         setPhoneInput(u.phone || '');
                         setDiscountPercent(String(u.discount_percent ?? 0));

@@ -44,7 +44,7 @@ import { pushLocalStateToCloud } from '../lib/supabaseSync';
 import { useFriday } from '../context/FridayContext';
 import { FridaySelector } from '../components/FridaySelector';
 import { OrderCard } from '../components/OrderCard';
-import { SubsidizedGroupsWorkspace } from '../components/SubsidizedGroupsWorkspace';
+import { PayerRecurringPackagesPanel } from '../components/PayerRecurringPackagesPanel';
 import { computeOrderCostAndPreorder } from '../lib/pricing';
 import { BottomSheet } from '../components/BottomSheet';
 import type {
@@ -859,15 +859,12 @@ export function CharityOrdersPage() {
         );
       })()}
 
-      {/* ניהול מסובסדות מקצועי: משלם מהמאגר → קבוצות מארז → מכסה קשיחה (Slots) */}
-      <SubsidizedGroupsWorkspace
+      {/* ניהול הזמנות קבועות ומארזים לפי משלם (ללא משבצות 001–020) */}
+      <PayerRecurringPackagesPanel
         fridayDate={fridayDate || getActiveWeekRange().fridayDate}
         products={products}
         users={directoryUsers}
-        orders={orders}
         allOrders={allCharityOrders}
-        entities={overview?.entities || []}
-        overviewPayments={overview?.payments || []}
         onRefresh={loadData}
         onToast={showToast}
         onError={setError}

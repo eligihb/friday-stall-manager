@@ -30,10 +30,12 @@ import { loadPayerLedgerPayments } from '../lib/subsidizedRecurring';
 import { filterUsersByNameOrPhone } from '../lib/whatsappParser';
 import { BottomSheet } from './BottomSheet';
 import { QuickAdminOrderModal } from './QuickAdminOrderModal';
-import { SubsidizedGroupsWorkspace } from './SubsidizedGroupsWorkspace';
+import { PayerRecurringPackagesPanel } from './PayerRecurringPackagesPanel';
+import { PRICING_MODE_LABELS } from '../lib/payerRecurring';
 import type {
   AdminProduct,
   CustomerType,
+  DefaultPricingMode,
   Order,
   PaymentMethod,
   SubsidizedOverviewResponse,
@@ -114,6 +116,7 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
     fixed_discount: '0',
     discount_note: '',
     notes: '',
+    default_pricing_mode: 'regular' as DefaultPricingMode,
     custom_prices: {} as Record<number, string>,
   });
 
@@ -214,6 +217,7 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
         fixed_discount: String(u.fixed_discount ?? 0),
         discount_note: u.discount_note || '',
         notes: u.notes || '',
+        default_pricing_mode: (u.default_pricing_mode || 'regular') as DefaultPricingMode,
         custom_prices: cp,
       });
       const mMap = loadPayerMonthlyMap();
@@ -354,6 +358,7 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
       fixed_discount: '0',
       discount_note: '',
       notes: '',
+      default_pricing_mode: 'regular',
       custom_prices: {},
     });
     setCreateOpen(true);
@@ -383,6 +388,7 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
       fixed_discount: Math.max(0, Number(form.fixed_discount) || 0),
       discount_note: form.discount_note.trim(),
       custom_prices: parsedCustomPrices,
+      default_pricing_mode: form.default_pricing_mode || 'regular',
       notes: form.notes.trim(),
     };
     try {
@@ -1378,6 +1384,29 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                     </div>
                   </div>
 
+                  {/* ברירת מחדל לתמחור של משלם/לקוח זה */}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1.5">
+                      סוג תמחור ברירת מחדל להזמנות של לקוח/משלם זה
+                    </label>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(['regular', 'cost', 'custom'] as const).map((pm) => (
+                        <button
+                          key={pm}
+                          type="button"
+                          onClick={() => setForm({ ...form, default_pricing_mode: pm })}
+                          className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition-colors ${
+                            form.default_pricing_mode === pm
+                              ? 'bg-[#1E242B] text-white border-[#1E242B]'
+                              : 'bg-[#FDFBF7] text-slate-700 border-[#E8D5BE] hover:bg-[#FAF6F0]'
+                          }`}
+                        >
+                          {PRICING_MODE_LABELS[pm]}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   {isPayer && (
                     <div>
                       <label className="block text-xs font-bold text-slate-600 mb-1">
@@ -1451,24 +1480,19 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                   </div>
                 </form>
 
-                {/* אם הוא ספק/משלם — ניהול קבוצות מארזים מסובסדים ישירות תחת הגדרותיו */}
-                {isPayer && (
-                  <SubsidizedGroupsWorkspace
-                    fridayDate={getActiveWeekRange().fridayDate}
-                    products={products}
-                    users={users}
-                    orders={orders.filter((o) => o.order_type === 'charity')}
-                    allOrders={orders.filter((o) => o.order_type === 'charity')}
-                    entities={subsidizedOverview?.entities || []}
-                    overviewPayments={subsidizedOverview?.payments || []}
-                    fixedPayer={{ id: selectedUser.id, name: selectedUser.name }}
-                    onRefresh={async () => {
-                      await Promise.all([loadData(), loadSelectedProfile(selectedUser.id)]);
-                    }}
-                    onToast={showToast}
-                    onError={setError}
-                  />
-                )}
+                {/* הזמנות קבועות ומארזים תחת המשלם (פשוט ונקי — ללא משבצות 001–020) */}
+                <PayerRecurringPackagesPanel
+                  fridayDate={getActiveWeekRange().fridayDate}
+                  products={products}
+                  users={users}
+                  allOrders={orders}
+                  fixedPayer={{ id: selectedUser.id, name: selectedUser.name }}
+                  onRefresh={async () => {
+                    await Promise.all([loadData(), loadSelectedProfile(selectedUser.id)]);
+                  }}
+                  onToast={showToast}
+                  onError={setError}
+                />
               </div>
             )}
           </>

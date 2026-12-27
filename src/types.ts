@@ -36,8 +36,12 @@ export interface User {
   custom_prices?: Record<number, number>;
   /** סוג לקוח ידני (אופציונלי). אם לא מוגדר — נגזר בזמן קריאה (ראו lib/customerTypes) */
   customer_type?: CustomerType | null;
+  /** ברירת מחדל לתמחור בהזמנות של משלם/לקוח זה */
+  default_pricing_mode?: DefaultPricingMode;
   created_at?: string;
 }
+
+export type DefaultPricingMode = 'regular' | 'cost' | 'custom';
 
 export type CustomerType = 'bakery' | 'supplier' | 'vip_regular' | 'regular' | 'casual';
 

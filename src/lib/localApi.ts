@@ -3407,6 +3407,9 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       order_type !== 'charity' && body.manager_discount_note
         ? String(body.manager_discount_note).trim()
         : '';
+    const resolvedPayerId = body.payer_id ? Number(body.payer_id) : null;
+    const resolvedStatus: OrderStatus =
+      body.status === 'awaiting_approval' ? 'awaiting_approval' : 'pending';
     db.orders.push({
       id: orderId,
       user_id,
@@ -3421,7 +3424,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       special_event_label: specialEventLabel,
       source: body.source === 'auto' || me.role === 'supplier' ? 'auto' : 'manual',
       recurring_template_id: recurringTplId,
-      ...(body.payer_id !== undefined ? { payer_id: body.payer_id ? Number(body.payer_id) : null } : {}),
+      ...(body.payer_id !== undefined ? { payer_id: resolvedPayerId } : {}),
       ...(body.payer_name !== undefined ? { payer_name: String(body.payer_name || '').trim() || null } : {}),
       delivery_fee,
       credit_discount: finalDiscount,
@@ -3433,7 +3436,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       vat_amount,
       total_amount,
       paid_amount,
-      status: 'pending',
+      status: resolvedStatus,
       notes: String(body.notes || '').trim(),
       created_at: new Date().toISOString(),
       created_by: { id: me.id, name: me.name, role: me.role },
@@ -3449,9 +3452,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       details: order_type === 'charity' ? 'מסובסד' : `₪${total_amount}`,
     }, false);
 
-    if (user_id && order_type !== 'charity') {
-      const u = userMap.get(user_id);
-      if (u) u.balance = round2(u.balance - (total_amount - paid_amount));
+    if (resolvedStatus !== 'awaiting_approval' && order_type !== 'charity') {
+      const chargeTargetId = resolvedPayerId || user_id;
+      if (chargeTargetId) {
+        const u = userMap.get(chargeTargetId);
+        if (u) u.balance = round2(u.balance - (total_amount - paid_amount));
+      }
     }
     if (paid_amount > 0) {
       db.transactions.push({
@@ -3892,10 +3898,11 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     if (!target || target.role === 'admin' || target.role === 'staff') return false;
     const activeUserOrders = db.orders.filter(
       (o) =>
-        Number(o.user_id) === Number(uid) &&
+        (Number(o.user_id) === Number(uid) || Number(o.payer_id) === Number(uid)) &&
         o.order_type !== 'charity' &&
         o.status !== 'cancelled' &&
-        o.status !== 'deleted_by_vendor'
+        o.status !== 'deleted_by_vendor' &&
+        o.status !== 'awaiting_approval'
     );
     const userIncomeTx = db.transactions.filter(
       (t) => Number(t.user_id) === Number(uid) && t.type === 'income'
@@ -3984,6 +3991,9 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       custom_prices: body.custom_prices && typeof body.custom_prices === 'object' ? body.custom_prices : {},
       ...(['bakery', 'supplier', 'vip_regular', 'regular', 'casual'].includes(String(body.customer_type || ''))
         ? { customer_type: String(body.customer_type) as CustomerType }
+        : {}),
+      ...(['regular', 'cost', 'custom'].includes(String(body.default_pricing_mode || ''))
+        ? { default_pricing_mode: String(body.default_pricing_mode) as 'regular' | 'cost' | 'custom' }
         : {}),
       notes: String(body.notes || '').trim(),
       created_at: new Date().toISOString().slice(0, 10),
@@ -4108,6 +4118,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         const ct = String(body.customer_type || '');
         (u as { customer_type?: string | null }).customer_type =
           ['bakery', 'supplier', 'vip_regular', 'regular', 'casual'].includes(ct) ? ct : null;
+      }
+      if (body.default_pricing_mode !== undefined) {
+        const pm = String(body.default_pricing_mode || '');
+        u.default_pricing_mode = ['regular', 'cost', 'custom'].includes(pm)
+          ? (pm as 'regular' | 'cost' | 'custom')
+          : 'regular';
       }
       if (body.notes !== undefined) u.notes = String(body.notes).trim();
       appendActivityLog({
