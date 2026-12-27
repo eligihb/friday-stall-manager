@@ -409,4 +409,47 @@ const pastNow = new Date(2026, 11, 27, 10, 0, 0); // 2026-12-27 10:00
   console.log('✓ Test 6 passed: Tuesday mid-week delivered order resolves to upcoming Friday (2026-12-25) and is included in PnL');
 }
 
-console.log('\n✅ All 6 accountingEngine verification tests passed!');
+// ============================================================================
+// תרחיש 7: שינוי כמות בהזמנת מאפייה שנמשכה מעדכן מיד את soldCogs ואת netProfit
+// ============================================================================
+{
+  const basePnL = computeFridayPnL({
+    fridayDate: '2026-12-25',
+    orders: [],
+    products,
+    users,
+    transactions: [],
+    registerNetCash: 1000,
+    walkInDigital: 0,
+    inventoryEnteredByProduct: { 1: 100 }, // 100 לחוח * 2.5 = 250
+    leftoverByProduct: { 1: 0 },
+    wasteByProduct: {},
+    fixedExpenses: 100,
+    oneTimeExpenses: 0,
+    now: pastNow,
+  });
+  assert.equal(basePnL.soldCogs, 250);
+  assert.equal(basePnL.netProfit, 650);
+
+  // הוספת 20 יחידות להזמנת מאפייה שנמשכה (100 -> 120)
+  const updatedPnL = computeFridayPnL({
+    fridayDate: '2026-12-25',
+    orders: [],
+    products,
+    users,
+    transactions: [],
+    registerNetCash: 1000,
+    walkInDigital: 0,
+    inventoryEnteredByProduct: { 1: 120 }, // 120 לחוח * 2.5 = 300
+    leftoverByProduct: { 1: 0 },
+    wasteByProduct: {},
+    fixedExpenses: 100,
+    oneTimeExpenses: 0,
+    now: pastNow,
+  });
+  assert.equal(updatedPnL.soldCogs, 300);
+  assert.equal(updatedPnL.netProfit, 600);
+  console.log('✓ Test 7 passed: adjusting picked-up bakery quantity immediately updates soldCogs (250->300) and netProfit (650->600)');
+}
+
+console.log('\n✅ All 7 accountingEngine verification tests passed!');

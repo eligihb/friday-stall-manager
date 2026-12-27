@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { CheckCircle2, Edit3, Package } from 'lucide-react';
+import { CheckCircle2, Edit3, MessageCircle, Package } from 'lucide-react';
 import { BottomSheet } from './BottomSheet';
 import { computeEffectiveOrderTotal, formatFridayLabel, formatILS, ORDER_STATUS_LABELS } from '../lib/format';
+import { apiFetch } from '../lib/api';
 import type { Order, OrderStatus } from '../types';
 
 export interface OrderBundleGroup {
@@ -32,8 +33,35 @@ export function BundleOrdersModal({
   onBulkStatusChange,
 }: BundleOrdersModalProps) {
   const [markingAll, setMarkingAll] = useState(false);
+  const [bundleWaSentAt, setBundleWaSentAt] = useState<string | null>(
+    () => bundle?.orders.find((o) => o.whatsapp_sent_at)?.whatsapp_sent_at || null
+  );
 
   if (!bundle) return null;
+
+  const effectiveWaSentAt =
+    bundleWaSentAt ?? bundle.orders.find((o) => o.whatsapp_sent_at)?.whatsapp_sent_at ?? null;
+
+  const handleBundleWhatsApp = async (toggleOnly = false) => {
+    const nextIso = toggleOnly && effectiveWaSentAt ? null : new Date().toISOString();
+    setBundleWaSentAt(nextIso);
+    for (const ord of bundle.orders) {
+      await apiFetch(`/api/orders/${ord.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ whatsapp_sent_at: nextIso }),
+      }).catch(() => {});
+    }
+    if (!toggleOnly) {
+      const lines = [
+        `*אגד הזמנות — ${bundle.bundleName}*`,
+        `משלם: ${bundle.payerName} · ${formatFridayLabel(bundle.fridayDate)}`,
+        `${bundle.orders.length} מארזים · סה״כ ${formatILS(bundle.totalAmount)}`,
+        '──────────────',
+        ...bundle.orders.map((o, idx) => `${idx + 1}. ${o.recipient_name}`),
+      ];
+      window.open(`https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`, '_blank', 'noopener,noreferrer');
+    }
+  };
 
   const remainingToDeliver = bundle.orders.filter(
     (o) => o.status !== 'delivered' && o.status !== 'cancelled' && o.status !== 'deleted_by_vendor'
@@ -85,6 +113,28 @@ export function BundleOrdersModal({
             </div>
           </div>
 
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => void handleBundleWhatsApp(false)}
+              className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-[#25D366]/15 hover:bg-[#25D366]/25 border border-[#25D366]/40 text-emerald-900 text-xs font-extrabold"
+            >
+              <MessageCircle className="w-3.5 h-3.5 text-[#128C7E]" />
+              <span>וואטסאפ</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleBundleWhatsApp(true)}
+              className={`px-2 py-1.5 rounded-xl border text-[11px] font-extrabold ${
+                effectiveWaSentAt
+                  ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                  : 'bg-white border-slate-200 text-slate-500'
+              }`}
+            >
+              {effectiveWaSentAt
+                ? `נשלח בוואטסאפ ✓ ${new Date(effectiveWaSentAt).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' })}`
+                : 'סמן נשלח'}
+            </button>
           {remainingToDeliver.length > 0 ? (
             <button
               type="button"
@@ -100,6 +150,7 @@ export function BundleOrdersModal({
               ✓ כל האגד נמסר
             </span>
           )}
+          </div>
         </div>
 
         {/* שינוי סטטוס מהיר לכל האגד בלחיצה אחת */}

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { FileSpreadsheet, MessageCircle, Printer, X } from 'lucide-react';
 import { IconTooltipButton } from './ui/IconTooltipButton';
+import { printHtmlReport } from '../lib/printReport';
 
 export interface ReportExportBarProps {
   title: string;
@@ -118,7 +119,15 @@ export function ReportExportBar({
               <div className="flex items-center gap-2 print:hidden">
                 <button
                   type="button"
-                  onClick={() => window.print()}
+                  onClick={() =>
+                    printHtmlReport({
+                      title,
+                      periodLabel,
+                      headers,
+                      rows,
+                      summaryRow,
+                    })
+                  }
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold"
                 >
                   <Printer className="w-3.5 h-3.5" />

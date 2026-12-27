@@ -39,6 +39,11 @@ export interface FridayStallOpsRecord {
   productNotes?: Record<number, string>;
   /** חיווי זמן השליחה האחרונה למאפייה */
   lastBakerySentAt?: string | null;
+  /** מצב הזמנת המאפייה: בהכנה / נשלחה ונעולה / נמשכה מהמאפייה */
+  bakeryOrderStatus?: 'draft' | 'sent' | 'picked_up';
+  bakerySentAt?: string | null;
+  bakeryPickedUpAt?: string | null;
+  bakeryWhatsappSentAt?: string | null;
   /** שלב 5: הוצאות חד-פעמיות לאותו יום שישי */
   oneTimeExpenses: OneTimeExpenseItem[];
   /** דריסה נקודתית של סכום הוצאה קבועה ליום שישי ספציפי בלבד (מבלי לשנות את ברירת המחדל) */

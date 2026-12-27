@@ -19,11 +19,11 @@ import {
   formatFridayLabel,
   formatHebrewDate,
   formatILS,
+  getFridayTimeframeStyle,
   getNextFridayISO,
   PAYMENT_METHOD_LABELS,
 } from '../lib/format';
 import { downloadCsv } from '../lib/csvExport';
-import { TableExportActions } from '../components/TableExportActions';
 import { ReportExportBar } from '../components/ReportExportBar';
 import { useFriday } from '../context/FridayContext';
 import { useContactDrawer } from '../context/ContactDrawerContext';
@@ -621,8 +621,21 @@ export function FinancePage() {
       ? chartSeries[selectedChartIndex]
       : chartSeries[chartSeries.length - 1] || null;
 
+  const timeframeStyle = useMemo(
+    () =>
+      period === 'this_friday'
+        ? getFridayTimeframeStyle(globalFriday)
+        : { kind: 'current' as const, containerCls: '', bannerCls: '', bannerText: '' },
+    [period, globalFriday]
+  );
+
   return (
-    <div className="space-y-6 pb-16">
+    <div className={`space-y-6 pb-16 transition-colors ${timeframeStyle.containerCls}`}>
+      {timeframeStyle.bannerText && (
+        <div className={`px-3.5 py-2 rounded-2xl border text-xs font-extrabold ${timeframeStyle.bannerCls}`}>
+          📅 {timeframeStyle.bannerText}
+        </div>
+      )}
       {/* כותרת עליונה + כפתורי מודאל הוצאה קופץ */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div>
@@ -662,7 +675,6 @@ export function FinancePage() {
             ]}
             summaryRow={['רווח נקי', currentMetrics.netProfit]}
           />
-          <TableExportActions onExportExcel={exportTransactionsCsv} />
         </div>
       </div>
 

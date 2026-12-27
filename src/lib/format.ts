@@ -194,6 +194,32 @@ export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   other: 'אחר',
 };
 
+export function getFridayTimeframeStyle(fridayDate: string): {
+  kind: 'past' | 'current' | 'future';
+  containerCls: string;
+  bannerCls: string;
+  bannerText: string;
+} {
+  const currentFriday = getActiveWeekRange().fridayDate;
+  if (!fridayDate || fridayDate === currentFriday) {
+    return { kind: 'current', containerCls: '', bannerCls: '', bannerText: '' };
+  }
+  if (fridayDate < currentFriday) {
+    return {
+      kind: 'past',
+      containerCls: 'bg-amber-50/80 rounded-3xl p-2 sm:p-3 border border-amber-200/80',
+      bannerCls: 'bg-amber-100 border-amber-300 text-amber-950',
+      bannerText: `שישי קודם (היסטוריה) — ${formatFridayLabel(fridayDate)}`,
+    };
+  }
+  return {
+    kind: 'future',
+    containerCls: 'bg-sky-50/80 rounded-3xl p-2 sm:p-3 border border-sky-200/80',
+    bannerCls: 'bg-sky-100 border-sky-300 text-sky-950',
+    bannerText: `שישי עתידי — ${formatFridayLabel(fridayDate)}`,
+  };
+}
+
 export const WASTE_TYPE_LABELS: Record<WasteType, string> = {
   none: 'ללא פחת',
   full: 'פחת מלא',

@@ -14,6 +14,7 @@ import {
   formatHebrewDate,
   formatILS,
   getActiveWeekRange,
+  getFridayTimeframeStyle,
   getNextFridayISO,
   ORDER_STATUS_LABELS,
   PAYMENT_METHOD_LABELS,
@@ -944,8 +945,15 @@ export function CustomerOrdersPage() {
     unpaid: consolidatedSummary.unpaid,
   };
 
+  const timeframeStyle = getFridayTimeframeStyle(fridayDate);
+
   return (
-    <div className="space-y-4">
+    <div className={`space-y-4 transition-colors ${timeframeStyle.containerCls}`}>
+      {timeframeStyle.bannerText && (
+        <div className={`px-3.5 py-2 rounded-2xl border text-xs font-extrabold ${timeframeStyle.bannerCls}`}>
+          📅 {timeframeStyle.bannerText}
+        </div>
+      )}
       {/* כותרת ובורר תאריך לדסקטופ בלבד — במובייל קיים בורר ב-Header וכפתור הזמנה חדשה בסרגל התחתון */}
       <div className="hidden md:flex md:items-center md:justify-between gap-3">
         <div>
@@ -955,26 +963,6 @@ export function CustomerOrdersPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2.5">
-          <TableExportActions
-            onExportExcel={() =>
-              downloadCsv(
-                `הזמנות-לקוחות-${fridayDate}.csv`,
-                ['מספר הזמנה', 'תאריך שישי', 'שם לקוח', 'טלפון', 'סוג', 'סטטוס', 'סה״כ לתשלום', 'שולם', 'פריטים', 'הערות'],
-                filteredOrders.map((o) => [
-                  o.id,
-                  o.friday_date,
-                  o.recipient_name,
-                  o.user_phone || '',
-                  o.order_type,
-                  o.status,
-                  o.total_amount,
-                  o.paid_amount,
-                  (o.items || []).map((i) => `${i.quantity}x ${i.product_name}`).join(' | '),
-                  o.notes || '',
-                ])
-              )
-            }
-          />
           <FridaySelector value={fridayDate} onChange={setFridayDate} allowAll />
           {futureOrdersInfo.count > 0 && (
             <button
@@ -1537,6 +1525,11 @@ export function CustomerOrdersPage() {
                         {o.delivery_date && o.delivery_date !== o.friday_date && (
                           <span className="px-1.5 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-sky-900 text-[10px] font-extrabold whitespace-nowrap shrink-0">
                             {formatDeliveryDayBadge(o.delivery_date)}
+                          </span>
+                        )}
+                        {o.whatsapp_sent_at && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-extrabold whitespace-nowrap shrink-0">
+                            וואטסאפ ✓
                           </span>
                         )}
                       </div>

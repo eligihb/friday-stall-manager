@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { isBakeryOrderProduct } from '../lib/productUtils';
-import { formatFridayLabel, formatILS, getNextFridayISO } from '../lib/format';
+import { formatFridayLabel, formatILS, getFridayTimeframeStyle, getNextFridayISO } from '../lib/format';
 import { isRecurringOrder } from '../lib/orderProgress';
 import { buildWhatsAppShareUrl } from '../lib/whatsappFormat';
 import { useFriday } from '../context/FridayContext';
@@ -237,6 +237,9 @@ export function CashAndWastePage() {
   const [expandedBreakdownProdId, setExpandedBreakdownProdId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [savingCloud, setSavingCloud] = useState(false);
+  const [bakeryEditWarnOpen, setBakeryEditWarnOpen] = useState(false);
+  const [bakeryQuickQtyOpen, setBakeryQuickQtyOpen] = useState(false);
+  const [bakeryQuickQtyDraft, setBakeryQuickQtyDraft] = useState<Record<number, number>>({});
   const [toast, setToast] = useState('');
   const [error, setError] = useState('');
 
@@ -1567,33 +1570,74 @@ export function CashAndWastePage() {
     );
   };
 
+  const handleLockAndSendBakeryOrder = async () => {
+    const lockedQtys: Record<number, number> = { ...ops.supplierOrderedQty };
+    for (const r of step1Rows) {
+      lockedQtys[r.product.id] = r.finalOrderedQty;
+    }
+    const nowIso = new Date().toISOString();
+    const nextOps = saveFridayOps({
+      ...ops,
+      supplierOrderedQty: lockedQtys,
+      bakeryOrderStatus: 'sent',
+      bakerySentAt: nowIso,
+      lastBakerySentAt: nowIso,
+    });
+    setOps(nextOps);
+    await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+    showToast('✓ הזמנת המאפייה ננעלה ונשלחה');
+  };
+
+  const handleMarkBakeryPickedUp = async () => {
+    const nowIso = new Date().toISOString();
+    const nextOps = saveFridayOps({
+      ...ops,
+      bakeryOrderStatus: 'picked_up',
+      bakeryPickedUpAt: nowIso,
+    });
+    setOps(nextOps);
+    await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+    showToast('✓ סומן כנמשך מהמאפייה — המלאי, העלויות והרווח עודכנו אוטומטית');
+  };
+
+  const handleSaveBakeryQuickQty = async () => {
+    const nextOps = saveFridayOps({
+      ...ops,
+      supplierOrderedQty: { ...ops.supplierOrderedQty, ...bakeryQuickQtyDraft },
+    });
+    setOps(nextOps);
+    setBakeryQuickQtyOpen(false);
+    await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+    showToast('✓ הכמויות עודכנו וסונכרנו מיד למלאי, לסיכום ולכספים');
+  };
+
+  const handleToggleBakeryWhatsappSent = async (forceIso?: string | null) => {
+    const nextVal =
+      forceIso !== undefined
+        ? forceIso
+        : ops.bakeryWhatsappSentAt
+        ? null
+        : new Date().toISOString();
+    const nextOps = saveFridayOps({
+      ...ops,
+      bakeryWhatsappSentAt: nextVal,
+    });
+    setOps(nextOps);
+    await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+  };
+
+  const timeframeStyle = getFridayTimeframeStyle(fridayDate);
+  const bakeryStatus = ops.bakeryOrderStatus || 'draft';
+  const isBakeryLocked = bakeryStatus === 'sent' || bakeryStatus === 'picked_up';
+
   return (
-    <div className="max-w-3xl mx-auto space-y-3 pb-6">
-      {/* בחירת תאריך שישי מלאה (+/- 7 ימים, בורר תאריך ידני, וחזרה לשישי הקרוב) */}
+    <div className={`max-w-3xl mx-auto space-y-3 pb-6 transition-colors ${timeframeStyle.containerCls}`}>
+      {/* בחירת תאריך שישי מלאה (כפתור "חזור לשישי הקרוב" אחד בלבד בתוך FridaySelector, ללא כפילות "יום שישי") */}
       <div className="flex flex-wrap items-center justify-between gap-2 bg-white rounded-2xl border border-[#E8D5BE] px-3 py-2.5">
-        <FridaySelector value={fridayDate} onChange={setFridayDate} label="שישי:" />
-        {(isPastFriday || isFutureFriday) && (
-          <div className="flex items-center gap-2">
-            <div
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-extrabold border ${
-                isPastFriday
-                  ? 'bg-amber-50 border-amber-300 text-amber-950'
-                  : 'bg-purple-50 border-purple-300 text-purple-950'
-              }`}
-            >
-              <span>
-                {isPastFriday
-                  ? `📌 מצב עריכה: שישי קודם (${formatFridayLabel(fridayDate)})`
-                  : `📅 מצב תכנון: שישי עתידי (${formatFridayLabel(fridayDate)})`}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setFridayDate(nextFridayIso)}
-              className="px-2.5 py-1.5 rounded-xl bg-[#C85A17] text-white text-[11px] font-extrabold whitespace-nowrap"
-            >
-              חזור לשישי הקרוב
-            </button>
+        <FridaySelector value={fridayDate} onChange={setFridayDate} />
+        {timeframeStyle.bannerText && (
+          <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-extrabold border ${timeframeStyle.bannerCls}`}>
+            <span>📅 {timeframeStyle.bannerText}</span>
           </div>
         )}
       </div>
@@ -1638,9 +1682,255 @@ export function CashAndWastePage() {
         </div>
       )}
 
-      {/* ==================== שלב 1: בניית הזמנת רכש למאפייה + מלאי משבוע שעבר ==================== */}
-      {step === 1 && (
+      {/* ==================== שלב 1: בניית הזמנת רכש למאפייה + נעילה ומשיכה ==================== */}
+      {step === 1 && isBakeryLocked && (
         <div className="space-y-3">
+          {(() => {
+            const lockedRows = products
+              .filter((p) => (Number(ops.supplierOrderedQty[p.id]) || 0) > 0)
+              .map((p) => {
+                const qty = Math.max(0, Number(ops.supplierOrderedQty[p.id]) || 0);
+                return { product: p, qty, cost: round2(qty * (Number(p.cost_price) || 0)) };
+              });
+            const totalUnits = lockedRows.reduce((s, r) => s + r.qty, 0);
+            const totalCost = round2(lockedRows.reduce((s, r) => s + r.cost, 0));
+
+            return (
+              <div className="bg-white rounded-3xl border-2 border-emerald-300 overflow-hidden shadow-sm">
+                <div className="px-4 py-3.5 bg-emerald-50/80 border-b border-emerald-200 flex flex-wrap items-center justify-between gap-2">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-sm sm:text-base font-extrabold text-emerald-950">
+                        הזמנת מאפייה משוגרת (נעולה)
+                      </span>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[11px] font-extrabold ${
+                          bakeryStatus === 'picked_up'
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-amber-100 text-amber-950 border border-amber-300'
+                        }`}
+                      >
+                        {bakeryStatus === 'picked_up' ? 'נמשך מהמאפייה ✓' : 'נעולה ונשלחה'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap text-[11px] text-slate-600">
+                      <span>{formatFridayLabel(fridayDate)}</span>
+                      {ops.bakeryPickedUpAt && (
+                        <span>
+                          · נמשך ב-{new Date(ops.bakeryPickedUpAt).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleBakeryWhatsappSent()}
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                          ops.bakeryWhatsappSentAt
+                            ? 'bg-emerald-100 border-emerald-300 text-emerald-900'
+                            : 'bg-white border-slate-200 text-slate-500'
+                        }`}
+                      >
+                        {ops.bakeryWhatsappSentAt
+                          ? `נשלח בוואטסאפ ✓ ${new Date(ops.bakeryWhatsappSentAt).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' })}`
+                          : 'סמן נשלח בוואטסאפ'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <ReportExportBar
+                      title="הזמנת מאפייה משוגרת"
+                      periodLabel={`תקופה: ${formatFridayLabel(fridayDate)}`}
+                      filename={`bakery-order-${fridayDate}.csv`}
+                      headers={['מוצר', 'כמות', 'עלות ליח׳ (₪)', 'סה״כ עלות (₪)']}
+                      rows={lockedRows.map((r) => [r.product.name, r.qty, r.product.cost_price, r.cost])}
+                      summaryRow={['סה״כ', totalUnits, '', totalCost]}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void handleToggleBakeryWhatsappSent(new Date().toISOString());
+                        openBakeryWhatsAppPreview();
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-[#25D366]/15 hover:bg-[#25D366]/25 border border-[#25D366]/40 text-emerald-900 text-xs font-extrabold"
+                    >
+                      וואטסאפ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBakeryEditWarnOpen(true)}
+                      className="px-3 py-1.5 rounded-xl border border-[#E8D5BE] bg-white hover:bg-[#FAF6F0] text-slate-800 text-xs font-extrabold"
+                    >
+                      ערוך הזמנה
+                    </button>
+                  </div>
+                </div>
+
+                <div className="divide-y divide-[#F1E6D8] text-xs tabular-nums">
+                  {lockedRows.length === 0 ? (
+                    <div className="p-6 text-center text-slate-400">לא הוזנו כמויות בהזמנה זו.</div>
+                  ) : (
+                    lockedRows.map((r) => (
+                      <div key={r.product.id} className="px-4 py-2.5 flex items-center justify-between gap-2">
+                        <span className="font-extrabold text-slate-900">{r.product.name}</span>
+                        <div className="flex items-center gap-4">
+                          <span className="px-2.5 py-0.5 rounded-lg bg-[#FAF6F0] border border-[#E8D5BE] font-extrabold text-slate-900">
+                            {r.qty} יח׳
+                          </span>
+                          <span className="font-bold text-slate-600 w-20 text-left">
+                            {formatILS(r.cost)}
+                          </span>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="px-4 py-3 bg-[#FAF6F0] border-t border-[#E8D5BE] flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-extrabold text-slate-800 tabular-nums">
+                    סה״כ: {totalUnits} יח׳ · עלות רכש {formatILS(totalCost)}
+                  </div>
+                  {bakeryStatus === 'sent' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleMarkBakeryPickedUp()}
+                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm"
+                    >
+                      ✓ סמן כנמשך מהמאפייה (עדכן מלאי וכספים)
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* מודאל אזהרה לפני עריכת הזמנה נעולה/נמשכה */}
+          {bakeryEditWarnOpen && (
+            <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-3">
+              <div className="w-full max-w-md bg-white rounded-3xl border border-[#E8D5BE] p-5 space-y-4 shadow-xl">
+                <div className="p-3 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-bold leading-relaxed">
+                  ⚠️ ההזמנה כבר נעולה/נמשכה — שינוי ישפיע מיד על המלאי (`2 פתיחה`), העלויות והרווח הנקי (`5 סיכום` ו-`כספים`). כיצד תרצה להמשיך?
+                </div>
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const draft: Record<number, number> = {};
+                      for (const p of products.filter((pr) => isBakeryOrderProduct(pr))) {
+                        draft[p.id] = Math.max(0, Number(ops.supplierOrderedQty[p.id]) || 0);
+                      }
+                      setBakeryQuickQtyDraft(draft);
+                      setBakeryEditWarnOpen(false);
+                      setBakeryQuickQtyOpen(true);
+                    }}
+                    className="w-full py-2.5 px-4 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white text-xs font-extrabold"
+                  >
+                    1. הוספת / הפחתת כמויות בלבד (נשאר נעול)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextOps = saveFridayOps({ ...ops, bakeryOrderStatus: 'draft' });
+                      setOps(nextOps);
+                      setBakeryEditWarnOpen(false);
+                      showToast('ההזמנה נפתחה מחדש למצב הכנה');
+                    }}
+                    className="w-full py-2.5 px-4 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-extrabold"
+                  >
+                    2. פתח מחדש למצב הכנת הזמנה
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBakeryEditWarnOpen(false)}
+                    className="w-full py-2 rounded-xl border border-[#E8D5BE] text-slate-600 text-xs font-bold"
+                  >
+                    ביטול
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* מודאל קומפקטי להוספת/הפחתת כמויות בלבד */}
+          {bakeryQuickQtyOpen && (
+            <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-3">
+              <div className="w-full max-w-md bg-white rounded-3xl border border-[#E8D5BE] p-4 space-y-3 shadow-xl max-h-[85vh] flex flex-col">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-sm font-extrabold text-slate-900">הוספת / הפחתת כמויות בהזמנת המאפייה</h4>
+                  <button
+                    type="button"
+                    onClick={() => setBakeryQuickQtyOpen(false)}
+                    className="text-slate-500 font-bold px-2"
+                  >
+                    ✕
+                  </button>
+                </div>
+                <div className="overflow-y-auto divide-y divide-[#F1E6D8] flex-1">
+                  {products
+                    .filter((p) => isBakeryOrderProduct(p))
+                    .map((p) => {
+                      const q = bakeryQuickQtyDraft[p.id] ?? 0;
+                      return (
+                        <div key={p.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                          <span className="font-bold text-slate-800">{p.name}</span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setBakeryQuickQtyDraft((prev) => ({
+                                  ...prev,
+                                  [p.id]: Math.max(0, (prev[p.id] ?? 0) - 1),
+                                }))
+                              }
+                              className="w-8 h-8 rounded-lg bg-slate-100 hover:bg-slate-200 font-extrabold"
+                            >
+                              -
+                            </button>
+                            <span className="w-10 text-center font-extrabold tabular-nums">{q}</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setBakeryQuickQtyDraft((prev) => ({
+                                  ...prev,
+                                  [p.id]: (prev[p.id] ?? 0) + 1,
+                                }))
+                              }
+                              className="w-8 h-8 rounded-lg bg-[#1E242B] text-white font-extrabold"
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleSaveBakeryQuickQty()}
+                  className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold"
+                >
+                  שמור ועדכן מלאי וכספים
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {step === 1 && !isBakeryLocked && (
+        <div className="space-y-3">
+          {/* כפתור נעילה ושליחה למאפייה */}
+          <div className="bg-white rounded-2xl border border-[#E8D5BE] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-bold text-slate-600">
+              סטטוס הזמנת מאפייה: <strong className="text-slate-900">בהכנה (טיוטה)</strong>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleLockAndSendBakeryOrder()}
+              className="px-3.5 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white text-xs font-extrabold"
+            >
+              🔒 נעל ושלח למאפייה
+            </button>
+          </div>
           {/* סרגל פעולה דביק בקו אחד: שמור | וואטסאפ | משיכת נתונים | הדפסה */}
           <div className="sticky top-0 z-20 bg-[#FAF6F0]/95 backdrop-blur-sm py-1.5 -mx-1 px-1 space-y-2">
             <div className="grid grid-cols-4 gap-1.5">

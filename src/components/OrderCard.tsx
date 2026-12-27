@@ -113,7 +113,29 @@ export function OrderCard({
   const [showChanges, setShowChanges] = useState(false);
   const [lateOverride, setLateOverride] = useState(Boolean(order.allow_late_override));
   const [togglingOverride, setTogglingOverride] = useState(false);
+  const [waSentAt, setWaSentAt] = useState<string | null>(order.whatsapp_sent_at || null);
   const isPastThursdayMidnight = isCustomerEditLocked(order.friday_date, false);
+
+  const toggleWhatsappSent = async (forceIso?: string | null) => {
+    const nextVal = forceIso !== undefined ? forceIso : waSentAt ? null : new Date().toISOString();
+    setWaSentAt(nextVal);
+    try {
+      await apiFetch(`/api/orders/${order.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ whatsapp_sent_at: nextVal }),
+      });
+    } catch {
+      // ignore
+    }
+  };
+
+  const formatWaTime = (iso: string) => {
+    try {
+      return new Date(iso).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' });
+    } catch {
+      return '';
+    }
+  };
   const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [confirmPermanentDeleteOpen, setConfirmPermanentDeleteOpen] = useState(false);
@@ -390,6 +412,27 @@ export function OrderCard({
                 {formatDeliveryDayBadge(order.delivery_date)}
               </span>
             )}
+            <div className="mt-1">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void toggleWhatsappSent();
+                }}
+                title="לחץ לסימון או ביטול חיווי שליחה בוואטסאפ"
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold border transition-colors ${
+                  waSentAt
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                    : 'bg-slate-50 border-slate-200 text-slate-400 hover:text-slate-600'
+                }`}
+              >
+                <span>
+                  {waSentAt
+                    ? `נשלח בוואטסאפ ✓ ${formatWaTime(waSentAt)}`
+                    : 'טרם נשלח בוואטסאפ'}
+                </span>
+              </button>
+            </div>
           </div>
 
           {/* סכום + תגית תשלום לחיצה הפותחת חלונית אישור תשלום */}
@@ -816,6 +859,7 @@ export function OrderCard({
               href={waUrl}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={() => void toggleWhatsappSent(new Date().toISOString())}
               className="min-h-[44px] px-3 rounded-xl bg-[#25D366]/15 hover:bg-[#25D366]/25 border border-[#25D366]/40 text-emerald-900 text-xs font-extrabold flex items-center justify-center gap-1 shrink-0 active:scale-[0.98]"
               title="שלח בוואטסאפ ללקוח"
             >

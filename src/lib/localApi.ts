@@ -3680,6 +3680,9 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       if (body.bundle_id !== undefined) ord.bundle_id = body.bundle_id ? String(body.bundle_id).trim() : null;
       if (body.bundle_name !== undefined) ord.bundle_name = body.bundle_name ? String(body.bundle_name).trim() : null;
       if (body.allow_late_override !== undefined) ord.allow_late_override = Boolean(body.allow_late_override);
+      if (body.whatsapp_sent_at !== undefined) {
+        ord.whatsapp_sent_at = body.whatsapp_sent_at ? String(body.whatsapp_sent_at) : null;
+      }
       if (body.order_type === 'customer' || body.order_type === 'special') {
         ord.order_type = body.order_type;
       }
