@@ -66,6 +66,7 @@ import { pushLocalStateToCloud } from '../lib/supabaseSync';
 import { computeBakeryLedger, computeFridayPnL, formatIsraeliWhatsAppPhone } from '../lib/accountingEngine';
 import { ReportExportBar } from '../components/ReportExportBar';
 import { BakeryLedgerModal } from '../components/BakeryLedgerModal';
+import { PnLDrilldownModal, type PnLDrilldownTrack } from '../components/PnLDrilldownModal';
 import type { AdminProduct, BakeryProfile, BusinessSettings, Order, Transaction, User } from '../types';
 
 const STEPS = [
@@ -258,6 +259,7 @@ export function CashAndWastePage() {
   const [bakeryQuickQtyOpen, setBakeryQuickQtyOpen] = useState(false);
   const [bakeryQuickQtyDraft, setBakeryQuickQtyDraft] = useState<Record<number, number>>({});
   const [bakeryLedgerOpen, setBakeryLedgerOpen] = useState(false);
+  const [pnlDrilldownTrack, setPnlDrilldownTrack] = useState<PnLDrilldownTrack | null>(null);
   const [addBakeryItemOpen, setAddBakeryItemOpen] = useState(false);
   const [addBakeryItemMode, setAddBakeryItemMode] = useState<'catalog' | 'manual'>('catalog');
   const [addCatalogProdId, setAddCatalogProdId] = useState('');
@@ -3381,31 +3383,61 @@ export function CashAndWastePage() {
           </div>
 
           <div className="bg-white rounded-2xl border border-[#E8D5BE] divide-y divide-[#F1E6D8] overflow-hidden text-sm tabular-nums">
-            <div className="px-4 py-2.5 flex items-center justify-between">
-              <span className="text-slate-600">
-                פדיון כולל
-                <span className="mt-0.5 block text-[10px] text-slate-400">
+            <button
+              type="button"
+              onClick={() => setPnlDrilldownTrack('revenue')}
+              className="w-full text-right px-4 py-3 flex items-center justify-between gap-2 hover:bg-emerald-50/50 transition-colors cursor-pointer"
+            >
+              <span className="text-slate-800 font-bold">
+                תקבולים (פדיון כולל)
+                <span className="mt-0.5 block text-[10px] font-semibold text-slate-400">
                   מזומן נטו {formatILS(netCashRevenue)} + דיגיטל {formatILS(digitalTotal)}
-                  {pnlSummary.prepaidWalletRevenue > 0 ? ` + מקדמות ${formatILS(pnlSummary.prepaidWalletRevenue)}` : ''}
-                  {pnlSummary.subsidizedRevenueEstimate > 0 ? ` + סבסודים ${formatILS(pnlSummary.subsidizedRevenueEstimate)}` : ''}
+                  {pnlSummary.prepaidWalletRevenue > 0 ? ` + הזמנות מראש ${formatILS(pnlSummary.prepaidWalletRevenue)}` : ''}
                 </span>
               </span>
-              <span className="font-extrabold text-emerald-700">{formatILS(pnlSummary.totalRevenue)}</span>
-            </div>
-            <div className="px-4 py-2.5 flex items-center justify-between">
-              <span className="text-slate-600">עלות סחורה שנמכרה</span>
+              <span className="inline-flex items-center gap-1.5 shrink-0">
+                <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded-md">
+                  לפירוט ועריכה ‹
+                </span>
+                <span className="font-extrabold text-emerald-700">{formatILS(pnlSummary.totalRevenue)}</span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setPnlDrilldownTrack('expenses')}
+              className="w-full text-right px-4 py-3 flex items-center justify-between gap-2 hover:bg-red-50/50 transition-colors cursor-pointer"
+            >
+              <span className="text-slate-800 font-bold">
+                הוצאות (עלות סחורה, פחת ותפעול)
+                <span className="mt-0.5 block text-[10px] font-semibold text-slate-400">
+                  סחורה {formatILS(pnlSummary.soldCogs)} + פחת {formatILS(pnlSummary.weightedWasteCost)} + קבועות {formatILS(pnlSummary.activeRecurringTotal)} + חד-פעמיות {formatILS(pnlSummary.oneTimeTotal)}
+                </span>
+              </span>
+              <span className="inline-flex items-center gap-1.5 shrink-0">
+                <span className="text-[10px] font-bold text-red-700 bg-red-50 border border-red-200 px-1.5 py-0.5 rounded-md">
+                  לפירוט ועריכה ‹
+                </span>
+                <span className="font-extrabold text-red-700">
+                  -{formatILS(round2(pnlSummary.soldCogs + pnlSummary.weightedWasteCost + pnlSummary.activeRecurringTotal + pnlSummary.oneTimeTotal))}
+                </span>
+              </span>
+            </button>
+
+            <div className="px-4 py-2 flex items-center justify-between text-xs text-slate-600 bg-[#FDFBF7]">
+              <span>עלות סחורה שנמכרה</span>
               <span className="font-bold text-slate-900">-{formatILS(pnlSummary.soldCogs)}</span>
             </div>
-            <div className="px-4 py-2.5 flex items-center justify-between">
-              <span className="text-slate-600">עלות פחת משוקללת</span>
+            <div className="px-4 py-2 flex items-center justify-between text-xs text-slate-600 bg-[#FDFBF7]">
+              <span>עלות פחת משוקללת</span>
               <span className="font-bold text-red-700">-{formatILS(pnlSummary.weightedWasteCost)}</span>
             </div>
-            <div className="px-4 py-2.5 flex items-center justify-between">
-              <span className="text-slate-600">הוצאות קבועות מתחדשות</span>
+            <div className="px-4 py-2 flex items-center justify-between text-xs text-slate-600 bg-[#FDFBF7]">
+              <span>הוצאות קבועות מתחדשות</span>
               <span className="font-bold text-slate-900">-{formatILS(pnlSummary.activeRecurringTotal)}</span>
             </div>
-            <div className="px-4 py-2.5 flex items-center justify-between">
-              <span className="text-slate-600">הוצאות חד-פעמיות ליום זה</span>
+            <div className="px-4 py-2 flex items-center justify-between text-xs text-slate-600 bg-[#FDFBF7]">
+              <span>הוצאות חד-פעמיות ליום זה</span>
               <span className="font-bold text-slate-900">-{formatILS(pnlSummary.oneTimeTotal)}</span>
             </div>
             <div className="px-4 py-3.5 bg-[#FAF6F0] flex items-center justify-between">
@@ -4371,7 +4403,27 @@ export function CashAndWastePage() {
           setFridayDate(fri);
           setStep(1);
         }}
-        onDataChanged={() => void loadData()}
+        onDataChanged={() => void loadData(true)}
+      />
+      <PnLDrilldownModal
+        open={pnlDrilldownTrack !== null}
+        onClose={() => setPnlDrilldownTrack(null)}
+        track={pnlDrilldownTrack || 'revenue'}
+        fridayDate={fridayDate}
+        onNavigateStep={(s) => {
+          setPnlDrilldownTrack(null);
+          setStep(s);
+        }}
+        onOpenBakeryLedger={() => {
+          setPnlDrilldownTrack(null);
+          setBakeryLedgerOpen(true);
+        }}
+        onDataChanged={() => {
+          setOps(loadFridayOps(fridayDate));
+          setRegister(loadFridayCashRegister(fridayDate));
+          setRecurringExpenses(loadRecurringWeeklyExpenses());
+          void loadData(true);
+        }}
       />
     </div>
   );

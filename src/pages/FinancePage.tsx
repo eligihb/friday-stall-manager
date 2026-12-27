@@ -26,6 +26,7 @@ import {
 import { downloadCsv } from '../lib/csvExport';
 import { ReportExportBar } from '../components/ReportExportBar';
 import { BakeryLedgerModal } from '../components/BakeryLedgerModal';
+import { PnLDrilldownModal, type PnLDrilldownTrack } from '../components/PnLDrilldownModal';
 import { useFriday } from '../context/FridayContext';
 import { useContactDrawer } from '../context/ContactDrawerContext';
 import { loadAllCashRegisters } from '../lib/cashRegisterStore';
@@ -140,6 +141,7 @@ export function FinancePage() {
   const [deleteTxId, setDeleteTxId] = useState<number | null>(null);
   const [deleteFixedId, setDeleteFixedId] = useState<number | null>(null);
   const [bakeryLedgerOpen, setBakeryLedgerOpen] = useState(false);
+  const [pnlDrilldownTrack, setPnlDrilldownTrack] = useState<PnLDrilldownTrack | null>(null);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -733,22 +735,31 @@ export function FinancePage() {
 
       {/* 5 כרטיסי סיכום בראש דף הכספים + השוואה אוטומטית לתקופה הקודמת */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 tabular-nums">
-        {/* 1. הכנסות (פדיון מכירות) */}
-        <div className="bg-white rounded-2xl border border-[#E8D5BE] p-4 shadow-soft space-y-2">
+        {/* 1. הכנסות (פדיון מכירות) — לחיץ לפירוט ועריכה */}
+        <button
+          type="button"
+          onClick={() => setPnlDrilldownTrack('revenue')}
+          className="text-right bg-white rounded-2xl border border-[#E8D5BE] hover:border-emerald-400 hover:bg-emerald-50/30 p-4 shadow-soft space-y-2 transition-colors cursor-pointer"
+        >
           <div className="flex items-center justify-between gap-1">
-            <span className="text-xs font-extrabold text-slate-600">הכנסות (פדיון מכירות)</span>
+            <span className="text-xs font-extrabold text-slate-600">תקבולים (פדיון מכירות)</span>
             {renderComparisonBadge(currentMetrics.revenue, prevMetrics.revenue)}
           </div>
           <div className="text-2xl font-extrabold text-emerald-700">
             {formatILS(currentMetrics.revenue)}
           </div>
-          <div className="text-[11px] text-slate-400">
-            קודם: {formatILS(prevMetrics.revenue)}
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="text-slate-400">קודם: {formatILS(prevMetrics.revenue)}</span>
+            <span className="font-bold text-emerald-700">לפירוט ועריכה ‹</span>
           </div>
-        </div>
+        </button>
 
-        {/* 2. הוצאות (כולל פחת אבוד) */}
-        <div className="bg-white rounded-2xl border border-[#E8D5BE] p-4 shadow-soft space-y-2">
+        {/* 2. הוצאות (כולל פחת אבוד) — לחיץ לפירוט ועריכה */}
+        <button
+          type="button"
+          onClick={() => setPnlDrilldownTrack('expenses')}
+          className="text-right bg-white rounded-2xl border border-[#E8D5BE] hover:border-red-400 hover:bg-red-50/30 p-4 shadow-soft space-y-2 transition-colors cursor-pointer"
+        >
           <div className="flex items-center justify-between gap-1">
             <span className="text-xs font-extrabold text-slate-600">הוצאות (כולל פחת)</span>
             {renderComparisonBadge(currentMetrics.expenses, prevMetrics.expenses, true)}
@@ -756,10 +767,11 @@ export function FinancePage() {
           <div className="text-2xl font-extrabold text-red-600">
             {formatILS(currentMetrics.expenses)}
           </div>
-          <div className="text-[11px] text-slate-400">
-            קודם: {formatILS(prevMetrics.expenses)}
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="text-slate-400">קודם: {formatILS(prevMetrics.expenses)}</span>
+            <span className="font-bold text-red-700">לפירוט ועריכה ‹</span>
           </div>
-        </div>
+        </button>
 
         {/* 3. רווח נקי בפועל */}
         <div
@@ -1404,6 +1416,17 @@ export function FinancePage() {
       <BakeryLedgerModal
         open={bakeryLedgerOpen}
         onClose={() => setBakeryLedgerOpen(false)}
+        onDataChanged={() => void loadAll()}
+      />
+      <PnLDrilldownModal
+        open={pnlDrilldownTrack !== null}
+        onClose={() => setPnlDrilldownTrack(null)}
+        track={pnlDrilldownTrack || 'revenue'}
+        fridayDate={globalFriday}
+        onOpenBakeryLedger={() => {
+          setPnlDrilldownTrack(null);
+          setBakeryLedgerOpen(true);
+        }}
         onDataChanged={() => void loadAll()}
       />
     </div>
