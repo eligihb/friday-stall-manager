@@ -22,6 +22,8 @@ import {
   ORDER_STATUS_LABELS,
   ORDER_TYPE_LABELS,
 } from '../lib/format';
+import { isCustomerEditLocked } from '../lib/orderLifecycle';
+import { apiFetch } from '../lib/api';
 import { buildCustomerPortalUrl, buildWhatsAppShareUrl, formatOrderWhatsApp } from '../lib/whatsappFormat';
 import { getOrderPaymentMeta } from '../lib/paymentMeta';
 import { useContactDrawer } from '../context/ContactDrawerContext';
@@ -107,6 +109,9 @@ export function OrderCard({
   const [copiedLink, setCopiedLink] = useState(false);
   const [approvedNotice, setApprovedNotice] = useState(false);
   const [showChanges, setShowChanges] = useState(false);
+  const [lateOverride, setLateOverride] = useState(Boolean(order.allow_late_override));
+  const [togglingOverride, setTogglingOverride] = useState(false);
+  const isPastThursdayMidnight = isCustomerEditLocked(order.friday_date, false);
   const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [confirmPermanentDeleteOpen, setConfirmPermanentDeleteOpen] = useState(false);
@@ -704,6 +709,39 @@ export function OrderCard({
                 <span>החזר שלב</span>
               </button>
             )}
+          </div>
+        )}
+
+        {/* אישור חריג למנהל: פתיחת עריכה/ביטול ללקוח גם לאחר חמישי בחצות */}
+        {!isInactiveOrder && isPastThursdayMidnight && order.status !== 'delivered' && (
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px]">
+            <span className="font-bold text-slate-600">
+              {lateOverride ? '🔓 אישור חריג פתוח ללקוח' : '🔒 נעול ללקוח (אחרי חמישי בחצות)'}
+            </span>
+            <button
+              type="button"
+              disabled={togglingOverride}
+              onClick={async () => {
+                setTogglingOverride(true);
+                const nextVal = !lateOverride;
+                try {
+                  await apiFetch(`/api/orders/${order.id}`, {
+                    method: 'PUT',
+                    body: JSON.stringify({ allow_late_override: nextVal }),
+                  });
+                  setLateOverride(nextVal);
+                } finally {
+                  setTogglingOverride(false);
+                }
+              }}
+              className={`px-2.5 py-1 rounded-lg font-extrabold transition-colors disabled:opacity-50 ${
+                lateOverride
+                  ? 'bg-emerald-100 text-emerald-900 border border-emerald-300 hover:bg-emerald-200'
+                  : 'bg-[#1E242B] text-white hover:bg-slate-800'
+              }`}
+            >
+              {lateOverride ? 'נעל חזרה' : 'אישור חריג (פתח לעריכה/ביטול)'}
+            </button>
           </div>
         )}
 

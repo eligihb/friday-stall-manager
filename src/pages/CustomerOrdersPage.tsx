@@ -26,6 +26,7 @@ import { OrderCard } from '../components/OrderCard';
 import { BottomSheet } from '../components/BottomSheet';
 import { QuickPaymentSheet } from '../components/QuickPaymentSheet';
 import { QuickAdminOrderModal } from '../components/QuickAdminOrderModal';
+import { BundleOrdersModal, type OrderBundleGroup } from '../components/BundleOrdersModal';
 import type {
   AdminProduct,
   BusinessSettings,
@@ -87,6 +88,7 @@ export function CustomerOrdersPage() {
     return '';
   });
   const [viewOrder, setViewOrder] = useState<Order | null>(null);
+  const [activeBundleKey, setActiveBundleKey] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'list' | 'cards'>('list');
   const [quickAdminOpen, setQuickAdminOpen] = useState(false);
   const [quickAdminPresetCustomer, setQuickAdminPresetCustomer] = useState<User | null>(null);
@@ -1042,24 +1044,162 @@ export function CustomerOrdersPage() {
           <div className="bg-white rounded-2xl p-10 text-center text-slate-500 border border-[#E8D5BE]">
             לא נמצאו הזמנות לפי הסינון הנבחר.
           </div>
-        ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
-            {filteredOrders.map((o) => (
-              <OrderCard
-                key={o.id}
-                order={o}
-                bizSettings={bizSettings}
-                showFridayDate={!fridayDate || quickFilter === 'deleted'}
+        ) : (() => {
+          // קיבוץ הזמנות באותו אגד (bundle_id או מארזי משלם מסובסד באותו שישי) לכרטיס אגד אחד נקי
+          const bundleBuckets = new Map<string, Order[]>();
+          const getBucketKey = (o: Order): string | null => {
+            if (o.status === 'cancelled' || o.status === 'deleted_by_vendor') return null;
+            if (o.bundle_id) return `b:${o.bundle_id}`;
+            if (o.order_type === 'charity' && (o.payer_id || o.payer_name)) {
+              return `c:${o.friday_date}:${o.payer_id || o.payer_name}`;
+            }
+            return null;
+          };
+          for (const o of filteredOrders) {
+            const k = getBucketKey(o);
+            if (!k) continue;
+            const list = bundleBuckets.get(k) || [];
+            list.push(o);
+            bundleBuckets.set(k, list);
+          }
+
+          const renderedBundles = new Set<string>();
+          const bundleMap = new Map<string, OrderBundleGroup>();
+          const cardsToRender: Array<
+            { type: 'single'; order: Order } | { type: 'bundle'; group: OrderBundleGroup }
+          > = [];
+
+          for (const o of filteredOrders) {
+            const k = getBucketKey(o);
+            const bucket = k ? bundleBuckets.get(k) : undefined;
+            if (k && bucket && bucket.length >= 2) {
+              if (renderedBundles.has(k)) continue;
+              renderedBundles.add(k);
+              const totalAmt = bucket.reduce((sum, item) => {
+                if (item.order_type === 'charity') {
+                  const subAmt =
+                    item.total_subsidy_amount ??
+                    (item.items || []).reduce(
+                      (s, it) => s + it.quantity * (it.cost_price_snapshot ?? it.unit_price_snapshot),
+                      0
+                    );
+                  return sum + subAmt;
+                }
+                return sum + computeEffectiveOrderTotal(item);
+              }, 0);
+              const deliveredCount = bucket.filter((x) => x.status === 'delivered').length;
+              const first = bucket[0];
+              const group: OrderBundleGroup = {
+                bundleKey: k,
+                bundleName:
+                  first.bundle_name ||
+                  (first.payer_name ? `אגד מארזים — ${first.payer_name}` : 'אגד הזמנות'),
+                payerName: first.payer_name || first.user_name || 'משלם מרוכז',
+                fridayDate: first.friday_date,
+                orders: bucket,
+                totalAmount: Math.round(totalAmt * 100) / 100,
+                deliveredCount,
+              };
+              bundleMap.set(k, group);
+              cardsToRender.push({ type: 'bundle', group });
+            } else {
+              cardsToRender.push({ type: 'single', order: o });
+            }
+          }
+
+          const openBundle = activeBundleKey ? bundleMap.get(activeBundleKey) || null : null;
+
+          return (
+            <>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+                {cardsToRender.map((entry) => {
+                  if (entry.type === 'single') {
+                    const o = entry.order;
+                    return (
+                      <OrderCard
+                        key={o.id}
+                        order={o}
+                        bizSettings={bizSettings}
+                        showFridayDate={!fridayDate || quickFilter === 'deleted'}
+                        onCycleStatus={handleCycleStatus}
+                        onQuickPay={(ord) => setPayOrder(ord)}
+                        onEdit={openEditModal}
+                        onDelete={handleDelete}
+                        onPermanentDelete={handlePermanentDelete}
+                        onOpenLedger={openCustomerLedger}
+                      />
+                    );
+                  }
+                  const g = entry.group;
+                  const pct = Math.round((g.deliveredCount / Math.max(1, g.orders.length)) * 100);
+                  const allDone = g.deliveredCount === g.orders.length;
+                  return (
+                    <button
+                      key={g.bundleKey}
+                      type="button"
+                      onClick={() => setActiveBundleKey(g.bundleKey)}
+                      className={`text-right rounded-2xl border-2 p-4 bg-white shadow-sm hover:shadow-md transition-all space-y-2.5 ${
+                        allDone ? 'border-emerald-300' : 'border-purple-300'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="px-2 py-0.5 rounded-full bg-purple-100 text-purple-900 text-[10px] font-extrabold">
+                              אגד הזמנות · {g.orders.length} מארזים
+                            </span>
+                            <span className="text-[11px] font-bold text-slate-500">
+                              {formatFridayLabel(g.fridayDate)}
+                            </span>
+                          </div>
+                          <div className="font-extrabold text-base text-slate-900 mt-1 truncate">
+                            {g.bundleName}
+                          </div>
+                          <div className="text-xs text-slate-500">משלם: {g.payerName}</div>
+                        </div>
+                        <div className="text-left shrink-0 tabular-nums">
+                          <div className="text-base font-extrabold text-slate-900">
+                            {formatILS(g.totalAmount)}
+                          </div>
+                          <div className="text-[11px] font-bold text-emerald-700">
+                            נמסרו {g.deliveredCount}/{g.orders.length}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all ${
+                              allDone ? 'bg-emerald-500' : 'bg-purple-600'
+                            }`}
+                            style={{ width: `${Math.max(8, pct)}%` }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
+                          <span>לחץ לפתיחת כל תתי-ההזמנות באגד</span>
+                          <span className="tabular-nums">{pct}%</span>
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <BundleOrdersModal
+                bundle={openBundle}
+                onClose={() => setActiveBundleKey(null)}
                 onCycleStatus={handleCycleStatus}
-                onQuickPay={(ord) => setPayOrder(ord)}
-                onEdit={openEditModal}
-                onDelete={handleDelete}
-                onPermanentDelete={handlePermanentDelete}
-                onOpenLedger={openCustomerLedger}
+                onEditOrder={openEditModal}
+                onMarkAllDelivered={async (ordsToDeliver) => {
+                  for (const ord of ordsToDeliver) {
+                    await handleCycleStatus(ord, 'delivered');
+                  }
+                }}
               />
-            ))}
-          </div>
-        )
+            </>
+          );
+        })()
       ) : (
         <div className="bg-white rounded-2xl border border-[#E8D5BE] overflow-hidden">
           <div className="px-3.5 py-2 bg-[#FAF6F0] border-b border-[#E8D5BE] flex items-center justify-between text-xs font-bold text-slate-600 tabular-nums">

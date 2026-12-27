@@ -25,6 +25,7 @@ import {
   isOrderPrepayPendingVerification,
   ORDER_STATUS_LABELS,
 } from '../lib/format';
+import { CUSTOMER_LOCKED_MESSAGE } from '../lib/orderLifecycle';
 import {
   buildWhatsAppShareUrl,
   formatCancelRequestWhatsApp,
@@ -413,7 +414,11 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
               const effectiveTotal = computeEffectiveOrderTotal(focusedOrder);
               const unpaid = Math.max(0, effectiveTotal - focusedOrder.paid_amount);
               const payBadge = getPaymentBadge({ ...focusedOrder, total_amount: effectiveTotal });
-              const canStillCancel = isBeforeFridayCancelCutoff(focusedOrder.friday_date);
+              const canStillCancel = isBeforeFridayCancelCutoff(
+                focusedOrder.friday_date,
+                new Date(),
+                Boolean(focusedOrder.allow_late_override)
+              );
               const isCancelledOrDeleted =
                 focusedOrder.status === 'cancelled' || focusedOrder.status === 'deleted_by_vendor';
               const isCancelableStatus =
@@ -567,7 +572,7 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
                       />
                     )}
 
-                  {/* אפשרויות עריכה וביטול הזמנה (עד שישי 06:00 בלבד, כל עוד ההזמנה אינה נמסרה) */}
+                  {/* אפשרויות עריכה וביטול הזמנה (עד חמישי 23:59 בלבד, אלא אם המנהל פתח אישור חריג) */}
                   {isCancelableStatus && (
                     <div className="pt-2 border-t border-[#F3E9DC] space-y-2">
                       {canStillCancel ? (
@@ -594,9 +599,7 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
                         <div className="p-3.5 rounded-2xl bg-slate-100 border border-slate-200 space-y-2.5 text-center">
                           <div className="text-slate-700 text-xs font-bold flex items-center justify-center gap-1.5">
                             <Lock className="w-4 h-4 shrink-0 text-slate-500" />
-                            <span>
-                              המועד לעריכה או ביטול עצמי הסתיים (יום שישי בשעה 06:00 בבוקר)
-                            </span>
+                            <span>{CUSTOMER_LOCKED_MESSAGE}</span>
                           </div>
                           <a
                             href={buildWhatsAppShareUrl(

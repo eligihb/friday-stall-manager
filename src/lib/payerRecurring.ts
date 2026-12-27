@@ -34,6 +34,14 @@ export interface PayerRecurringPackage {
   startFriday: string;
   /** רשימת ימי שישי שכבר אושרו והוכנסו לייצור ולכרטסת */
   approvedFridays: string[];
+  /** רשימת ימי שישי שדולגו במפת התאריכים (בלי לשבור את הסדרה) */
+  skippedFridays?: string[];
+  /** תתי-מארזים נוספים באותו אגד עם תכולה שונה (למשל 2 משפחות בנוסף ל-10 מארזי כולל) */
+  extraSubPackages?: Array<{
+    id: string;
+    title: string;
+    items: PayerPackageItem[];
+  }>;
   isActive: boolean;
   notes?: string;
   updatedAt: string;
@@ -41,8 +49,8 @@ export interface PayerRecurringPackage {
 
 export const PRICING_MODE_LABELS: Record<DefaultPricingMode, string> = {
   regular: 'מחיר רגיל',
-  cost: 'מחיר עלות (ללא רווח)',
-  custom: 'מחיר מותאם',
+  cost: 'מסובסד — מחיר עלות',
+  custom: 'מסובסד — מחיר מותאם',
 };
 
 /** שורת כותרת/פתיחה (לא שם אדם) — למשל "ואלה שמות האנשים..." / "להלן השמות:" */

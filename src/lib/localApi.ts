@@ -19,6 +19,7 @@ import type {
   UserRole,
 } from '../types';
 import { getActiveWeekRange, getNextFridayISO, isBeforeFridayCancelCutoff } from './format';
+import { CUSTOMER_LOCKED_MESSAGE, isOrderBillableInLedger } from './orderLifecycle';
 import { getFridayPricingStatus } from './pricingCutoff';
 import { isTrayAllowedForProduct } from './storefrontConfig';
 import { loadImportedOrdersBackup, removeImportedOrderBackup } from './orderLinkCodec';
@@ -2052,8 +2053,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     if (order.status === 'cancelled') {
       return { ok: true, order } as T;
     }
-    if (!isBeforeFridayCancelCutoff(order.friday_date)) {
-      throwErr('המועד לעריכה או ביטול עצמי הסתיים (יום שישי ב-06:00 בבוקר)', 400);
+    if (!isBeforeFridayCancelCutoff(order.friday_date, new Date(), Boolean(order.allow_late_override))) {
+      throwErr(CUSTOMER_LOCKED_MESSAGE, 400);
     }
     if (body.direct_cancel !== false) {
       order.pre_cancel_total = order.total_amount;
@@ -2413,8 +2414,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       : null;
 
     if (existingToReplace) {
-      if (!isBeforeFridayCancelCutoff(existingToReplace.friday_date)) {
-        throwErr('המועד לעריכה עצמית הסתיים (יום שישי ב-06:00 בבוקר)', 400);
+      if (!isBeforeFridayCancelCutoff(existingToReplace.friday_date, new Date(), Boolean(existingToReplace.allow_late_override))) {
+        throwErr(CUSTOMER_LOCKED_MESSAGE, 400);
       }
       // שמירת צילום מצב הפריטים והסכום שלפני עריכת הלקוח לצורך כפתור "הצג שינויים" אצל המוכר
       const prevItemsSnapshot = db.order_items
@@ -3424,6 +3425,9 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       special_event_label: specialEventLabel,
       source: body.source === 'auto' || me.role === 'supplier' ? 'auto' : 'manual',
       recurring_template_id: recurringTplId,
+      ...(body.bundle_id !== undefined ? { bundle_id: body.bundle_id ? String(body.bundle_id).trim() : null } : {}),
+      ...(body.bundle_name !== undefined ? { bundle_name: body.bundle_name ? String(body.bundle_name).trim() : null } : {}),
+      ...(body.allow_late_override !== undefined ? { allow_late_override: Boolean(body.allow_late_override) } : {}),
       ...(body.payer_id !== undefined ? { payer_id: resolvedPayerId } : {}),
       ...(body.payer_name !== undefined ? { payer_name: String(body.payer_name || '').trim() || null } : {}),
       delivery_fee,
@@ -3659,6 +3663,9 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       if (body.notes !== undefined) ord.notes = String(body.notes).trim();
       if (body.payer_id !== undefined) ord.payer_id = body.payer_id ? Number(body.payer_id) : null;
       if (body.payer_name !== undefined) ord.payer_name = String(body.payer_name || '').trim() || null;
+      if (body.bundle_id !== undefined) ord.bundle_id = body.bundle_id ? String(body.bundle_id).trim() : null;
+      if (body.bundle_name !== undefined) ord.bundle_name = body.bundle_name ? String(body.bundle_name).trim() : null;
+      if (body.allow_late_override !== undefined) ord.allow_late_override = Boolean(body.allow_late_override);
       if (body.order_type === 'customer' || body.order_type === 'special') {
         ord.order_type = body.order_type;
       }
@@ -3900,11 +3907,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     const isYairSharafi = /יאיר\s*שרפי|שרפי\s*יאיר/.test(uNameNorm);
     const subEntityMap = new Map((db.subsidized_entities || []).map((e) => [e.id, e]));
     const activeUserOrders = db.orders.filter((o) => {
-      if (
-        o.status === 'cancelled' ||
-        o.status === 'deleted_by_vendor' ||
-        o.status === 'awaiting_approval'
-      ) {
+      if (!isOrderBillableInLedger(o)) {
         return false;
       }
       if (Number(o.user_id) === Number(uid)) return true;

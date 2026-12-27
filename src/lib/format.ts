@@ -104,11 +104,18 @@ export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
 };
 
 /**
- * Returns true if cancellation is still allowed (strictly before 06:00 AM on the order's Friday).
+ * Returns true if customer edit/cancellation is still allowed:
+ * strictly before Friday 00:00 (i.e. up to Thursday 23:59), unless admin granted allowLateOverride.
  */
-export function isBeforeFridayCancelCutoff(fridayDate: string, now = new Date()): boolean {
+export function isBeforeFridayCancelCutoff(
+  fridayDate: string,
+  now = new Date(),
+  allowLateOverride = false
+): boolean {
+  if (allowLateOverride) return true;
   if (!fridayDate || !/^\d{4}-\d{2}-\d{2}$/.test(fridayDate)) return false;
-  const cutoff = new Date(`${fridayDate}T06:00:00`);
+  const [y, m, d] = fridayDate.split('-').map(Number);
+  const cutoff = new Date(y, (m || 1) - 1, d || 1, 0, 0, 0, 0);
   if (Number.isNaN(cutoff.getTime())) return false;
   return now.getTime() < cutoff.getTime();
 }

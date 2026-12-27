@@ -156,6 +156,11 @@ export interface Order {
   special_event_label?: string | null;
   source?: OrderSource;
   recurring_template_id?: string | null;
+  /** אגד הזמנות (הזמנה מפוצלת): מזהה ושם משותף לכל תתי-ההזמנות באגד */
+  bundle_id?: string | null;
+  bundle_name?: string | null;
+  /** אישור חריג מהמנהל לפתוח עריכה/ביטול ללקוח גם לאחר חמישי בחצות */
+  allow_late_override?: boolean;
   delivery_fee: number;
   credit_discount: number;
   fixed_discount?: number;

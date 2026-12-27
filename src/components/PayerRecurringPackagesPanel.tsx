@@ -27,6 +27,11 @@ import {
   type PayerRecurringPackage,
   type RecurrenceDurationUnit,
 } from '../lib/payerRecurring';
+import {
+  generateFridaySeries,
+  getOccurrenceLifecycleStatus,
+  OCCURRENCE_STATUS_LABELS,
+} from '../lib/orderLifecycle';
 import { FridaySelector } from './FridaySelector';
 import type { AdminProduct, DefaultPricingMode, Order, User } from '../types';
 
@@ -230,10 +235,13 @@ export function PayerRecurringPackagesPanel({
     [formItems, pricingMode, effectiveFormCount, activePayer, products]
   );
 
-  // תבניות הממתינות לאישור ידני לשישי הנבחר
+  const [expandedDateMapId, setExpandedDateMapId] = useState<string | null>(null);
+
+  // תבניות הממתינות לאישור ידני לשישי הנבחר (לא כולל ימי שישי שדולגו)
   const pendingForSelectedFriday = useMemo(() => {
     return payerTemplates.filter((tpl) => {
       if (!isFridayCoveredByTemplate(tpl, selectedFriday)) return false;
+      if ((tpl.skippedFridays || []).includes(selectedFriday)) return false;
       if ((tpl.approvedFridays || []).includes(selectedFriday)) return false;
       // בדיקה אם כבר קיימת הזמנה פעילה מאושרת לאותה תבנית בשישי זה
       const alreadyCreated = allOrders.some(
@@ -297,6 +305,11 @@ export function PayerRecurringPackagesPanel({
 
     let created = 0;
     const pricingLabel = PRICING_MODE_LABELS[tpl.pricingMode] || 'מחיר רגיל';
+    const extraSubs = tpl.extraSubPackages || [];
+    const isBundle = tpl.kind === 'multi' || extraSubs.length > 0;
+    const bundleId = isBundle ? `bundle:${tpl.id}:${targetFriday}` : null;
+    const bundleName = isBundle ? tpl.title : null;
+
     for (let i = 0; i < recipients.length; i++) {
       const recName = recipients[i];
       const recId = `pr2:${tpl.id}:${targetFriday}:${i + 1}`;
@@ -311,11 +324,49 @@ export function PayerRecurringPackagesPanel({
           payer_name: payerName,
           recipient_name: recName,
           recurring_template_id: recId,
+          bundle_id: bundleId,
+          bundle_name: bundleName,
           status: 'pending',
           notes: [tpl.notes?.trim(), `משלם: ${payerName} · ${pricingLabel}`]
             .filter(Boolean)
             .join(' | '),
           items: apiItems,
+        }),
+      });
+      created += 1;
+    }
+
+    // תתי-מארזים נוספים באותו אגד (עם תכולה שונה, למשל 2 משפחות)
+    for (let j = 0; j < extraSubs.length; j++) {
+      const sub = extraSubs[j];
+      const subItems = (sub.items || [])
+        .filter((it) => it.quantity > 0)
+        .map((it) => {
+          const prod = products.find((p) => p.id === it.productId);
+          const unitPrice = prod
+            ? resolvePackageUnitPrice(prod, tpl.pricingMode, payerUser?.custom_prices, it.customUnitPrice)
+            : it.customUnitPrice ?? 0;
+          return { product_id: it.productId, quantity: it.quantity, unit_price: unitPrice };
+        });
+      if (subItems.length === 0) continue;
+      await apiFetch('/api/orders', {
+        method: 'POST',
+        body: JSON.stringify({
+          friday_date: targetFriday,
+          order_type: payerUser?.role === 'supplier' ? 'supplier' : 'customer',
+          price_tier: payerUser?.role === 'supplier' ? 'supplier_price' : 'preorder_price',
+          user_id: payerId,
+          payer_id: payerId,
+          payer_name: payerName,
+          recipient_name: sub.title.trim() || `${tpl.title} — נוסף ${j + 1}`,
+          recurring_template_id: `pr2:${tpl.id}:${targetFriday}:extra:${sub.id}`,
+          bundle_id: bundleId,
+          bundle_name: bundleName,
+          status: 'pending',
+          notes: [tpl.notes?.trim(), `משלם: ${payerName} · ${pricingLabel}`]
+            .filter(Boolean)
+            .join(' | '),
+          items: subItems,
         }),
       });
       created += 1;
@@ -452,6 +503,45 @@ export function PayerRecurringPackagesPanel({
       );
     } catch (err) {
       onError?.(err instanceof Error ? err.message : 'שגיאה באישור הגורף');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleSkipFriday = (tplId: string, friIso: string) => {
+    const nextList = templates.map((t) => {
+      if (t.id !== tplId) return t;
+      const curr = t.skippedFridays || [];
+      const nextSkipped = curr.includes(friIso)
+        ? curr.filter((d) => d !== friIso)
+        : [...curr, friIso];
+      return { ...t, skippedFridays: nextSkipped, updatedAt: new Date().toISOString() };
+    });
+    setTemplates(nextList);
+    savePayerRecurringPackages(nextList, true);
+  };
+
+  const handleActivateFridayNow = async (tpl: PayerRecurringPackage, friIso: string) => {
+    setBusy(true);
+    try {
+      const created = await materializeTemplateForFriday(tpl, friIso);
+      const nextList = templates.map((t) =>
+        t.id === tpl.id
+          ? {
+              ...t,
+              skippedFridays: (t.skippedFridays || []).filter((d) => d !== friIso),
+              approvedFridays: Array.from(new Set([...(t.approvedFridays || []), friIso])),
+              updatedAt: new Date().toISOString(),
+            }
+          : t
+      );
+      setTemplates(nextList);
+      savePayerRecurringPackages(nextList, true);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+      await onRefresh();
+      onToast?.(`✓ הופעלו ${created} הזמנות באגד ל-${formatShortFriday(friIso)} (חיוב בכרטסת עם מסירה או שישי 06:00)`);
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : 'שגיאה בהפעלת השישי');
     } finally {
       setBusy(false);
     }
@@ -1030,6 +1120,101 @@ export function PayerRecurringPackagesPanel({
                     </button>
                   </div>
                 </div>
+
+                {/* מפת תאריכי שישי של הסדרה (עתידית / פעילה / נמסרה / דולגה) + דלג/החזר/הפעל עכשיו */}
+                {tpl.isRecurring && (() => {
+                  const seriesDates = generateFridaySeries(
+                    tpl.startFriday,
+                    tpl.durationValue,
+                    tpl.durationUnit
+                  );
+                  const isMapOpen = expandedDateMapId === tpl.id;
+                  return (
+                    <div className="pt-2 border-t border-[#EFE4D6] space-y-2">
+                      <button
+                        type="button"
+                        onClick={() => setExpandedDateMapId(isMapOpen ? null : tpl.id)}
+                        className="text-[11px] font-extrabold text-[#C85A17] hover:underline"
+                      >
+                        {isMapOpen
+                          ? `הסתר מפת תאריכי שישי (${seriesDates.length})`
+                          : `הצג מפת תאריכי שישי (${seriesDates.length} תאריכים בסדרה)`}
+                      </button>
+
+                      {isMapOpen && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          {seriesDates.map((friIso) => {
+                            const isSkipped = (tpl.skippedFridays || []).includes(friIso);
+                            const isManuallyActivated = (tpl.approvedFridays || []).includes(friIso);
+                            const matchingOrders = allOrders.filter(
+                              (o) =>
+                                o.friday_date === friIso &&
+                                o.status !== 'cancelled' &&
+                                o.status !== 'deleted_by_vendor' &&
+                                (String(o.recurring_template_id || '').startsWith(`pr2:${tpl.id}:`) ||
+                                  o.bundle_id === `bundle:${tpl.id}:${friIso}`)
+                            );
+                            const isDelivered =
+                              matchingOrders.length > 0 &&
+                              matchingOrders.every((o) => o.status === 'delivered');
+                            const occStatus = getOccurrenceLifecycleStatus(friIso, {
+                              isSkipped,
+                              isDelivered,
+                              isManuallyActivated: isManuallyActivated || matchingOrders.length > 0,
+                            });
+                            const badgeCls =
+                              occStatus === 'delivered'
+                                ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                                : occStatus === 'active'
+                                ? 'bg-blue-100 text-blue-800 border-blue-200'
+                                : occStatus === 'skipped'
+                                ? 'bg-slate-200 text-slate-600 border-slate-300 line-through'
+                                : 'bg-amber-50 text-amber-900 border-amber-200';
+
+                            return (
+                              <div
+                                key={friIso}
+                                className="px-2.5 py-1.5 rounded-xl bg-white border border-[#E8D5BE] flex items-center justify-between gap-2 text-[11px]"
+                              >
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="font-extrabold text-slate-800 tabular-nums">
+                                    {formatShortFriday(friIso)}
+                                  </span>
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold border ${badgeCls}`}
+                                  >
+                                    {OCCURRENCE_STATUS_LABELS[occStatus]}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {!isSkipped && !isDelivered && matchingOrders.length === 0 && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => void handleActivateFridayNow(tpl, friIso)}
+                                      className="px-2 py-0.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-extrabold disabled:opacity-50"
+                                    >
+                                      הפעל עכשיו
+                                    </button>
+                                  )}
+                                  {!isDelivered && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleToggleSkipFriday(tpl.id, friIso)}
+                                      className="px-2 py-0.5 rounded-lg border border-[#E8D5BE] bg-[#FAF6F0] hover:bg-[#F3E9DC] text-slate-700 text-[10px] font-bold"
+                                    >
+                                      {isSkipped ? 'החזר' : 'דלג'}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             );
           })}

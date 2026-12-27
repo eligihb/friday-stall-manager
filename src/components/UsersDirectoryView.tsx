@@ -33,6 +33,7 @@ import { BottomSheet } from './BottomSheet';
 import { QuickAdminOrderModal } from './QuickAdminOrderModal';
 import { PayerRecurringPackagesPanel } from './PayerRecurringPackagesPanel';
 import { PRICING_MODE_LABELS } from '../lib/payerRecurring';
+import { isOrderBillableInLedger } from '../lib/orderLifecycle';
 import type {
   AdminProduct,
   CustomerType,
@@ -628,14 +629,9 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
     };
   }, [profileLedger, products, selectedUser]);
 
-  // בניית כרטסת עסקית מאוחדת (חובה = הזמנות מקובצות לפי שישי, זכות = תשלומים + תשלומי הזמנה ללא תנועה מקושרת) + יתרה מצטברת
+  // בניית כרטסת עסקית מאוחדת (גישה 3: מחויב רק כשנמסר או משישי 06:00; ביטול מסיר אוטומטית) + יתרה מצטברת
   const unifiedLedger = useMemo(() => {
-    const ords = (profileLedger?.orders || []).filter(
-      (o) =>
-        o.status !== 'cancelled' &&
-        o.status !== 'deleted_by_vendor' &&
-        o.status !== 'awaiting_approval'
-    );
+    const ords = (profileLedger?.orders || []).filter((o) => isOrderBillableInLedger(o));
     const txs = (profileLedger?.transactions || []).filter((t) => t.type === 'income');
 
     type GroupedOrderItem = {
