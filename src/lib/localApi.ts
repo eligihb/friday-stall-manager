@@ -130,8 +130,11 @@ interface LocalDb {
 function normalizePM(raw: unknown, fallback: PaymentMethod = 'cash'): PaymentMethod {
   const s = String(raw || '');
   if (s === 'cash') return 'cash';
-  if (s === 'paybox' || s === 'bit') return 'paybox';
+  if (s === 'bit') return 'bit';
+  if (s === 'paybox') return 'paybox';
   if (s === 'transfer') return 'transfer';
+  if (s === 'check') return 'check';
+  if (s === 'other') return 'other';
   return fallback;
 }
 
@@ -4055,7 +4058,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     return { id: user.id, user: sanitizeUser(user) } as T;
   }
 
-  const userAction = path.match(/^\/api\/users\/([^/]+)(?:\/(pay|payment|credit|ledger|reset-password))?\/?$/);
+  const userAction = path.match(/^\/api\/users\/([^/]+)(?:\/(pay|payment|credit|ledger|reset-password|merge))?\/?$/);
   if (userAction) {
     requireAdmin();
     const uidRaw = decodeURIComponent(userAction[1]);
@@ -4137,7 +4140,24 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       if (u.role === 'admin' || u.role === 'staff' || body.role === 'admin' || body.role === 'staff') {
         requireSuperAdmin();
       }
-      if (body.name !== undefined) u.name = String(body.name).trim();
+      const prevUserName = u.name;
+      if (body.name !== undefined) {
+        const nextName = String(body.name).trim();
+        if (nextName) {
+          u.name = nextName;
+          if (prevUserName && nextName !== prevUserName) {
+            // סנכרון אוטומטי של השם העדכני בכל ההזמנות המשויכות ל-user_id זה
+            for (const ord of db.orders) {
+              if (Number(ord.payer_id) === Number(u.id)) {
+                ord.payer_name = nextName;
+              }
+              if (Number(ord.user_id) === Number(u.id) && ord.recipient_name === prevUserName) {
+                ord.recipient_name = nextName;
+              }
+            }
+          }
+        }
+      }
       if (body.phone !== undefined) {
         const nextPhone = String(body.phone).trim();
         if (Number(u.id) !== 1 && nextPhone.replace(/\D/g, '').slice(-9) === '542452100') {
@@ -4197,27 +4217,145 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
       return { ok: true } as T;
     }
+    if (action === 'merge' && method === 'POST') {
+      const targetId = Number(body.target_user_id || 0);
+      if (!targetId || targetId === Number(u.id)) {
+        throwErr('יש לבחור כרטיס יעד תקין לאיחוד', 400);
+      }
+      if (Number(u.id) === 1 || u.role === 'admin' || u.role === 'staff') {
+        throwErr('לא ניתן למזג משתמש מערכת', 403);
+      }
+      const target = db.users.find((x) => Number(x.id) === targetId);
+      if (!target) throwErr('כרטיס היעד לא נמצא', 404);
+
+      const sourceId = Number(u.id);
+      const sourceName = u.name;
+      let movedOrders = 0;
+      let movedTx = 0;
+
+      for (const ord of db.orders) {
+        let touched = false;
+        if (Number(ord.user_id) === sourceId) {
+          ord.user_id = target.id;
+          if (ord.recipient_name === sourceName) ord.recipient_name = target.name;
+          touched = true;
+        }
+        if (Number(ord.payer_id) === sourceId) {
+          ord.payer_id = target.id;
+          ord.payer_name = target.name;
+          touched = true;
+        }
+        if (touched) movedOrders += 1;
+      }
+
+      for (const tx of db.transactions) {
+        if (Number(tx.user_id) === sourceId) {
+          tx.user_id = target.id;
+          movedTx += 1;
+        }
+      }
+
+      for (const rep of db.supplier_payment_reports || []) {
+        if (Number(rep.supplier_id) === sourceId) {
+          rep.supplier_id = target.id;
+          rep.supplier_name = target.name;
+        }
+      }
+
+      // שימור מחירון אישי של היעד והשלמת חסרים מהכרטיס הכפול
+      target.custom_prices = {
+        ...(u.custom_prices || {}),
+        ...(target.custom_prices || {}),
+      };
+
+      db.users = db.users.filter((x) => Number(x.id) !== sourceId);
+      recalculateUserBalance(target.id);
+      appendActivityLog({
+        actorId: me.id,
+        actorName: me.name,
+        actorRole: me.role,
+        action: 'איחוד כרטיס כפול',
+        targetLabel: `${sourceName} (#${sourceId}) ← ${target.name} (#${target.id})`,
+        details: `הועברו ${movedOrders} הזמנות ו-${movedTx} תנועות`,
+      }, false);
+      saveDb(db, false);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+      return { ok: true, targetId: target.id, movedOrders, movedTx } as T;
+    }
+
     if ((action === 'payment' || action === 'pay') && method === 'POST') {
-      const amt = Number(body.amount);
-      if (!amt || amt <= 0) throwErr('יש להזין סכום חיובי', 400);
-      u.balance = round2(u.balance + amt);
       const now = new Date();
       const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-      db.transactions.push({
-        id: db.nextIds.transactions++,
-        date: body.date ? String(body.date).slice(0, 10) : localToday,
-        friday_date: body.friday_date ? String(body.friday_date).slice(0, 10) : null,
-        type: 'income',
-        category: u.role === 'supplier' ? 'סגירת חוב ספק' : 'תשלום מלקוח',
-        payment_method: normalizePM(body.payment_method, 'transfer'),
-        amount: round2(amt),
-        user_id: uid,
-        notes: String(body.notes || `תשלום מאת ${u.name}`).trim(),
-      });
+      const payDate = body.date ? String(body.date).slice(0, 10) : localToday;
+      const allocationType: 'general' | 'friday' | 'order' =
+        body.allocation_type === 'friday' || body.allocation_type === 'order'
+          ? body.allocation_type
+          : 'general';
+      const fridayDateVal = body.friday_date ? String(body.friday_date).slice(0, 10) : null;
+      const orderIdVal = body.order_id ? Number(body.order_id) : null;
+      const baseNotes = String(body.notes || '').trim();
+      const splitsInput = Array.isArray(body.splits)
+        ? (body.splits as Array<{
+            payment_method?: unknown;
+            amount?: unknown;
+            reference?: unknown;
+            due_date?: unknown;
+          }>)
+        : null;
+
+      const rowsToCreate =
+        splitsInput && splitsInput.length > 0
+          ? splitsInput
+              .map((s) => ({
+                amount: round2(Number(s.amount) || 0),
+                payment_method: normalizePM(s.payment_method, 'transfer'),
+                reference: String(s.reference || '').trim(),
+                due_date: s.due_date ? String(s.due_date).slice(0, 10) : null,
+              }))
+              .filter((r) => r.amount > 0)
+          : [
+              {
+                amount: round2(Number(body.amount) || 0),
+                payment_method: normalizePM(body.payment_method, 'transfer'),
+                reference: String(body.reference || '').trim(),
+                due_date: body.due_date ? String(body.due_date).slice(0, 10) : null,
+              },
+            ].filter((r) => r.amount > 0);
+
+      if (rowsToCreate.length === 0) throwErr('יש להזין סכום חיובי', 400);
+
+      const splitGroupId =
+        rowsToCreate.length > 1 ? `spl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}` : null;
+
+      for (const r of rowsToCreate) {
+        const autoLabel =
+          allocationType === 'order' && orderIdVal
+            ? `תשלום להזמנה #${orderIdVal}`
+            : allocationType === 'friday' && fridayDateVal
+            ? `תשלום לשישי ${fridayDateVal}`
+            : `תשלום מאת ${u.name}`;
+        db.transactions.push({
+          id: db.nextIds.transactions++,
+          date: payDate,
+          friday_date: fridayDateVal,
+          type: 'income',
+          category: u.role === 'supplier' ? 'סגירת חוב ספק' : 'תשלום מלקוח',
+          payment_method: r.payment_method,
+          amount: r.amount,
+          user_id: uid,
+          notes: baseNotes || autoLabel,
+          ...(r.reference ? { reference: r.reference } : {}),
+          ...(r.due_date ? { due_date: r.due_date } : {}),
+          allocation_type: allocationType,
+          ...(orderIdVal ? { order_id: orderIdVal } : {}),
+          ...(splitGroupId ? { split_group_id: splitGroupId } : {}),
+        });
+      }
+
       recalculateUserBalance(uid);
       saveDb(db, false);
       await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
-      return { ok: true, balance: u.balance } as T;
+      return { ok: true, balance: u.balance, count: rowsToCreate.length } as T;
     }
     if (action === 'credit' && method === 'POST') {
       const amt = Number(body.amount);
@@ -4326,6 +4464,14 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     tx.amount = round2(nextAmount);
     tx.payment_method = nextMethod;
     tx.notes = nextNotes;
+    if (body.date) tx.date = String(body.date).slice(0, 10);
+    if (body.reference !== undefined) tx.reference = String(body.reference || '').trim() || undefined;
+    if (body.due_date !== undefined) tx.due_date = body.due_date ? String(body.due_date).slice(0, 10) : null;
+    if (body.allocation_type === 'general' || body.allocation_type === 'friday' || body.allocation_type === 'order') {
+      tx.allocation_type = body.allocation_type;
+    }
+    if (body.friday_date !== undefined) tx.friday_date = body.friday_date ? String(body.friday_date).slice(0, 10) : null;
+    if (body.order_id !== undefined) tx.order_id = body.order_id ? Number(body.order_id) : null;
     tx.edit_history = history;
 
     if (tx.user_id != null) {
@@ -5318,7 +5464,9 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       };
 
       for (const t of pTx) {
-        const pm = normalizePM(t.payment_method, 'cash');
+        const rawPm = normalizePM(t.payment_method, 'cash');
+        const pm: 'cash' | 'paybox' | 'transfer' =
+          rawPm === 'cash' ? 'cash' : rawPm === 'paybox' || rawPm === 'bit' ? 'paybox' : 'transfer';
         if (t.type === 'income') {
           rec[pm].in = round2(rec[pm].in + t.amount);
           if (t.category.includes('דוכן')) {

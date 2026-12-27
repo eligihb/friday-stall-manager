@@ -187,8 +187,11 @@ export function computeOrderPromoSavings(order: {
 
 export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   cash: 'מזומן',
+  bit: 'ביט',
   paybox: 'פייבוקס',
   transfer: 'העברה בנקאית',
+  check: 'צ׳ק',
+  other: 'אחר',
 };
 
 export const WASTE_TYPE_LABELS: Record<WasteType, string> = {

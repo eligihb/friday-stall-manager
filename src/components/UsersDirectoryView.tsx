@@ -101,21 +101,42 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
     custom_prices: {} as Record<number, string>,
   });
 
-  // מודאל תיעוד תשלום
+  // מודאל תיעוד תשלום עסקי (תאריך, שיוך, פיצול אמצעי תשלום, צ'ק דחוי)
+  const localTodayISO = (() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  })();
   const [payOpen, setPayOpen] = useState(false);
-  const [payAmount, setPayAmount] = useState('');
-  const [payMethod, setPayMethod] = useState<PaymentMethod>('paybox');
+  const [payDate, setPayDate] = useState(localTodayISO);
+  const [payAllocationType, setPayAllocationType] = useState<'general' | 'friday' | 'order'>('general');
+  const [payFridayDate, setPayFridayDate] = useState(() => getActiveWeekRange().fridayDate);
+  const [payOrderId, setPayOrderId] = useState('');
+  const [paySplits, setPaySplits] = useState<
+    Array<{ id: string; payment_method: PaymentMethod; amount: string; reference: string; due_date: string }>
+  >([{ id: 's1', payment_method: 'paybox', amount: '', reference: '', due_date: '' }]);
   const [payNotes, setPayNotes] = useState('');
   const [payError, setPayError] = useState('');
   const [savingPay, setSavingPay] = useState(false);
 
   // עריכת תשלום בדיעבד עם אזהרה ותיעוד היסטורי
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
+  const [editTxDate, setEditTxDate] = useState('');
   const [editTxAmount, setEditTxAmount] = useState('');
   const [editTxMethod, setEditTxMethod] = useState<PaymentMethod>('paybox');
+  const [editTxRef, setEditTxRef] = useState('');
+  const [editTxDueDate, setEditTxDueDate] = useState('');
   const [editTxNotes, setEditTxNotes] = useState('');
   const [editTxError, setEditTxError] = useState('');
   const [savingEditTx, setSavingEditTx] = useState(false);
+
+  // איחוד כרטיס כפול (user_id)
+  const [mergeModalOpen, setMergeModalOpen] = useState(false);
+  const [mergeTargetId, setMergeTargetId] = useState('');
+  const [mergingBusy, setMergingBusy] = useState(false);
+  const [mergeError, setMergeError] = useState('');
+
+  // עריכה מלאה של הזמנה דרך QuickAdminOrderModal
+  const [fullEditOrder, setFullEditOrder] = useState<Order | null>(null);
   const [expandedTxHistoryId, setExpandedTxHistoryId] = useState<number | null>(null);
   const [deletingTx, setDeletingTx] = useState<Transaction | null>(null);
   const [deletingTxBusy, setDeletingTxBusy] = useState(false);
@@ -418,12 +439,30 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
     }
   };
 
+  const paySplitsTotal = useMemo(
+    () =>
+      round2(
+        paySplits.reduce((s, row) => {
+          const n = Number(row.amount);
+          return s + (Number.isFinite(n) && n > 0 ? n : 0);
+        }, 0)
+      ),
+    [paySplits]
+  );
+
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedUser) return;
-    const amt = Number(payAmount);
-    if (!amt || amt <= 0) {
-      setPayError('יש להזין סכום תשלום חיובי');
+    const validSplits = paySplits
+      .map((r) => ({
+        payment_method: r.payment_method,
+        amount: round2(Number(r.amount) || 0),
+        reference: r.reference.trim(),
+        due_date: r.payment_method === 'check' && r.due_date ? r.due_date : null,
+      }))
+      .filter((r) => r.amount > 0);
+    if (validSplits.length === 0) {
+      setPayError('יש להזין לפחות שורת תשלום אחת עם סכום חיובי');
       return;
     }
     setSavingPay(true);
@@ -432,16 +471,26 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
       await apiFetch(`/api/users/${selectedUser.id}/pay`, {
         method: 'POST',
         body: JSON.stringify({
-          amount: amt,
-          payment_method: payMethod,
+          date: payDate || localTodayISO,
+          allocation_type: payAllocationType,
+          friday_date: payAllocationType === 'friday' ? payFridayDate : null,
+          order_id: payAllocationType === 'order' && payOrderId ? Number(payOrderId) : null,
           notes: payNotes.trim(),
+          splits: validSplits,
         }),
       });
+      const totalRecorded = round2(validSplits.reduce((s, r) => s + r.amount, 0));
       setPayOpen(false);
-      setPayAmount('');
+      setPaySplits([{ id: 's1', payment_method: 'paybox', amount: '', reference: '', due_date: '' }]);
+      setPayAllocationType('general');
+      setPayOrderId('');
       setPayNotes('');
       setPayError('');
-      showToast(`✓ נרשם תשלום ${formatILS(amt)}`);
+      showToast(
+        validSplits.length > 1
+          ? `✓ נרשמו ${validSplits.length} שורות תשלום בסך ${formatILS(totalRecorded)}`
+          : `✓ נרשם תשלום ${formatILS(totalRecorded)}`
+      );
       await Promise.all([loadData(), loadSelectedProfile(selectedUser.id)]);
     } catch (err) {
       setPayError(err instanceof Error ? err.message : 'שגיאה בתיעוד התשלום');
@@ -450,10 +499,41 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
     }
   };
 
+  const handleConfirmMergeUser = async () => {
+    if (!selectedUser || !mergeTargetId) {
+      setMergeError('יש לבחור כרטיס יעד לאיחוד');
+      return;
+    }
+    setMergingBusy(true);
+    setMergeError('');
+    try {
+      const targetIdNum = Number(mergeTargetId);
+      const res = await apiFetch<{ ok: boolean; targetId: number; movedOrders: number; movedTx: number }>(
+        `/api/users/${selectedUser.id}/merge`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ target_user_id: targetIdNum }),
+        }
+      );
+      setMergeModalOpen(false);
+      setMergeTargetId('');
+      setSelectedUserId(targetIdNum);
+      showToast(`✓ אוחד בהצלחה! הועברו ${res.movedOrders} הזמנות ו-${res.movedTx} תנועות`);
+      await Promise.all([loadData(), loadSelectedProfile(targetIdNum)]);
+    } catch (err) {
+      setMergeError(err instanceof Error ? err.message : 'שגיאה באיחוד הכרטיס');
+    } finally {
+      setMergingBusy(false);
+    }
+  };
+
   const openEditTxModal = (tx: Transaction) => {
     setEditingTx(tx);
+    setEditTxDate(tx.date || localTodayISO);
     setEditTxAmount(String(tx.amount));
     setEditTxMethod(tx.payment_method);
+    setEditTxRef(tx.reference || '');
+    setEditTxDueDate(tx.due_date || '');
     setEditTxNotes(tx.notes || '');
     setEditTxError('');
   };
@@ -472,8 +552,11 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
       await apiFetch(`/api/transactions/${editingTx.id}`, {
         method: 'PUT',
         body: JSON.stringify({
+          date: editTxDate || editingTx.date,
           amount: amt,
           payment_method: editTxMethod,
+          reference: editTxRef.trim(),
+          due_date: editTxMethod === 'check' && editTxDueDate ? editTxDueDate : null,
           notes: editTxNotes.trim(),
         }),
       });
@@ -1319,6 +1402,16 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                                   ) : (
                                     <span className="font-extrabold text-slate-900">{row.label}</span>
                                   )}
+                                  {t && t.payment_method === 'check' && t.due_date && t.due_date > localTodayISO && (
+                                    <span className="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-950 text-[10px] font-extrabold">
+                                      צ׳ק דחוי · פירעון {t.due_date}
+                                    </span>
+                                  )}
+                                  {t && t.reference && (
+                                    <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[10px] font-bold tabular-nums">
+                                      אסמכתא: {t.reference}
+                                    </span>
+                                  )}
                                   {hasHistory && t && (
                                     <button
                                       type="button"
@@ -1693,7 +1786,7 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                         onClick={() => setShowCustomPrices((v) => !v)}
                         className="w-full px-3.5 py-2.5 bg-[#FAF6F0] flex items-center justify-between text-xs font-bold text-slate-700"
                       >
-                        <span>מחירון מותאם אישית (אופציונלי)</span>
+                        <span>מחירון אישי (חל רק על ספק/לקוח זה)</span>
                         <span>{showCustomPrices ? 'הסתר' : 'הצג'}</span>
                       </button>
                       {showCustomPrices && (
@@ -1723,15 +1816,28 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                     </div>
                   )}
 
-                  <div className="flex items-center justify-between pt-2 border-t border-[#F1E6D8]">
-                    <button
-                      type="button"
-                      onClick={() => setDeleteConfirmOpen(true)}
-                      className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold text-red-600 hover:bg-red-50"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>מחק איש קשר</span>
-                    </button>
+                  <div className="flex items-center justify-between flex-wrap gap-2 pt-2 border-t border-[#F1E6D8]">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => setDeleteConfirmOpen(true)}
+                        className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold text-red-600 hover:bg-red-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>מחק איש קשר</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMergeError('');
+                          setMergeTargetId('');
+                          setMergeModalOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FAF6F0] hover:bg-[#F3E9DC] text-xs font-bold text-slate-700"
+                      >
+                        <span>אחד כרטיס כפול</span>
+                      </button>
+                    </div>
                     <button
                       type="submit"
                       disabled={savingUser}
@@ -1938,13 +2044,27 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                       </button>
                     </>
                   ) : (
-                    <button
-                      type="button"
-                      onClick={() => startEditInspectOrder(inspectOrder)}
-                      className="px-4 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white text-xs font-extrabold"
-                    >
-                      ערוך הזמנה
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => startEditInspectOrder(inspectOrder)}
+                        className="px-3.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FAF6F0] hover:bg-[#F3E9DC] text-slate-800 text-xs font-bold"
+                      >
+                        עריכה מהירה
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = inspectOrder;
+                          setInspectOrder(null);
+                          setEditingInspectOrder(false);
+                          setFullEditOrder(target);
+                        }}
+                        className="px-4 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white text-xs font-extrabold"
+                      >
+                        עריכה מלאה (תאריך / תמחור / הכל)
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>
@@ -1952,7 +2072,7 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
           })()}
         </BottomSheet>
 
-        {/* מודאל תיעוד תשלום */}
+        {/* מודאל תיעוד תשלום עסקי (תאריך, שיוך, פיצול אמצעי תשלום וצ'ק דחוי) */}
         <BottomSheet
           open={payOpen}
           onClose={() => {
@@ -1960,57 +2080,220 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
             setPayError('');
           }}
           title={`תיעוד תשלום — ${selectedUser.name}`}
-          maxWidthClass="md:max-w-md"
+          maxWidthClass="md:max-w-lg"
         >
-          <form onSubmit={handleRecordPayment} className="space-y-3">
+          <form onSubmit={handleRecordPayment} className="space-y-3.5">
             {payError && (
               <div className="px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold">
                 {payError}
               </div>
             )}
-            <div>
-              <label className="block text-xs font-bold text-slate-600 mb-1">סכום (₪)</label>
-              <input
-                type="number"
-                required
-                min="0.01"
-                step="any"
-                dir="ltr"
-                value={payAmount}
-                onChange={(e) => setPayAmount(e.target.value)}
-                className="w-full px-3 py-2.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-base font-extrabold tabular-nums"
-              />
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">תאריך תשלום בפועל</label>
+                <input
+                  type="date"
+                  dir="ltr"
+                  value={payDate}
+                  onChange={(e) => setPayDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-xs font-bold tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">הערה</label>
+                <input
+                  type="text"
+                  value={payNotes}
+                  onChange={(e) => setPayNotes(e.target.value)}
+                  placeholder="אופציונלי"
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-600 mb-1">אמצעי תשלום</label>
-              <select
-                value={payMethod}
-                onChange={(e) => setPayMethod(e.target.value as PaymentMethod)}
-                className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm font-bold"
-              >
-                {Object.entries(PAYMENT_METHOD_LABELS).map(([k, v]) => (
-                  <option key={k} value={k}>
-                    {v}
-                  </option>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold text-slate-600">שיוך התשלום</label>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    ['general', 'כללי (סגירת יתרה)'],
+                    ['friday', 'לפי תאריך שישי'],
+                    ['order', 'הזמנה ספציפית'],
+                  ] as const
+                ).map(([k, lbl]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setPayAllocationType(k)}
+                    className={`px-2 py-2 rounded-xl text-[11px] font-extrabold border transition-colors ${
+                      payAllocationType === k
+                        ? 'bg-[#1E242B] text-white border-[#1E242B]'
+                        : 'bg-[#FDFBF7] text-slate-700 border-[#E8D5BE]'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
                 ))}
-              </select>
+              </div>
+              {payAllocationType === 'friday' && (
+                <input
+                  type="date"
+                  dir="ltr"
+                  value={payFridayDate}
+                  onChange={(e) => setPayFridayDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-white text-left text-xs font-bold tabular-nums"
+                />
+              )}
+              {payAllocationType === 'order' && (
+                <select
+                  value={payOrderId}
+                  onChange={(e) => setPayOrderId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-white text-xs font-bold"
+                >
+                  <option value="">בחר הזמנה...</option>
+                  {(profileLedger?.orders || [])
+                    .filter((o) => o.status !== 'cancelled' && o.status !== 'deleted_by_vendor')
+                    .map((o) => (
+                      <option key={o.id} value={o.id}>
+                        הזמנה #{o.id} · {o.friday_date} · {o.recipient_name} ({formatILS(o.total_amount)})
+                      </option>
+                    ))}
+                </select>
+              )}
             </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-600 mb-1">הערה</label>
-              <input
-                type="text"
-                value={payNotes}
-                onChange={(e) => setPayNotes(e.target.value)}
-                placeholder="אופציונלי"
-                className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm"
-              />
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-bold text-slate-600">אמצעי תשלום וסכומים</label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPaySplits((prev) => [
+                      ...prev,
+                      {
+                        id: `s_${Date.now()}_${prev.length}`,
+                        payment_method: 'cash',
+                        amount: '',
+                        reference: '',
+                        due_date: '',
+                      },
+                    ])
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#FAF6F0] hover:bg-[#F3E9DC] border border-[#E8D5BE] text-[11px] font-extrabold text-slate-800"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>הוסף אמצעי תשלום</span>
+                </button>
+              </div>
+
+              {paySplits.map((row, idx) => (
+                <div
+                  key={row.id}
+                  className="p-2.5 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] space-y-2"
+                >
+                  <div className="grid grid-cols-12 gap-2 items-center">
+                    <div className="col-span-5">
+                      <select
+                        value={row.payment_method}
+                        onChange={(e) =>
+                          setPaySplits((prev) =>
+                            prev.map((r) =>
+                              r.id === row.id
+                                ? { ...r, payment_method: e.target.value as PaymentMethod }
+                                : r
+                            )
+                          )
+                        }
+                        className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-white text-xs font-bold"
+                      >
+                        {Object.entries(PAYMENT_METHOD_LABELS).map(([k, v]) => (
+                          <option key={k} value={k}>
+                            {v}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className={paySplits.length > 1 ? 'col-span-5' : 'col-span-7'}>
+                      <input
+                        type="number"
+                        required={idx === 0}
+                        min="0.01"
+                        step="any"
+                        dir="ltr"
+                        placeholder="סכום ₪"
+                        value={row.amount}
+                        onChange={(e) =>
+                          setPaySplits((prev) =>
+                            prev.map((r) => (r.id === row.id ? { ...r, amount: e.target.value } : r))
+                          )
+                        }
+                        className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-white text-left text-sm font-extrabold tabular-nums"
+                      />
+                    </div>
+                    {paySplits.length > 1 && (
+                      <div className="col-span-2 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => setPaySplits((prev) => prev.filter((r) => r.id !== row.id))}
+                          className="p-2 rounded-xl text-red-500 hover:bg-red-50"
+                          title="הסר שורה"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className={row.payment_method === 'check' ? 'grid grid-cols-2 gap-2' : ''}>
+                    <input
+                      type="text"
+                      value={row.reference}
+                      onChange={(e) =>
+                        setPaySplits((prev) =>
+                          prev.map((r) =>
+                            r.id === row.id ? { ...r, reference: e.target.value } : r
+                          )
+                        )
+                      }
+                      placeholder={row.payment_method === 'check' ? 'מספר צ׳ק' : 'אסמכתא (אופציונלי)'}
+                      className="w-full px-2.5 py-1.5 rounded-xl border border-[#E8D5BE] bg-white text-xs"
+                    />
+                    {row.payment_method === 'check' && (
+                      <div>
+                        <input
+                          type="date"
+                          dir="ltr"
+                          value={row.due_date}
+                          onChange={(e) =>
+                            setPaySplits((prev) =>
+                              prev.map((r) =>
+                                r.id === row.id ? { ...r, due_date: e.target.value } : r
+                              )
+                            )
+                          }
+                          title="תאריך פירעון צ׳ק"
+                          className="w-full px-2.5 py-1.5 rounded-xl border border-amber-300 bg-amber-50/60 text-left text-xs font-bold tabular-nums"
+                        />
+                        <div className="text-[10px] text-amber-800 mt-0.5">תאריך פירעון צ׳ק (דחוי אם עתידי)</div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))}
             </div>
+
+            <div className="px-3.5 py-2.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between text-xs font-extrabold text-emerald-950 tabular-nums">
+              <span>סה״כ תשלום לתיעוד ({paySplits.length} שורות)</span>
+              <span className="text-base">{formatILS(paySplitsTotal)}</span>
+            </div>
+
             <button
               type="submit"
-              disabled={savingPay}
+              disabled={savingPay || paySplitsTotal <= 0}
               className="w-full py-2.5 rounded-xl bg-[#1E242B] hover:bg-slate-800 disabled:opacity-50 text-white text-sm font-extrabold"
             >
-              {savingPay ? 'שומר...' : 'שמור תשלום'}
+              {savingPay ? 'שומר...' : `שמור תשלום (${formatILS(paySplitsTotal)})`}
             </button>
           </form>
         </BottomSheet>
@@ -2035,18 +2318,30 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                 {editTxError}
               </div>
             )}
-            <div>
-              <label className="block text-xs font-bold text-slate-600 mb-1">סכום חדש (₪)</label>
-              <input
-                type="number"
-                required
-                min="0.01"
-                step="any"
-                dir="ltr"
-                value={editTxAmount}
-                onChange={(e) => setEditTxAmount(e.target.value)}
-                className="w-full px-3 py-2.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-base font-extrabold tabular-nums"
-              />
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">תאריך תשלום</label>
+                <input
+                  type="date"
+                  dir="ltr"
+                  value={editTxDate}
+                  onChange={(e) => setEditTxDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-xs font-bold tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">סכום חדש (₪)</label>
+                <input
+                  type="number"
+                  required
+                  min="0.01"
+                  step="any"
+                  dir="ltr"
+                  value={editTxAmount}
+                  onChange={(e) => setEditTxAmount(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm font-extrabold tabular-nums"
+                />
+              </div>
             </div>
             <div>
               <label className="block text-xs font-bold text-slate-600 mb-1">אמצעי תשלום</label>
@@ -2061,6 +2356,31 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                   </option>
                 ))}
               </select>
+            </div>
+            <div className={editTxMethod === 'check' ? 'grid grid-cols-2 gap-2' : ''}>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">
+                  {editTxMethod === 'check' ? 'מספר צ׳ק' : 'אסמכתא'}
+                </label>
+                <input
+                  type="text"
+                  value={editTxRef}
+                  onChange={(e) => setEditTxRef(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs"
+                />
+              </div>
+              {editTxMethod === 'check' && (
+                <div>
+                  <label className="block text-xs font-bold text-amber-900 mb-1">תאריך פירעון</label>
+                  <input
+                    type="date"
+                    dir="ltr"
+                    value={editTxDueDate}
+                    onChange={(e) => setEditTxDueDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-amber-300 bg-amber-50/60 text-left text-xs font-bold tabular-nums"
+                  />
+                </div>
+              )}
             </div>
             <div>
               <label className="block text-xs font-bold text-slate-600 mb-1">הערה</label>
@@ -2080,6 +2400,73 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
             </button>
           </form>
         </BottomSheet>
+
+        {/* מודאל איחוד כרטיס כפול (user_id) */}
+        <BottomSheet
+          open={mergeModalOpen}
+          onClose={() => {
+            setMergeModalOpen(false);
+            setMergeError('');
+          }}
+          title={`איחוד כרטיס כפול — ${selectedUser.name}`}
+          maxWidthClass="md:max-w-md"
+        >
+          <div className="space-y-3">
+            <div className="p-3 rounded-2xl bg-amber-50 border border-amber-300 text-xs text-amber-950 font-bold leading-relaxed">
+              כל ההזמנות, התנועות והמחירון של <strong>{selectedUser.name}</strong> יועברו אל כרטיס היעד שתבחר, ורק הכרטיס הריק יימחק.
+            </div>
+            {mergeError && (
+              <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-bold">
+                {mergeError}
+              </div>
+            )}
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1">בחר כרטיס יעד (הכרטיס שיישאר)</label>
+              <select
+                value={mergeTargetId}
+                onChange={(e) => setMergeTargetId(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm font-bold"
+              >
+                <option value="">בחר איש קשר...</option>
+                {users
+                  .filter((u) => u.id !== selectedUser.id)
+                  .map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name} {u.phone ? `(${u.phone})` : ''} · #{u.id}
+                    </option>
+                  ))}
+              </select>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setMergeModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-[#E8D5BE] text-xs font-bold"
+              >
+                ביטול
+              </button>
+              <button
+                type="button"
+                disabled={mergingBusy || !mergeTargetId}
+                onClick={() => void handleConfirmMergeUser()}
+                className="px-4 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-extrabold"
+              >
+                {mergingBusy ? 'מאחד...' : 'אחד והעבר את כל הנתונים'}
+              </button>
+            </div>
+          </div>
+        </BottomSheet>
+
+        {/* מודאל עריכה מלאה של הזמנה מתיק ספק/לקוח */}
+        <QuickAdminOrderModal
+          open={Boolean(fullEditOrder)}
+          onClose={() => setFullEditOrder(null)}
+          editOrder={fullEditOrder}
+          onOrderSaved={() => {
+            setFullEditOrder(null);
+            void Promise.all([loadData(), loadSelectedProfile(selectedUser.id)]);
+          }}
+        />
 
         {/* מודאל אישור מחיקת תשלום היסטורי */}
         <BottomSheet

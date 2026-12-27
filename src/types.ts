@@ -201,7 +201,7 @@ export interface OrderItemSnapshot {
   unit_price: number;
 }
 
-export type PaymentMethod = 'cash' | 'paybox' | 'transfer';
+export type PaymentMethod = 'cash' | 'bit' | 'paybox' | 'transfer' | 'check' | 'other';
 
 export interface SupplierPaymentReport {
   id: number;
@@ -235,6 +235,14 @@ export interface Transaction {
   user_id: number | null;
   user_name?: string | null;
   notes: string;
+  /** אסמכתא / מספר צ'ק */
+  reference?: string;
+  /** תאריך פירעון לצ'ק (אם עתידי — מוצג כדחוי) */
+  due_date?: string | null;
+  /** שיוך התשלום: כללי (סגירת יתרה), לפי שישי, או להזמנה ספציפית */
+  allocation_type?: 'general' | 'friday' | 'order';
+  order_id?: number | null;
+  split_group_id?: string | null;
   /** תיעוד היסטורי של עריכות תשלום בדיעבד */
   edit_history?: TransactionEditHistoryEntry[];
 }

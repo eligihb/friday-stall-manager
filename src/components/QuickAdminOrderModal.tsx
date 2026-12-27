@@ -580,89 +580,73 @@ export function QuickAdminOrderModal({
   return (
     <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
       <div className="w-full max-w-2xl bg-[#FAF6F0] rounded-3xl border border-[#E8D5BE] shadow-lg overflow-hidden my-auto max-h-[94vh] flex flex-col">
-        {/* כותרת עליונה עם מונה סבב נוכחי וכפתור יציאה */}
-        <div className="bg-[#231A14] text-white px-4 sm:px-5 py-3.5 flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-[#C85A17] flex items-center justify-center shrink-0">
-              <Zap className="w-4 h-4 text-white" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="font-serif text-lg font-bold leading-tight">
-                  {editOrder ? `עריכת הזמנה #${editOrder.id}` : 'הזמנה חדשה'}
-                </h2>
-                {!editOrder && (
-                  <span className="px-2.5 py-0.5 rounded-full bg-white/15 text-amber-200 text-xs font-extrabold tabular-nums">
-                    הוזנו כעת: {sessionCount} הזמנות
-                  </span>
-                )}
+        {/* כותרת עליונה קומפקטית ב-2 שורות נקיות (✕ למעלה, שמירה למטה — ללא חפיפות במובייל) */}
+        <div className="bg-[#231A14] text-white px-4 py-3 space-y-2.5 shrink-0">
+          {/* שורה 1: כותרת + מונה + כפתור ✕ בלבד */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-7 h-7 rounded-xl bg-[#C85A17] flex items-center justify-center shrink-0">
+                <Zap className="w-4 h-4 text-white" />
               </div>
-              <div className="flex items-center gap-2 flex-wrap mt-1">
-                <p className="text-[11px] text-stone-300">
-                  {formatFridayLabel(orderFridayDate)}
-                </p>
-                <div className="text-slate-900">
-                  <FridaySelector
-                    value={orderFridayDate}
-                    onChange={setOrderFridayDate}
-                    label="שישי:"
-                  />
-                </div>
-                {(() => {
-                  const baseFri = getActiveWeekRange().fridayDate;
-                  const prev1 = addDaysToIso(baseFri, -7);
-                  const prev2 = addDaysToIso(baseFri, -14);
-                  return (
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => setOrderFridayDate(prev1)}
-                        className={`px-2 py-1 rounded-lg text-[10px] font-bold ${
-                          orderFridayDate === prev1
-                            ? 'bg-amber-400 text-slate-950'
-                            : 'bg-white/10 text-stone-200 hover:bg-white/20'
-                        }`}
-                      >
-                        שישי קודם ({formatShortFriday(prev1)})
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setOrderFridayDate(prev2)}
-                        className={`px-2 py-1 rounded-lg text-[10px] font-bold ${
-                          orderFridayDate === prev2
-                            ? 'bg-amber-400 text-slate-950'
-                            : 'bg-white/10 text-stone-200 hover:bg-white/20'
-                        }`}
-                      >
-                        לפני שבועיים ({formatShortFriday(prev2)})
-                      </button>
-                    </div>
-                  );
-                })()}
-              </div>
+              <h2 className="font-serif text-base sm:text-lg font-bold leading-tight truncate">
+                {editOrder ? `עריכת הזמנה #${editOrder.id}` : 'הזמנה חדשה'}
+              </h2>
+              {!editOrder && sessionCount > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-white/15 text-amber-200 text-[11px] font-extrabold tabular-nums whitespace-nowrap shrink-0">
+                  הוזנו: {sessionCount}
+                </span>
+              )}
             </div>
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            {entryMode === 'form' && (
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void submitOrder(false)}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm"
-              >
-                <CheckCircle2 className="w-4 h-4" />
-                <span>{saving ? 'שומר...' : editOrder ? 'שמור שינויים' : 'שמור הזמנה'}</span>
-              </button>
-            )}
             <button
               type="button"
               onClick={onClose}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold"
+              aria-label="סגור"
+              className="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center shrink-0"
             >
               <X className="w-4 h-4" />
-              <span>ביטול</span>
             </button>
+          </div>
+
+          {/* שורה 2: בורר שישי + קיצורי תאריך חד-שורתיים ללא שבירה */}
+          <div className="flex items-center gap-1.5 overflow-x-auto flex-nowrap pb-0.5">
+            <div className="text-slate-900 shrink-0">
+              <FridaySelector
+                value={orderFridayDate}
+                onChange={setOrderFridayDate}
+                label="שישי:"
+              />
+            </div>
+            {(() => {
+              const baseFri = getActiveWeekRange().fridayDate;
+              const prev1 = addDaysToIso(baseFri, -7);
+              const prev2 = addDaysToIso(baseFri, -14);
+              return (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setOrderFridayDate(prev1)}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 ${
+                      orderFridayDate === prev1
+                        ? 'bg-amber-400 text-slate-950'
+                        : 'bg-white/10 text-stone-200 hover:bg-white/20'
+                    }`}
+                  >
+                    שישי קודם ({formatShortFriday(prev1)})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOrderFridayDate(prev2)}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 ${
+                      orderFridayDate === prev2
+                        ? 'bg-amber-400 text-slate-950'
+                        : 'bg-white/10 text-stone-200 hover:bg-white/20'
+                    }`}
+                  >
+                    לפני שבועיים ({formatShortFriday(prev2)})
+                  </button>
+                </>
+              );
+            })()}
           </div>
         </div>
 
@@ -724,15 +708,14 @@ export function QuickAdminOrderModal({
             </div>
           ) : (
           <>
-          {/* 1. סוג הזמנה */}
+          {/* 1. סוג הזמנה (הסבסוד מוגדר בנפרד בשורת התמחור למטה — ללא כפילות) */}
           <div className="space-y-2">
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-white p-1.5 rounded-2xl border border-[#E8D5BE]">
+            <div className="grid grid-cols-3 gap-1.5 bg-white p-1.5 rounded-2xl border border-[#E8D5BE]">
               {(
                 [
                   ['customer', 'לקוח פרטי'],
                   ['supplier', 'לקוח גדול / ספק'],
                   ['special', 'מכירה מיוחדת'],
-                  ['charity', 'מסובסד'],
                 ] as Array<[OrderType, string]>
               ).map(([typeKey, label]) => (
                 <button
@@ -740,7 +723,6 @@ export function QuickAdminOrderModal({
                   type="button"
                   onClick={() => {
                     setOrderType(typeKey);
-                    if (typeKey === 'charity') setPayOption('unpaid');
                   }}
                   className={`py-2 px-2 rounded-xl text-xs font-extrabold transition-colors inline-flex items-center justify-center gap-1 ${
                     orderType === typeKey
