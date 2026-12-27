@@ -598,6 +598,117 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
     };
   }, [profileLedger, products, selectedUser]);
 
+  // בניית כרטסת עסקית מאוחדת (חובה = הזמנות, זכות = תשלומים + תשלומי הזמנה ללא תנועה מקושרת) + יתרה מצטברת
+  const unifiedLedger = useMemo(() => {
+    const ords = (profileLedger?.orders || []).filter(
+      (o) => o.status !== 'cancelled' && o.status !== 'deleted_by_vendor'
+    );
+    const txs = (profileLedger?.transactions || []).filter((t) => t.type === 'income');
+
+    type LedgerRow = {
+      id: string;
+      date: string;
+      sortKey: string;
+      kind: 'debit' | 'credit';
+      label: string;
+      sublabel?: string;
+      amount: number;
+      runningBalance: number;
+      tx?: Transaction;
+      order?: Order;
+    };
+
+    const rawRows: Omit<LedgerRow, 'runningBalance'>[] = [];
+
+    const hasLinkedTxForOrder = (o: Order) =>
+      txs.some((t) => {
+        const note = String(t.notes || '');
+        const cat = String(t.category || '');
+        if (note.includes(`#${o.id}`)) return true;
+        if (
+          (cat.includes('תשלום הזמנת') || cat.includes('מכירה מיוחדת')) &&
+          t.friday_date === o.friday_date &&
+          Math.abs((Number(t.amount) || 0) - (Number(o.paid_amount) || 0)) < 0.01
+        ) {
+          return true;
+        }
+        return false;
+      });
+
+    for (const o of ords) {
+      const isSub = o.order_type === 'charity';
+      const dual = computeOrderCostAndPreorder(o.items || [], products);
+      const debitAmt = isSub ? dual.costTotal : Number(o.total_amount) || 0;
+      const recipientTag =
+        selectedUser && o.recipient_name && o.recipient_name !== selectedUser.name
+          ? ` — ${o.recipient_name}`
+          : '';
+      if (debitAmt > 0) {
+        rawRows.push({
+          id: `ord-${o.id}`,
+          date: o.friday_date,
+          sortKey: `${o.friday_date}|1|${String(o.id).padStart(8, '0')}`,
+          kind: 'debit',
+          label: `הזמנה #${o.id}${recipientTag}`,
+          sublabel: isSub ? `עלות מארז (מוקדמת ${formatILS(dual.preorderTotal)})` : undefined,
+          amount: round2(debitAmt),
+          order: o,
+        });
+      }
+      // אם יש paid_amount > 0 על ההזמנה ואין תנועת תשלום מקושרת — הוסף שורת זכות אוטומטית (ללא כפילות)
+      const ordPaid = Number(o.paid_amount) || 0;
+      if (!isSub && ordPaid > 0 && !hasLinkedTxForOrder(o)) {
+        rawRows.push({
+          id: `ord-pay-${o.id}`,
+          date: o.friday_date,
+          sortKey: `${o.friday_date}|2|${String(o.id).padStart(8, '0')}`,
+          kind: 'credit',
+          label: `תשלום להזמנה #${o.id}`,
+          sublabel: 'תועד על גבי ההזמנה',
+          amount: round2(ordPaid),
+          order: o,
+        });
+      }
+    }
+
+    for (const t of txs) {
+      const dt = t.date || t.friday_date || '';
+      rawRows.push({
+        id: `tx-${t.id}`,
+        date: dt,
+        sortKey: `${dt}|2|${String(t.id).padStart(8, '0')}`,
+        kind: 'credit',
+        label: t.notes || t.category || 'תשלום',
+        sublabel: PAYMENT_METHOD_LABELS[t.payment_method] || t.payment_method,
+        amount: round2(Number(t.amount) || 0),
+        tx: t,
+      });
+    }
+
+    rawRows.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+
+    let running = 0;
+    let totalDebits = 0;
+    let totalCredits = 0;
+    const rows: LedgerRow[] = rawRows.map((r) => {
+      if (r.kind === 'debit') {
+        totalDebits += r.amount;
+        running = round2(running - r.amount);
+      } else {
+        totalCredits += r.amount;
+        running = round2(running + r.amount);
+      }
+      return { ...r, runningBalance: running };
+    });
+
+    return {
+      rows: rows.reverse(), // חדש למעלה עם היתרה המצטברת הכרונולוגית על כל שורה
+      totalDebits: round2(totalDebits),
+      totalCredits: round2(totalCredits),
+      netBalance: round2(totalCredits - totalDebits),
+    };
+  }, [profileLedger, products, selectedUser]);
+
   // =========================================================================
   // רמה 2: תיק לקוח / ספק (כותרת קומפקטית + 3 לשוניות נקיות בלבד)
   // =========================================================================
@@ -654,21 +765,27 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
             </div>
           </div>
 
-          <div
-            className={`px-3.5 py-2 rounded-2xl text-sm font-extrabold tabular-nums border ${
+          <button
+            type="button"
+            onClick={() => setProfileTab('ledger')}
+            title="לחץ לפתיחת כרטסת החיובים והתשלומים"
+            className={`px-3.5 py-2 rounded-2xl text-sm font-extrabold tabular-nums border inline-flex items-center gap-1.5 transition-all hover:shadow-sm active:scale-[0.98] cursor-pointer ${
               balance > 0
-                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                ? 'bg-emerald-50 hover:bg-emerald-100/80 text-emerald-700 border-emerald-200'
                 : balance < 0
-                ? 'bg-red-50 text-red-700 border-red-200'
-                : 'bg-slate-50 text-slate-600 border-slate-200'
+                ? 'bg-red-50 hover:bg-red-100/80 text-red-700 border-red-200'
+                : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-slate-200'
             }`}
           >
-            {balance > 0
-              ? `זכות ${formatILS(balance)}`
-              : balance < 0
-              ? `חובה ${formatILS(Math.abs(balance))}`
-              : 'יתרה ₪0.00'}
-          </div>
+            <span>
+              {balance > 0
+                ? `זכות ${formatILS(balance)}`
+                : balance < 0
+                ? `חובה ${formatILS(Math.abs(balance))}`
+                : 'יתרה ₪0.00'}
+            </span>
+            <span className="text-[10px] font-bold opacity-75">· כרטסת</span>
+          </button>
         </div>
 
         {/* 3 לשוניות נקיות בלבד */}
@@ -946,94 +1063,163 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
               </div>
             )}
 
-            {/* לשונית 2: כרטסת ותשלומים */}
+            {/* לשונית 2: כרטסת עסקית מאוחדת (חיובים + תשלומים + יתרה מצטברת) */}
             {profileTab === 'ledger' && (
               <div className="space-y-4">
-                <div className="bg-white rounded-3xl border border-[#E8D5BE] p-4 flex flex-wrap items-center justify-between gap-4 tabular-nums">
-                  <div className="flex flex-wrap items-center gap-6">
-                    {profileDualTotals.hasSubsidized || isPayer ? (
-                      <>
-                        <div>
-                          <div className="text-[11px] font-bold text-slate-500">סה״כ לפי מחיר עלות</div>
-                          <div className="text-lg font-extrabold text-slate-900">
-                            {formatILS(profileDualTotals.totalCost)}
-                          </div>
-                        </div>
-                        <div className="h-8 w-px bg-[#E8D5BE]" />
-                        <div>
-                          <div className="text-[11px] font-bold text-slate-500">סה״כ לפי מחיר הזמנה מוקדמת</div>
-                          <div className="text-lg font-extrabold text-amber-900">
-                            {formatILS(profileDualTotals.totalPreorder)}
-                          </div>
-                        </div>
-                        <div className="h-8 w-px bg-[#E8D5BE]" />
-                      </>
-                    ) : (
-                      <div>
-                        <div className="text-[11px] font-bold text-slate-500">סה״כ חיובים</div>
-                        <div className="text-lg font-extrabold text-slate-900">
-                          {formatILS(profileDualTotals.totalBilled)}
-                        </div>
+                {/* שורת סיכום עליונה: סה"כ חיובים | סה"כ תשלומים | יתרה נוכחית + כפתור תיעוד תשלום */}
+                <div className="bg-white rounded-3xl border border-[#E8D5BE] p-4 space-y-3 tabular-nums">
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="p-2.5 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE]">
+                      <div className="text-[11px] font-bold text-slate-500">סה״כ חיובים</div>
+                      <div className="text-base sm:text-lg font-extrabold text-red-700 mt-0.5">
+                        {formatILS(unifiedLedger.totalDebits)}
                       </div>
-                    )}
-                    <div>
-                      <div className="text-[11px] font-bold text-slate-500">שולם בפועל</div>
-                      <div className="text-lg font-extrabold text-emerald-700">
-                        {formatILS(profileDualTotals.totalPaid)}
+                    </div>
+                    <div className="p-2.5 rounded-2xl bg-emerald-50/70 border border-emerald-200">
+                      <div className="text-[11px] font-bold text-emerald-900">סה״כ תשלומים</div>
+                      <div className="text-base sm:text-lg font-extrabold text-emerald-700 mt-0.5">
+                        {formatILS(unifiedLedger.totalCredits)}
+                      </div>
+                    </div>
+                    <div
+                      className={`p-2.5 rounded-2xl border ${
+                        unifiedLedger.netBalance > 0
+                          ? 'bg-emerald-50 border-emerald-300'
+                          : unifiedLedger.netBalance < 0
+                          ? 'bg-red-50 border-red-300'
+                          : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      <div className="text-[11px] font-bold text-slate-600">יתרה נוכחית</div>
+                      <div
+                        className={`text-base sm:text-lg font-extrabold mt-0.5 ${
+                          unifiedLedger.netBalance > 0
+                            ? 'text-emerald-700'
+                            : unifiedLedger.netBalance < 0
+                            ? 'text-red-700'
+                            : 'text-slate-700'
+                        }`}
+                      >
+                        {unifiedLedger.netBalance > 0
+                          ? `זכות ${formatILS(unifiedLedger.netBalance)}`
+                          : unifiedLedger.netBalance < 0
+                          ? `חובה ${formatILS(Math.abs(unifiedLedger.netBalance))}`
+                          : '₪0.00'}
                       </div>
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setPayOpen(true)}
-                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white text-xs font-extrabold"
-                  >
-                    <CreditCard className="w-3.5 h-3.5" />
-                    <span>+ תיעוד תשלום</span>
-                  </button>
+                  {isSubsidizedPayer && (
+                    <div className="flex flex-wrap items-center gap-4 px-1 text-xs text-slate-600">
+                      <span>
+                        עלות מארזים: <strong className="text-slate-900">{formatILS(profileDualTotals.totalCost)}</strong>
+                      </span>
+                      <span>
+                        שווי מכירה מוקדמת:{' '}
+                        <strong className="text-amber-900">{formatILS(profileDualTotals.totalPreorder)}</strong>
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPayError('');
+                        setPayOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white text-xs font-extrabold"
+                    >
+                      <CreditCard className="w-3.5 h-3.5" />
+                      <span>+ תעד תשלום</span>
+                    </button>
+                  </div>
                 </div>
 
+                {/* רשימה כרונולוגית מאוחדת של כל החיובים והזיכויים + יתרה מצטברת */}
                 <div className="bg-white rounded-3xl border border-[#E8D5BE] overflow-hidden">
-                  <div className="px-4 py-3 border-b border-[#F1E6D8] text-xs font-extrabold text-slate-700">
-                    תנועות תשלום ({profileLedger?.transactions.length ?? 0})
+                  <div className="px-4 py-3 border-b border-[#F1E6D8] flex items-center justify-between text-xs font-extrabold text-slate-700">
+                    <span>כרטסת תנועות ({unifiedLedger.rows.length})</span>
+                    <span className="text-[11px] font-bold text-slate-400">חובה (אדום) · זכות (ירוק)</span>
                   </div>
-                  {!profileLedger || profileLedger.transactions.length === 0 ? (
+                  {unifiedLedger.rows.length === 0 ? (
                     <div className="p-8 text-center text-xs text-slate-400">
-                      טרם תועדו תשלומים בכרטסת זו.
+                      אין עדיין תנועות בכרטסת זו.
                     </div>
                   ) : (
                     <div className="divide-y divide-[#F3E9DC] text-xs tabular-nums">
-                      {profileLedger.transactions.map((t) => {
-                        const hasHistory = Boolean(t.edit_history && t.edit_history.length > 0);
-                        const historyOpen = expandedTxHistoryId === t.id;
+                      {unifiedLedger.rows.map((row) => {
+                        const t = row.tx;
+                        const hasHistory = Boolean(t?.edit_history && t.edit_history.length > 0);
+                        const historyOpen = Boolean(t && expandedTxHistoryId === t.id);
                         return (
-                          <div key={t.id} className="px-4 py-3 space-y-2">
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
-                                <span className="font-bold text-slate-900">{t.date}</span>
-                                <span className="text-slate-400">·</span>
-                                <span className="text-slate-600">
-                                  {PAYMENT_METHOD_LABELS[t.payment_method] || t.payment_method}
-                                </span>
-                                {t.notes && <span className="text-slate-500">({t.notes})</span>}
-                                {hasHistory && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setExpandedTxHistoryId(historyOpen ? null : t.id)
-                                    }
-                                    className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-300 text-amber-900 text-[10px] font-extrabold hover:bg-amber-100"
-                                    title="לחץ לצפייה בתיעוד ההיסטורי"
-                                  >
-                                    נערך בדיעבד ({t.edit_history!.length})
-                                  </button>
+                          <div key={row.id} className="px-3.5 py-3 space-y-2 hover:bg-[#FDFBF7]">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="text-[11px] font-bold text-slate-400">
+                                    {row.date}
+                                  </span>
+                                  {row.order ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => setInspectOrder(row.order!)}
+                                      className="font-extrabold text-slate-900 hover:underline text-right"
+                                    >
+                                      {row.label}
+                                    </button>
+                                  ) : (
+                                    <span className="font-extrabold text-slate-900">{row.label}</span>
+                                  )}
+                                  {hasHistory && t && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedTxHistoryId(historyOpen ? null : t.id)
+                                      }
+                                      className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-300 text-amber-900 text-[10px] font-extrabold hover:bg-amber-100"
+                                    >
+                                      נערך בדיעבד ({t.edit_history!.length})
+                                    </button>
+                                  )}
+                                </div>
+                                {row.sublabel && (
+                                  <div className="text-[11px] text-slate-500">{row.sublabel}</div>
                                 )}
                               </div>
-                              <div className="flex items-center gap-2 shrink-0">
-                                <span className="font-extrabold text-emerald-700">
-                                  +{formatILS(t.amount)}
-                                </span>
+
+                              <div className="text-left shrink-0 space-y-0.5">
+                                <div
+                                  className={`font-extrabold text-sm ${
+                                    row.kind === 'credit' ? 'text-emerald-700' : 'text-red-600'
+                                  }`}
+                                >
+                                  {row.kind === 'credit' ? '+' : '-'}
+                                  {formatILS(row.amount)}
+                                </div>
+                                <div className="text-[10px] font-bold text-slate-500">
+                                  יתרה:{' '}
+                                  <span
+                                    className={
+                                      row.runningBalance > 0
+                                        ? 'text-emerald-700'
+                                        : row.runningBalance < 0
+                                        ? 'text-red-600'
+                                        : 'text-slate-600'
+                                    }
+                                  >
+                                    {row.runningBalance > 0
+                                      ? `זכות ${formatILS(row.runningBalance)}`
+                                      : row.runningBalance < 0
+                                      ? `חובה ${formatILS(Math.abs(row.runningBalance))}`
+                                      : '₪0.00'}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+
+                            {t && (
+                              <div className="flex items-center justify-end gap-1.5 pt-0.5">
                                 <button
                                   type="button"
                                   onClick={() => openEditTxModal(t)}
@@ -1052,9 +1238,9 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                                   מחק
                                 </button>
                               </div>
-                            </div>
+                            )}
 
-                            {hasHistory && historyOpen && (
+                            {hasHistory && historyOpen && t && (
                               <div className="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-1 text-[11px] text-amber-950">
                                 <div className="font-extrabold">תיעוד היסטורי של עריכות:</div>
                                 {t.edit_history!.map((h, i) => (

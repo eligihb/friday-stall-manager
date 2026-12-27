@@ -3905,25 +3905,32 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     const totalBilled = round2(
       activeUserOrders.reduce((s, o) => s + (Number(o.total_amount) || 0), 0)
     );
-    const orderPaid = round2(
-      activeUserOrders.reduce((s, o) => s + (Number(o.paid_amount) || 0), 0)
+    // זיהוי הזמנות שכבר יש להן תנועת תשלום מקושרת ב-transactions (למניעת כפל ספירה)
+    const hasLinkedTx = (o: StoredOrder) =>
+      userIncomeTx.some((t) => {
+        const note = String(t.notes || '');
+        const cat = String(t.category || '');
+        if (note.includes(`#${o.id}`)) return true;
+        if (
+          (cat.includes('תשלום הזמנת') || cat.includes('מכירה מיוחדת')) &&
+          t.friday_date === o.friday_date &&
+          Math.abs((Number(t.amount) || 0) - (Number(o.paid_amount) || 0)) < 0.01
+        ) {
+          return true;
+        }
+        return false;
+      });
+
+    const txTotalPaid = round2(
+      userIncomeTx.reduce((s, t) => s + (Number(t.amount) || 0), 0)
     );
-    // תנועות תשלום עצמאיות בכרטסת (לא כפולות עם paid_amount של הזמנה)
-    const standaloneTxPaid = round2(
-      userIncomeTx
-        .filter((t) => {
-          const cat = String(t.category || '');
-          const note = String(t.notes || '');
-          const isOrderLinked =
-            cat.includes('תשלום הזמנת') ||
-            cat.includes('מכירה מיוחדת') ||
-            note.includes('הזמנה #');
-          return !isOrderLinked;
-        })
-        .reduce((s, t) => s + (Number(t.amount) || 0), 0)
+    const unlinkedOrderPaid = round2(
+      activeUserOrders
+        .filter((o) => (Number(o.paid_amount) || 0) > 0 && !hasLinkedTx(o))
+        .reduce((s, o) => s + (Number(o.paid_amount) || 0), 0)
     );
 
-    const computedBalance = round2(orderPaid + standaloneTxPaid - totalBilled);
+    const computedBalance = round2(txTotalPaid + unlinkedOrderPaid - totalBilled);
     if (Math.abs((Number(target.balance) || 0) - computedBalance) > 0.005) {
       target.balance = computedBalance;
       return true;
