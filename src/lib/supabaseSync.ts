@@ -636,10 +636,12 @@ export async function pushLocalStateToCloud(options?: {
   isSyncInProgress = true;
   setSyncStatus({ state: 'syncing', lastError: null });
   try {
+    let remoteRawStorageBase: Record<string, string | null> | null = null;
     if (options?.mergeWithRemoteFirst) {
       const existingRow = await fetchRemoteStallSyncRow().catch(() => null);
       if (existingRow?.data && hasRemotePayloadContent(existingRow.data)) {
         const remotePayload = existingRow.data;
+        remoteRawStorageBase = remotePayload.rawStorage || null;
         const localDbRaw = localStorage.getItem('ht_static_db_v1');
         const remoteDbRaw = remotePayload.rawStorage?.ht_static_db_v1;
         const mergedDb = mergeRemoteAndLocalMainDb(remoteDbRaw, localDbRaw, true);
@@ -653,6 +655,15 @@ export async function pushLocalStateToCloud(options?: {
     }
 
     const allAppData = buildLocalSyncPayload();
+    // שמירה על מפתחות ענן קיימים (קופה/מלאי/הגדרות) כשלקוח אנונימי/Incognito דוחף הזמנה חדשה
+    if (remoteRawStorageBase) {
+      for (const [k, remoteVal] of Object.entries(remoteRawStorageBase)) {
+        if (k === 'ht_static_db_v1') continue;
+        if (!allAppData.rawStorage[k] && remoteVal) {
+          allAppData.rawStorage[k] = remoteVal;
+        }
+      }
+    }
     const nowIso = new Date().toISOString();
     await upsertRemoteStallSyncRow(allAppData, nowIso);
 

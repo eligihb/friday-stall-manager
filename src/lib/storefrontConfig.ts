@@ -20,7 +20,9 @@ export function isTrayAllowedForProduct(
 }
 
 export const DEFAULT_ADMIN_NAME = 'אליאב מנהל';
-export const DEFAULT_ADMIN_WHATSAPP = '0542452100';
+import { ORDERS_WHATSAPP_LOCAL_PHONE } from './constants';
+
+export const DEFAULT_ADMIN_WHATSAPP = ORDERS_WHATSAPP_LOCAL_PHONE;
 
 export const DEFAULT_MENU_SHARE_TEMPLATE = `*{שם_עסק}*
 תפריט יום שישי — מאפים תימניים מהטאבון.

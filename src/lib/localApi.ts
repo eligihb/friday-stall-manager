@@ -1,4 +1,5 @@
 import { resolveListPrice } from './pricing';
+import { ORDERS_WHATSAPP_LOCAL_PHONE } from './constants';
 import { isBakeryOrderProduct, isFalafelPitaPack } from './productUtils';
 import type {
   AdminProduct,
@@ -261,7 +262,7 @@ function createInitialDb(): LocalDb {
     catalogUpdatedV228: true,
     settings: {
       business_name: 'דוכן שישי תימני',
-      admin_whatsapp_phone: '0542452100',
+      admin_whatsapp_phone: ORDERS_WHATSAPP_LOCAL_PHONE,
       default_delivery_fee: 0,
       whatsapp_footer: 'שבת שלום ומבורכת! 🕯️',
     },
@@ -503,13 +504,14 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
   if (!db.settings) {
     db.settings = {
       business_name: 'דוכן שישי תימני',
-      admin_whatsapp_phone: '0542452100',
+      admin_whatsapp_phone: ORDERS_WHATSAPP_LOCAL_PHONE,
       default_delivery_fee: 0,
       whatsapp_footer: 'שבת שלום ומבורכת! 🕯️',
     };
   }
-  if (!db.settings.admin_whatsapp_phone) {
-    db.settings.admin_whatsapp_phone = '0542452100';
+  const adminWaDigits = String(db.settings.admin_whatsapp_phone || '').replace(/\D/g, '');
+  if (!adminWaDigits || adminWaDigits.endsWith('542452100') || adminWaDigits.endsWith('505551000')) {
+    db.settings.admin_whatsapp_phone = ORDERS_WHATSAPP_LOCAL_PHONE;
   }
   if (db.settings.business_name === 'המטבח התימני') {
     db.settings.business_name = 'דוכן שישי תימני';
@@ -1888,7 +1890,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       business_name: db.settings.business_name || 'דוכן שישי תימני',
       business_address: db.settings.business_address || '',
       pickup_hours: '08:00–13:00',
-      admin_whatsapp_phone: db.settings.admin_whatsapp_phone || '0542452100',
+      admin_whatsapp_phone: ORDERS_WHATSAPP_LOCAL_PHONE,
       whatsapp_footer: db.settings.whatsapp_footer || 'שבת שלום ומבורכת! 🕯️',
       products: sortProducts(db.products)
         .filter((p) => p.is_active)
@@ -2474,6 +2476,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
 
       existingToReplace.total_amount = nextTotal;
       existingToReplace.status = 'pending';
+      existingToReplace.updated_at = new Date().toISOString();
       existingToReplace.order_type = existingToReplace.order_type || 'customer';
       existingToReplace.notes = [phone ? `טלפון: ${phone}` : '', payPrefNote, notesRaw]
         .filter(Boolean)
@@ -2500,7 +2503,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         status: 'awaiting_approval',
         items: resultItems,
         business_name: db.settings.business_name || 'דוכן שישי תימני',
-        admin_whatsapp_phone: db.settings.admin_whatsapp_phone || '0542452100',
+        admin_whatsapp_phone: ORDERS_WHATSAPP_LOCAL_PHONE,
         whatsapp_footer: db.settings.whatsapp_footer || 'שבת שלום ומבורכת! 🕯️',
       } as T;
     }
@@ -2574,6 +2577,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
 
       existingToMerge.total_amount = nextTotal;
       existingToMerge.status = 'pending';
+      existingToMerge.updated_at = new Date().toISOString();
       existingToMerge.order_type = existingToMerge.order_type || 'customer';
       const additionNote = [payPrefNote, notesRaw ? `תוספת: ${notesRaw}` : '']
         .filter(Boolean)
@@ -2601,7 +2605,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         status: 'awaiting_approval',
         items: resultItems,
         business_name: db.settings.business_name || 'דוכן שישי תימני',
-        admin_whatsapp_phone: db.settings.admin_whatsapp_phone || '0542452100',
+        admin_whatsapp_phone: ORDERS_WHATSAPP_LOCAL_PHONE,
         whatsapp_footer: db.settings.whatsapp_footer || 'שבת שלום ומבורכת! 🕯️',
       } as T;
     }
@@ -2653,6 +2657,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     ]
       .filter(Boolean)
       .join(' | ');
+    const nowIsoOrder = new Date().toISOString();
     db.orders.push({
       id: orderId,
       user_id: matchedCustomer.id,
@@ -2668,7 +2673,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       paid_amount: 0,
       status: 'pending',
       notes: combinedNotes,
-      created_at: new Date().toISOString().slice(0, 10),
+      created_at: nowIsoOrder,
+      updated_at: nowIsoOrder,
     });
     matchedCustomer.balance = round2((matchedCustomer.balance || 0) - total_amount);
     saveDb(db, false);
@@ -2689,7 +2695,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       status: 'awaiting_approval',
       items: resultItems,
       business_name: db.settings.business_name || 'דוכן שישי תימני',
-      admin_whatsapp_phone: db.settings.admin_whatsapp_phone || '0542452100',
+      admin_whatsapp_phone: ORDERS_WHATSAPP_LOCAL_PHONE,
       whatsapp_footer: db.settings.whatsapp_footer || 'שבת שלום ומבורכת! 🕯️',
     } as T;
   }

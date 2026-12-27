@@ -28,9 +28,9 @@ import { formatFridayLabel, formatILS, getActiveWeekRange, ORDER_STATUS_LABELS }
 import { getOrderProgressMeta } from '../lib/orderProgress';
 import { buildClassicMenuRows, formatClassicMenuWhatsAppText } from '../lib/classicMenuFormat';
 import { buildDigitalMenuUrl, buildWhatsAppShareUrl, formatPublicApprovalWhatsApp } from '../lib/whatsappFormat';
+import { ORDERS_WHATSAPP_PHONE } from '../lib/constants';
 import { isProductInStock, loadStockMap } from '../lib/stockState';
 import {
-  DEFAULT_ADMIN_WHATSAPP,
   SALE_FORMAT_LABELS,
   isCustomerPreorderActive,
   isProductVisibleToCustomers,
@@ -907,10 +907,7 @@ export function DigitalMenuPage() {
       } catch {}
       fetchCustomerHistory(nextProfile);
 
-      const targetPhone =
-        data?.admin_whatsapp_phone && data.admin_whatsapp_phone !== '050-5551000'
-          ? data.admin_whatsapp_phone
-          : DEFAULT_ADMIN_WHATSAPP;
+      const targetPhone = ORDERS_WHATSAPP_PHONE;
 
       const addedItemsForWa = cartRows.map((r) => ({
         product_id: r.productId,
@@ -977,7 +974,6 @@ export function DigitalMenuPage() {
       setCartRows([]);
       setNotes('');
       setCheckoutOpen(false);
-      window.open(waUrl, '_blank', 'noopener,noreferrer');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה בשליחת ההזמנה');
     } finally {
@@ -1376,16 +1372,19 @@ export function DigitalMenuPage() {
               </button>
             </div>
 
-            {/* קישור משני עדין לשליחה חוזרת בוואטסאפ */}
-            <div className="pt-2 border-t border-[#F3E9DC] text-center">
+            {/* כפתור ראשי לשליחת אישור בוואטסאפ לאליה — מוצג רק לאחר שמירה מאומתת בענן */}
+            <div className="pt-2 border-t border-[#F3E9DC] space-y-2 text-center">
+              <div className="text-xs font-extrabold text-emerald-800">
+                ✓ ההזמנה נשמרה בהצלחה במערכת (#{submitted.orderId})
+              </div>
               <a
                 href={submitted.waUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-[#25D366] underline underline-offset-2"
+                className="w-full py-3 px-4 rounded-xl bg-[#25D366] hover:bg-[#1EB958] text-white font-extrabold text-sm inline-flex items-center justify-center gap-2 shadow-sm"
               >
-                <ExternalLink className="w-3 h-3" />
-                <span>וואטסאפ לא נפתח אוטומטית? לחץ לשליחה חוזרת</span>
+                <ExternalLink className="w-4 h-4" />
+                <span>שלח אישור בוואטסאפ לאליה</span>
               </a>
             </div>
           </section>

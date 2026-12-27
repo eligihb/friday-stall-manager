@@ -642,7 +642,7 @@ export function SettingsPage() {
                 disabled={!isSuperAdmin}
                 value={settings.admin_whatsapp_phone}
                 onChange={(e) => setSettings({ ...settings, admin_whatsapp_phone: e.target.value })}
-                placeholder="0542452100"
+                placeholder="0543362775"
                 className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:bg-slate-100 disabled:text-slate-500 text-left text-sm tabular-nums"
               />
             </div>

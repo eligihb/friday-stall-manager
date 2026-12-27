@@ -22,6 +22,7 @@ import {
 } from '../lib/format';
 import { getFridayPricingStatus } from '../lib/pricingCutoff';
 import { buildWhatsAppShareUrl, formatPublicApprovalWhatsApp } from '../lib/whatsappFormat';
+import { ORDERS_WHATSAPP_PHONE } from '../lib/constants';
 import { isProductInStock, loadStockMap } from '../lib/stockState';
 import { APP_BRAND_NAME, APP_VERSION } from '../lib/version';
 import { BottomSheet } from '../components/BottomSheet';
@@ -217,7 +218,7 @@ export function PublicStorefront({ onOpenStaffLogin }: PublicStorefrontProps) {
         total_amount: res.total_amount,
         notes: notes.trim(),
       });
-      const waUrl = buildWhatsAppShareUrl(waText, res.admin_whatsapp_phone);
+      const waUrl = buildWhatsAppShareUrl(waText, ORDERS_WHATSAPP_PHONE);
 
       setReceipt({
         id: res.id,
@@ -230,9 +231,6 @@ export function PublicStorefront({ onOpenStaffLogin }: PublicStorefrontProps) {
       });
       setCart({});
       setNotes('');
-
-      // פתיחה מיידית של וואטסאפ לאישור מול המנהל
-      window.open(waUrl, '_blank', 'noopener,noreferrer');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה בשליחת ההזמנה');
     } finally {

@@ -14,6 +14,7 @@ import {
   Tag,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { ORDERS_WHATSAPP_PHONE } from '../lib/constants';
 import { getOrderProgressMeta } from '../lib/orderProgress';
 import { ensureInitialCloudHydration } from '../lib/supabaseSync';
 import {
@@ -224,7 +225,7 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
         total_amount: cancelTarget.total_amount,
         notes: cancelTarget.notes,
       });
-      const waUrl = buildWhatsAppShareUrl(waText, settings?.admin_whatsapp_phone);
+      const waUrl = buildWhatsAppShareUrl(waText, ORDERS_WHATSAPP_PHONE);
       setCancelWaUrl(waUrl);
       setCancelNoticeOrderId(cancelTarget.id);
       setCancelTarget(null);
@@ -606,7 +607,7 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
                               `שלום, לגבי הזמנה #${focusedOrder.id} (${
                                 customer?.name || focusedOrder.recipient_name
                               }) ל-${formatFridayLabel(focusedOrder.friday_date)}: אשמח לעדכן / לשאול לגבי ההזמנה.`,
-                              settings?.admin_whatsapp_phone
+                              ORDERS_WHATSAPP_PHONE
                             )}
                             target="_blank"
                             rel="noopener noreferrer"
