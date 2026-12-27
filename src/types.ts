@@ -213,7 +213,7 @@ export interface SupplierPaymentReport {
   supplier_name: string;
   amount: number;
   payment_method: PaymentMethod;
-  status: 'pending' | 'approved';
+  status: 'pending' | 'approved' | 'rejected';
   notes: string;
   created_at: string;
   approved_at?: string | null;

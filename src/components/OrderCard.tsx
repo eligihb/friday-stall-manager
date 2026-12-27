@@ -84,6 +84,7 @@ interface OrderCardProps {
   onQuickPay?: (order: Order) => void;
   onOpenInvoice?: (order: Order) => void;
   onEdit?: (order: Order) => void;
+  onDuplicate?: (order: Order) => void;
   onDelete?: (orderId: number, order?: Order) => void | Promise<void>;
   onPermanentDelete?: (orderId: number, order?: Order) => void | Promise<void>;
   onOpenLedger?: (userId: number) => void;
@@ -98,6 +99,7 @@ export function OrderCard({
   onQuickPay,
   onOpenInvoice,
   onEdit,
+  onDuplicate,
   onDelete,
   onPermanentDelete,
   onOpenLedger,
@@ -903,6 +905,20 @@ export function OrderCard({
                 title="כרטסת לקוח"
               >
                 <BookOpen className="w-4 h-4" />
+              </button>
+            )}
+            {onDuplicate && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDuplicate(order);
+                }}
+                className="inline-flex items-center gap-1 py-1.5 px-2.5 rounded-lg bg-[#FFF7ED] hover:bg-[#FFEDD5] border border-[#F3D2B3] text-[#9A420E] font-bold"
+                title="שכפל הזמנה"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>שכפל</span>
               </button>
             )}
             {onEdit && (

@@ -4690,18 +4690,19 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     }
     total_amount = round2(total_amount);
 
+    const isFromSupplierPortal = me.role === 'supplier';
     db.orders.push({
       id: orderId,
       user_id: targetSup.id,
       recipient_name: targetSup.name,
       friday_date,
       order_type: 'supplier',
-      source: me.role === 'supplier' ? 'auto' : 'manual',
+      source: isFromSupplierPortal ? 'auto' : 'manual',
       delivery_fee: 0,
       credit_discount: 0,
       total_amount,
       paid_amount: 0,
-      status: 'pending',
+      status: isFromSupplierPortal ? 'awaiting_approval' : 'pending',
       notes: String(body.notes || '').trim(),
       created_at: new Date().toISOString(),
       created_by: { id: me.id, name: me.name, role: me.role },
@@ -4709,13 +4710,16 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       updated_at: new Date().toISOString(),
     });
 
-    targetSup.balance = round2((Number(targetSup.balance) || 0) - total_amount);
+    // הזמנה שנשלחה ע"י הספק ממתינה לאישור מנהל ואינה משויכת לכרטסת/יתרה עד לאישור
+    if (!isFromSupplierPortal) {
+      targetSup.balance = round2((Number(targetSup.balance) || 0) - total_amount);
+    }
     appendActivityLog(
       {
         actorId: me.id,
         actorName: me.name,
         actorRole: me.role,
-        action: 'הזמנת ספק חדשה',
+        action: isFromSupplierPortal ? 'הזמנת ספק (ממתינה לאישור מנהל)' : 'הזמנת ספק חדשה',
         targetLabel: `הזמנה #${orderId} — ${targetSup.name}`,
         details: `₪${total_amount}`,
       },
@@ -4729,7 +4733,75 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     if (!pushed) {
       throwErr('לא הצלחנו לשמור את ההזמנה בענן Supabase. נסה שוב.', 503);
     }
-    return { ok: true, id: orderId, total_amount, friday_date } as T;
+    return {
+      ok: true,
+      id: orderId,
+      total_amount,
+      friday_date,
+      status: isFromSupplierPortal ? 'awaiting_approval' : 'pending',
+    } as T;
+  }
+
+  // אישור או דחיית הזמנת ספק שממתינה לאישור מנהל
+  const supOrderDecisionMatch = path.match(/^\/api\/supplier\/orders\/(\d+)\/(approve|reject)$/);
+  if (supOrderDecisionMatch && method === 'POST') {
+    if (!isOperator) throwErr('אין הרשאה לאישור הזמנת ספק', 403);
+    await ensureInitialCloudHydration(true).catch(() => false);
+    db = loadDb();
+    const ordId = Number(supOrderDecisionMatch[1]);
+    const decision = supOrderDecisionMatch[2] as 'approve' | 'reject';
+    const ord = db.orders.find((o) => Number(o.id) === ordId);
+    if (!ord) throwErr('ההזמנה לא נמצאה', 404);
+    const sup = db.users.find((u) => Number(u.id) === Number(ord.payer_id || ord.user_id));
+
+    if (decision === 'approve') {
+      if (ord.status === 'awaiting_approval') {
+        ord.status = 'pending';
+        ord.updated_at = new Date().toISOString();
+        ord.updated_by = { id: me.id, name: me.name, role: me.role };
+        if (sup) {
+          sup.balance = round2((Number(sup.balance) || 0) - (Number(ord.total_amount) || 0));
+        }
+      }
+    } else {
+      ord.status = 'cancelled';
+      ord.updated_at = new Date().toISOString();
+      ord.updated_by = { id: me.id, name: me.name, role: me.role };
+    }
+    saveDb(db, false);
+    await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+    return { ok: true, id: ordId, status: ord.status } as T;
+  }
+
+  // שמירת שמות שבועיים לאגד מארזים מפורטל הספק (ללא שינוי כמויות/מוצרים)
+  if (path === '/api/supplier/bundle-names' && method === 'POST') {
+    await ensureInitialCloudHydration(true).catch(() => false);
+    db = loadDb();
+    const orderIds = Array.isArray(body.order_ids) ? body.order_ids.map(Number) : [];
+    const names = Array.isArray(body.names) ? body.names.map((n: unknown) => String(n || '').trim()) : [];
+    if (!orderIds.length) throwErr('לא נמצאו הזמנות באגד', 400);
+
+    const nowIso = new Date().toISOString();
+    let updatedCount = 0;
+    orderIds.forEach((oid: number, idx: number) => {
+      const ord = db.orders.find((o) => Number(o.id) === oid);
+      if (!ord) return;
+      if (me.role === 'supplier' && Number(ord.payer_id || ord.user_id) !== Number(me.id)) return;
+      const newName = names[idx];
+      if (newName) {
+        ord.recipient_name = newName;
+        ord.updated_at = nowIso;
+        updatedCount += 1;
+      }
+    });
+    saveDb(db, false);
+    const pushed = await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(
+      () => false
+    );
+    if (!pushed) {
+      throwErr('שגיאה בשמירת השמות בענן. נסה שוב.', 503);
+    }
+    return { ok: true, updatedCount } as T;
   }
 
   if (path === '/api/supplier/payment-reports' && method === 'POST') {
@@ -4754,12 +4826,16 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     );
     db.nextIds.supplier_payment_reports = nextRepId + 1;
 
+    const rawMethod = String(body.payment_method || 'transfer') as PaymentMethod;
+    const allowedMethods: PaymentMethod[] = ['transfer', 'bit', 'paybox', 'cash'];
+    const safeMethod: PaymentMethod = allowedMethods.includes(rawMethod) ? rawMethod : 'transfer';
+
     const report: SupplierPaymentReport = {
       id: nextRepId,
       supplier_id: targetSup.id,
       supplier_name: targetSup.name,
       amount,
-      payment_method: 'cash',
+      payment_method: safeMethod,
       status: 'pending',
       notes: String(body.notes || '').trim(),
       created_at: new Date().toISOString(),
@@ -4786,6 +4862,25 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     if (!pushed) {
       throwErr('שגיאה בשמירת דיווח התשלום בענן. נסה שוב.', 503);
     }
+    return { ok: true, report } as T;
+  }
+
+  const rejectReportMatch = path.match(/^\/api\/supplier\/payment-reports\/(\d+)\/reject$/);
+  if (rejectReportMatch && method === 'POST') {
+    const canApprove = me.role === 'admin' || me.roleLabel === 'מנהל';
+    if (!canApprove) {
+      throwErr('דחיית דיווח תשלום מותרת למנהל בלבד', 403);
+    }
+    await ensureInitialCloudHydration(true).catch(() => false);
+    db = loadDb();
+    const repId = Number(rejectReportMatch[1]);
+    const report = (db.supplier_payment_reports || []).find((r) => r.id === repId);
+    if (!report) throwErr('דיווח התשלום לא נמצא', 404);
+    report.status = 'rejected';
+    report.approved_at = new Date().toISOString();
+    report.approved_by = me.name;
+    saveDb(db, false);
+    await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
     return { ok: true, report } as T;
   }
 
@@ -4820,11 +4915,11 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       friday_date: getActiveWeekRange().fridayDate,
       type: 'income',
       category: 'סגירת חוב ספק',
-      payment_method: 'cash',
+      payment_method: report.payment_method || 'cash',
       amount: report.amount,
       user_id: sup.id,
       notes: [
-        `תשלום מזומן שאושר מאת ${sup.name}`,
+        `תשלום שאושר מאת ${sup.name}`,
         report.notes || '',
         `(report#${report.id})`,
       ]

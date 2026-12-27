@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
+  Check,
   ChevronDown,
   ChevronUp,
   CreditCard,
@@ -9,6 +10,7 @@ import {
   Search,
   ShoppingBag,
   Trash2,
+  X,
 } from 'lucide-react';
 import { ReportExportBar } from './ReportExportBar';
 import { BakeryLedgerModal } from './BakeryLedgerModal';
@@ -44,6 +46,7 @@ import type {
   Order,
   PaymentMethod,
   SubsidizedOverviewResponse,
+  SupplierPaymentReport,
   Transaction,
   User,
   UserRole,
@@ -83,8 +86,10 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
     user: User;
     orders: Order[];
     transactions: Transaction[];
+    paymentReports?: SupplierPaymentReport[];
   } | null>(null);
   const [loadingProfile, setLoadingProfile] = useState(false);
+  const [approvalBusyKey, setApprovalBusyKey] = useState<string | null>(null);
 
   // מודאל הוספת משתמש חדש (ברמה 1)
   const [createOpen, setCreateOpen] = useState(false);
@@ -234,6 +239,7 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
         user: User;
         orders: Order[];
         transactions: Transaction[];
+        paymentReports?: SupplierPaymentReport[];
       }>(`/api/users/${uid}/ledger`);
       setProfileLedger(res);
       const u = res.user;
@@ -271,6 +277,66 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
       setProfileLedger(null);
     }
   }, [selectedUserId, loadSelectedProfile]);
+
+  const handleApproveSupplierOrder = async (orderId: number) => {
+    setApprovalBusyKey(`order-${orderId}`);
+    setError('');
+    try {
+      await apiFetch(`/api/supplier/orders/${orderId}/approve`, { method: 'POST' });
+      showToast(`הזמנה #${orderId} אושרה ונכנסה לייצור וכרטסת`);
+      if (selectedUserId != null) await loadSelectedProfile(selectedUserId);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה באישור הזמנת ספק');
+    } finally {
+      setApprovalBusyKey(null);
+    }
+  };
+
+  const handleRejectSupplierOrder = async (orderId: number) => {
+    setApprovalBusyKey(`order-${orderId}`);
+    setError('');
+    try {
+      await apiFetch(`/api/supplier/orders/${orderId}/reject`, { method: 'POST' });
+      showToast(`הזמנה #${orderId} נדחתה`);
+      if (selectedUserId != null) await loadSelectedProfile(selectedUserId);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה בדחיית הזמנת ספק');
+    } finally {
+      setApprovalBusyKey(null);
+    }
+  };
+
+  const handleApprovePaymentReport = async (reportId: number) => {
+    setApprovalBusyKey(`pay-${reportId}`);
+    setError('');
+    try {
+      await apiFetch(`/api/supplier/payment-reports/${reportId}/approve`, { method: 'POST' });
+      showToast('דיווח התשלום אושר ונרשם בכרטסת');
+      if (selectedUserId != null) await loadSelectedProfile(selectedUserId);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה באישור דיווח התשלום');
+    } finally {
+      setApprovalBusyKey(null);
+    }
+  };
+
+  const handleRejectPaymentReport = async (reportId: number) => {
+    setApprovalBusyKey(`pay-${reportId}`);
+    setError('');
+    try {
+      await apiFetch(`/api/supplier/payment-reports/${reportId}/reject`, { method: 'POST' });
+      showToast('דיווח התשלום נדחה');
+      if (selectedUserId != null) await loadSelectedProfile(selectedUserId);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה בדחיית דיווח התשלום');
+    } finally {
+      setApprovalBusyKey(null);
+    }
+  };
 
   const orderCountsByUser = useMemo(() => countOrdersByUser(orders), [orders]);
 
@@ -991,6 +1057,60 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                   </button>
                 </div>
 
+                {/* התראת הזמנות נוספות מהפורטל שממתינות לאישור מנהל */}
+                {(() => {
+                  const awaitingOrders = (profileLedger?.orders || []).filter(
+                    (o) => o.status === 'awaiting_approval'
+                  );
+                  if (awaitingOrders.length === 0) return null;
+                  return (
+                    <div className="p-3 bg-amber-50 border-b border-amber-200 space-y-2">
+                      <div className="text-xs font-extrabold text-amber-900">
+                        ⏳ הזמנות נוספות ממתינות לאישור מנהל ({awaitingOrders.length})
+                      </div>
+                      {awaitingOrders.map((o) => {
+                        const busy = approvalBusyKey === `order-${o.id}`;
+                        return (
+                          <div
+                            key={o.id}
+                            className="bg-white rounded-xl border border-amber-200 p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                          >
+                            <div className="text-xs min-w-0">
+                              <div className="font-extrabold text-slate-900">
+                                #{o.id} · {formatFridayLabel(o.friday_date)} ·{' '}
+                                <span className="text-amber-800">{formatILS(o.total_amount)}</span>
+                              </div>
+                              <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                                {(o.items || []).map((it) => `${it.product_name} ×${it.quantity}`).join(' · ')}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleApproveSupplierOrder(o.id)}
+                                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>{busy ? 'מאשר...' : 'אשר והכנס לייצור וכרטסת'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleRejectSupplierOrder(o.id)}
+                                className="px-2.5 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 disabled:opacity-50 border border-red-200 text-red-700 text-xs font-extrabold inline-flex items-center gap-1"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                                <span>דחה</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
+
                 {!profileLedger || profileLedger.orders.length === 0 ? (
                   <div className="p-10 text-center text-xs text-slate-400">
                     אין עדיין הזמנות רשומות.
@@ -1272,6 +1392,71 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
             {/* לשונית 2: כרטסת עסקית מאוחדת (חיובים + תשלומים + יתרה מצטברת) */}
             {profileTab === 'ledger' && (
               <div className="space-y-4">
+                {/* התראת דיווחי תשלום מהספק שממתינים לאישור מנהל */}
+                {(() => {
+                  const pendingReports = (profileLedger?.paymentReports || []).filter(
+                    (r) => r.status === 'pending'
+                  );
+                  if (pendingReports.length === 0) return null;
+                  return (
+                    <div className="bg-amber-50 border-2 border-amber-300 rounded-3xl p-3.5 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-xs sm:text-sm font-extrabold text-amber-900">
+                          ⏳ דיווחי תשלום ממתינים לאישור מנהל ({pendingReports.length})
+                        </div>
+                        <span className="text-[11px] font-bold text-amber-700">
+                          לא משנה יתרה עד לאישור
+                        </span>
+                      </div>
+                      <div className="space-y-2">
+                        {pendingReports.map((r) => {
+                          const busy = approvalBusyKey === `pay-${r.id}`;
+                          const methodLabel =
+                            PAYMENT_METHOD_LABELS[(r.payment_method || 'transfer') as PaymentMethod] ||
+                            r.payment_method ||
+                            'העברה';
+                          return (
+                            <div
+                              key={r.id}
+                              className="bg-white rounded-2xl border border-amber-200 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                            >
+                              <div className="text-xs min-w-0">
+                                <div className="font-extrabold text-slate-900">
+                                  {formatILS(r.amount)} · {methodLabel}
+                                </div>
+                                <div className="text-[11px] text-slate-500 mt-0.5">
+                                  {r.created_at?.slice(0, 10)}
+                                  {r.notes ? ` · ${r.notes}` : ''}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handleApprovePaymentReport(r.id)}
+                                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>{busy ? 'מאשר...' : 'אשר תשלום'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handleRejectPaymentReport(r.id)}
+                                  className="px-2.5 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 disabled:opacity-50 border border-red-200 text-red-700 text-xs font-extrabold inline-flex items-center gap-1"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                  <span>דחה</span>
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {/* שורת סיכום עליונה: סה"כ חיובים | סה"כ תשלומים | יתרה נוכחית + כפתור תיעוד תשלום */}
                 <div className="bg-white rounded-3xl border border-[#E8D5BE] p-4 space-y-3 tabular-nums">
                   <div className="grid grid-cols-3 gap-2">

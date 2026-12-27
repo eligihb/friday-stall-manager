@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
-import { Plus, Minus, Search, ChevronDown, ChevronUp, LayoutGrid, List, RefreshCw, Trash2, X, Edit3, Share2, Sparkles, RotateCcw, History, CheckCircle2, SlidersHorizontal, Clock, Package } from 'lucide-react';
+import { Plus, Minus, Search, ChevronDown, ChevronUp, LayoutGrid, List, RefreshCw, Trash2, X, Edit3, Share2, Sparkles, RotateCcw, History, CheckCircle2, SlidersHorizontal, Clock, Package, Copy, Check } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { downloadCsv } from '../lib/csvExport';
 import { TableExportActions } from '../components/TableExportActions';
@@ -580,6 +580,44 @@ export function CustomerOrdersPage() {
     setModalOpen(true);
   };
 
+  const openDuplicateModal = (o: Order) => {
+    openEditModal(o);
+    setEditingOrder(null);
+    setFormFriday(fridayDate || getActiveWeekRange().fridayDate);
+    setPaidAmount('0');
+    setIsUnpaidLocked(true);
+    setPaymentMethod('paybox');
+    setModalOpen(true);
+  };
+
+  const [approvingSupplierOrderId, setApprovingSupplierOrderId] = useState<number | null>(null);
+
+  const handleApproveSupplierOrder = async (orderId: number) => {
+    setApprovingSupplierOrderId(orderId);
+    setError('');
+    try {
+      await apiFetch(`/api/supplier/orders/${orderId}/approve`, { method: 'POST' });
+      await loadData(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה באישור הזמנת הספק');
+    } finally {
+      setApprovingSupplierOrderId(null);
+    }
+  };
+
+  const handleRejectSupplierOrder = async (orderId: number) => {
+    setApprovingSupplierOrderId(orderId);
+    setError('');
+    try {
+      await apiFetch(`/api/supplier/orders/${orderId}/reject`, { method: 'POST' });
+      await loadData(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה בדחיית הזמנת הספק');
+    } finally {
+      setApprovingSupplierOrderId(null);
+    }
+  };
+
   // טעינת מחיר מומלץ / היסטורי למכירות מיוחדות עבור מוצרים וכמויות שנבחרו
   useEffect(() => {
     if (!modalOpen || formOrderType !== 'special') return;
@@ -1056,6 +1094,67 @@ export function CustomerOrdersPage() {
         </button>
       </div>
 
+      {/* התראה על הזמנות ספק נוספות שממתינות לאישור מנהל */}
+      {(() => {
+        const pendingSupplierOrders = allTypesWeekOrders.filter(
+          (o) => o.order_type === 'supplier' && o.status === 'awaiting_approval'
+        );
+        if (pendingSupplierOrders.length === 0) return null;
+        return (
+          <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl p-3 space-y-2 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs sm:text-sm font-extrabold text-amber-900">
+                ⏳ הזמנות ספק ממתינות לאישור ({pendingSupplierOrders.length})
+              </div>
+              <span className="text-[11px] font-bold text-amber-700">
+                לא נכנס לייצור או לכרטסת עד לאישור
+              </span>
+            </div>
+            <div className="space-y-2">
+              {pendingSupplierOrders.map((o) => {
+                const isBusy = approvingSupplierOrderId === o.id;
+                return (
+                  <div
+                    key={o.id}
+                    className="bg-white rounded-xl border border-amber-200 p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0 text-xs">
+                      <div className="font-extrabold text-slate-900 truncate">
+                        #{o.id} · {o.recipient_name || o.user_name} ·{' '}
+                        <span className="text-amber-800">{formatILS(computeEffectiveOrderTotal(o))}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                        {(o.items || []).map((it) => `${it.product_name} ×${it.quantity}`).join(' · ')}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleApproveSupplierOrder(o.id)}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>{isBusy ? 'מאשר...' : 'אשר והכנס לייצור וכרטסת'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleRejectSupplierOrder(o.id)}
+                        className="px-2.5 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 disabled:opacity-50 border border-red-200 text-red-700 text-xs font-extrabold inline-flex items-center gap-1"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>דחה</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* סרגל סינון אחיד ב-2 שורות נקיות בלבד */}
       {(() => {
         const activeWeek = allTypesWeekOrders.filter(
@@ -1259,6 +1358,7 @@ export function CustomerOrdersPage() {
                       onCycleStatus={handleCycleStatus}
                       onQuickPay={(ord) => setPayOrder(ord)}
                       onEdit={openEditModal}
+                      onDuplicate={openDuplicateModal}
                       onDelete={handleDelete}
                       onPermanentDelete={handlePermanentDelete}
                       onOpenLedger={openCustomerLedger}
@@ -2481,6 +2581,18 @@ export function CustomerOrdersPage() {
                     <span>וואטסאפ</span>
                   </a>
                 )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = viewOrder;
+                    setViewOrder(null);
+                    openDuplicateModal(target);
+                  }}
+                  className="h-11 w-full rounded-xl bg-[#FFF7ED] hover:bg-[#FFEDD5] border border-[#F3D2B3] text-[#9A420E] font-extrabold inline-flex items-center justify-center gap-1.5"
+                >
+                  <Copy className="w-4 h-4" />
+                  <span>שכפל הזמנה</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
