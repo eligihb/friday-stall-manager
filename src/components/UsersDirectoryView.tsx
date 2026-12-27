@@ -139,6 +139,13 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
   const [deletingTx, setDeletingTx] = useState<Transaction | null>(null);
   const [deletingTxBusy, setDeletingTxBusy] = useState(false);
   const [deleteTxError, setDeleteTxError] = useState('');
+  const [expandedLedgerFridays, setExpandedLedgerFridays] = useState<Record<string, boolean>>({});
+  const [deleteOrdersModal, setDeleteOrdersModal] = useState<{
+    title: string;
+    orders: Order[];
+  } | null>(null);
+  const [deletingOrdersBusy, setDeletingOrdersBusy] = useState(false);
+  const [deleteOrdersError, setDeleteOrdersError] = useState('');
 
   // עריכת הזמנה בתוך מודאל פרטי ההזמנה
   const [editingInspectOrder, setEditingInspectOrder] = useState(false);
@@ -503,6 +510,29 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
     }
   };
 
+  const handleConfirmDeleteLedgerOrders = async () => {
+    if (!deleteOrdersModal || !selectedUser) return;
+    setDeletingOrdersBusy(true);
+    setDeleteOrdersError('');
+    try {
+      for (const ord of deleteOrdersModal.orders) {
+        await apiFetch(`/api/orders/${ord.id}`, { method: 'DELETE' });
+      }
+      const count = deleteOrdersModal.orders.length;
+      setDeleteOrdersModal(null);
+      showToast(
+        count > 1
+          ? `✓ נמחקו ${count} מארזים והיתרה עודכנה`
+          : '✓ ההזמנה נמחקה והיתרה עודכנה'
+      );
+      await Promise.all([loadData(), loadSelectedProfile(selectedUser.id)]);
+    } catch (err) {
+      setDeleteOrdersError(err instanceof Error ? err.message : 'שגיאה במחיקת ההזמנה');
+    } finally {
+      setDeletingOrdersBusy(false);
+    }
+  };
+
   const startEditInspectOrder = (ord: Order) => {
     setEditOrderItems(
       (ord.items || []).map((it) => ({
@@ -604,12 +634,23 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
     };
   }, [profileLedger, products, selectedUser]);
 
-  // בניית כרטסת עסקית מאוחדת (חובה = הזמנות, זכות = תשלומים + תשלומי הזמנה ללא תנועה מקושרת) + יתרה מצטברת
+  // בניית כרטסת עסקית מאוחדת (חובה = הזמנות מקובצות לפי שישי, זכות = תשלומים + תשלומי הזמנה ללא תנועה מקושרת) + יתרה מצטברת
   const unifiedLedger = useMemo(() => {
     const ords = (profileLedger?.orders || []).filter(
-      (o) => o.status !== 'cancelled' && o.status !== 'deleted_by_vendor'
+      (o) =>
+        o.status !== 'cancelled' &&
+        o.status !== 'deleted_by_vendor' &&
+        o.status !== 'awaiting_approval'
     );
     const txs = (profileLedger?.transactions || []).filter((t) => t.type === 'income');
+
+    type GroupedOrderItem = {
+      order: Order;
+      amount: number;
+      preorderAmount: number;
+      isSub: boolean;
+      label: string;
+    };
 
     type LedgerRow = {
       id: string;
@@ -622,6 +663,7 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
       runningBalance: number;
       tx?: Transaction;
       order?: Order;
+      groupedOrders?: GroupedOrderItem[];
     };
 
     const rawRows: Omit<LedgerRow, 'runningBalance'>[] = [];
@@ -641,6 +683,9 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
         return false;
       });
 
+    // קיבוץ חיובי הזמנות לפי תאריך שישי
+    const debitsByFriday = new Map<string, GroupedOrderItem[]>();
+
     for (const o of ords) {
       const isSub = o.order_type === 'charity';
       const dual = computeOrderCostAndPreorder(o.items || [], products);
@@ -650,16 +695,15 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
           ? ` — ${o.recipient_name}`
           : '';
       if (debitAmt > 0) {
-        rawRows.push({
-          id: `ord-${o.id}`,
-          date: o.friday_date,
-          sortKey: `${o.friday_date}|1|${String(o.id).padStart(8, '0')}`,
-          kind: 'debit',
-          label: `הזמנה #${o.id}${recipientTag}`,
-          sublabel: isSub ? `עלות מארז (מוקדמת ${formatILS(dual.preorderTotal)})` : undefined,
-          amount: round2(debitAmt),
+        const list = debitsByFriday.get(o.friday_date) || [];
+        list.push({
           order: o,
+          amount: round2(debitAmt),
+          preorderAmount: round2(dual.preorderTotal),
+          isSub,
+          label: `הזמנה #${o.id}${recipientTag}`,
         });
+        debitsByFriday.set(o.friday_date, list);
       }
       // אם יש paid_amount > 0 על ההזמנה ואין תנועת תשלום מקושרת — הוסף שורת זכות אוטומטית (ללא כפילות)
       const ordPaid = Number(o.paid_amount) || 0;
@@ -673,6 +717,40 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
           sublabel: 'תועד על גבי ההזמנה',
           amount: round2(ordPaid),
           order: o,
+        });
+      }
+    }
+
+    for (const [fri, list] of debitsByFriday.entries()) {
+      if (list.length === 1) {
+        const item = list[0];
+        rawRows.push({
+          id: `ord-${item.order.id}`,
+          date: fri,
+          sortKey: `${fri}|1|${String(item.order.id).padStart(8, '0')}`,
+          kind: 'debit',
+          label: item.label,
+          sublabel: item.isSub
+            ? `עלות מארז (מוקדמת ${formatILS(item.preorderAmount)})`
+            : undefined,
+          amount: item.amount,
+          order: item.order,
+        });
+      } else {
+        const sumAmt = round2(list.reduce((s, x) => s + x.amount, 0));
+        const sumPreorder = round2(list.reduce((s, x) => s + x.preorderAmount, 0));
+        const hasAnySub = list.some((x) => x.isSub);
+        rawRows.push({
+          id: `fri-group-${fri}`,
+          date: fri,
+          sortKey: `${fri}|1|00000000`,
+          kind: 'debit',
+          label: `סיכום הזמנות (${list.length} מארזים)`,
+          sublabel: hasAnySub
+            ? `לחץ לפירוט השמות והמארזים · שווי מוקדמת ${formatILS(sumPreorder)}`
+            : 'לחץ לפירוט ההזמנות של שישי זה',
+          amount: sumAmt,
+          groupedOrders: list.sort((a, b) => a.order.id - b.order.id),
         });
       }
     }
@@ -719,7 +797,7 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
   // רמה 2: תיק לקוח / ספק (כותרת קומפקטית + 3 לשוניות נקיות בלבד)
   // =========================================================================
   if (selectedUser) {
-    const balance = Number(selectedUser.balance) || 0;
+    const balance = profileLedger ? unifiedLedger.netBalance : Number(selectedUser.balance) || 0;
     const isPayer = isSupplierOrPayer(selectedUser);
     const isSubsidizedPayer =
       profileDualTotals.hasSubsidized ||
@@ -1158,15 +1236,41 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                         const t = row.tx;
                         const hasHistory = Boolean(t?.edit_history && t.edit_history.length > 0);
                         const historyOpen = Boolean(t && expandedTxHistoryId === t.id);
+                        const isGroupedFriday = Boolean(row.groupedOrders && row.groupedOrders.length > 1);
+                        const groupOpen = Boolean(isGroupedFriday && expandedLedgerFridays[row.date]);
+
                         return (
                           <div key={row.id} className="px-3.5 py-3 space-y-2 hover:bg-[#FDFBF7]">
-                            <div className="flex items-start justify-between gap-2">
+                            <div
+                              onClick={
+                                isGroupedFriday
+                                  ? () =>
+                                      setExpandedLedgerFridays((prev) => ({
+                                        ...prev,
+                                        [row.date]: !prev[row.date],
+                                      }))
+                                  : undefined
+                              }
+                              className={`flex items-start justify-between gap-2 ${
+                                isGroupedFriday ? 'cursor-pointer select-none' : ''
+                              }`}
+                            >
                               <div className="min-w-0 space-y-0.5">
                                 <div className="flex items-center gap-1.5 flex-wrap">
+                                  {isGroupedFriday &&
+                                    (groupOpen ? (
+                                      <ChevronUp className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                                    ) : (
+                                      <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                                    ))}
                                   <span className="text-[11px] font-bold text-slate-400">
                                     {row.date}
                                   </span>
-                                  {row.order ? (
+                                  {isGroupedFriday ? (
+                                    <span className="font-extrabold text-slate-900">
+                                      · {row.label}
+                                    </span>
+                                  ) : row.order ? (
                                     <button
                                       type="button"
                                       onClick={() => setInspectOrder(row.order!)}
@@ -1223,6 +1327,99 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                                 </div>
                               </div>
                             </div>
+
+                            {/* אקורדיון פירוט מארזים לאותו שישי + מחיקה בודדת / גורפת */}
+                            {isGroupedFriday && groupOpen && row.groupedOrders && (
+                              <div className="mt-2 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] overflow-hidden">
+                                <div className="divide-y divide-[#EFE4D6]">
+                                  {row.groupedOrders.map((item) => (
+                                    <div
+                                      key={item.order.id}
+                                      className="px-3 py-2 flex items-center justify-between gap-2 text-[11px]"
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() => setInspectOrder(item.order)}
+                                        className="min-w-0 text-right flex-1 hover:underline"
+                                      >
+                                        <div className="font-extrabold text-slate-900 truncate">
+                                          {item.label}
+                                        </div>
+                                        <div className="text-[10px] text-slate-500 truncate">
+                                          {(item.order.items || [])
+                                            .map((it) => `${it.quantity}× ${it.product_name}`)
+                                            .join(' · ')}
+                                        </div>
+                                      </button>
+                                      <div className="flex items-center gap-2 shrink-0">
+                                        <span className="font-extrabold text-red-600 tabular-nums">
+                                          -{formatILS(item.amount)}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setDeleteOrdersError('');
+                                            setDeleteOrdersModal({
+                                              title: `מחיקת ${item.label}`,
+                                              orders: [item.order],
+                                            });
+                                          }}
+                                          className="p-1.5 rounded-lg text-red-500 hover:bg-red-50"
+                                          title="מחק הזמנה זו"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                                <div className="px-3 py-2 bg-white/70 border-t border-[#EFE4D6] flex items-center justify-between gap-2">
+                                  <span className="text-[10px] font-bold text-slate-500">
+                                    ניקוי כפילויות לשישי {row.date}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setDeleteOrdersError('');
+                                      setDeleteOrdersModal({
+                                        title: `מחיקת כל ${row.groupedOrders!.length} המארזים של ${row.date}`,
+                                        orders: row.groupedOrders!.map((x) => x.order),
+                                      });
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-red-200 bg-white hover:bg-red-50 text-[11px] font-extrabold text-red-600"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    <span>מחק את כל {row.groupedOrders.length} המארזים</span>
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
+                            {/* מחיקה מהירה להזמנה בודדת בכרטסת */}
+                            {!isGroupedFriday && row.kind === 'debit' && row.order && (
+                              <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setInspectOrder(row.order!)}
+                                  className="px-2.5 py-1 rounded-lg border border-[#E8D5BE] bg-[#FAF6F0] hover:bg-[#F3E9DC] text-[11px] font-bold text-slate-700"
+                                >
+                                  צפה / ערוך
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDeleteOrdersError('');
+                                    setDeleteOrdersModal({
+                                      title: `מחיקת ${row.label}`,
+                                      orders: [row.order!],
+                                    });
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg border border-red-200 bg-white hover:bg-red-50 text-[11px] font-bold text-red-600"
+                                >
+                                  מחק
+                                </button>
+                              </div>
+                            )}
 
                             {t && (
                               <div className="flex items-center justify-end gap-1.5 pt-0.5">
@@ -1869,6 +2066,48 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
             void Promise.all([loadData(), loadSelectedProfile(selectedUser.id)]);
           }}
         />
+
+        {/* אישור מחיקת הזמנה / מארזים מהכרטסת */}
+        <BottomSheet
+          open={Boolean(deleteOrdersModal)}
+          onClose={() => {
+            setDeleteOrdersModal(null);
+            setDeleteOrdersError('');
+          }}
+          title={deleteOrdersModal?.title || 'מחיקת הזמנה'}
+          maxWidthClass="md:max-w-sm"
+        >
+          <div className="space-y-3">
+            <div className="p-3 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-900 font-bold">
+              פעולה זו תמחק {deleteOrdersModal?.orders.length === 1 ? 'את ההזמנה' : `${deleteOrdersModal?.orders.length || 0} הזמנות`} ותעדכן מיד את יתרת הכרטסת. האם להמשיך?
+            </div>
+            {deleteOrdersError && (
+              <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-bold">
+                {deleteOrdersError}
+              </div>
+            )}
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setDeleteOrdersModal(null);
+                  setDeleteOrdersError('');
+                }}
+                className="px-4 py-2 rounded-xl border border-[#E8D5BE] text-xs font-bold"
+              >
+                ביטול
+              </button>
+              <button
+                type="button"
+                disabled={deletingOrdersBusy}
+                onClick={() => void handleConfirmDeleteLedgerOrders()}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-extrabold"
+              >
+                {deletingOrdersBusy ? 'מוחק...' : 'מחק ועדכן יתרה'}
+              </button>
+            </div>
+          </div>
+        </BottomSheet>
 
         {/* אישור מחיקה */}
         <BottomSheet

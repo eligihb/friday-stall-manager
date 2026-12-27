@@ -104,9 +104,21 @@ export function QuickAdminOrderModal({
   const [savedToast, setSavedToast] = useState('');
 
   const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const prevPayerIdRef = useRef<number | null>(null);
+  const pricingTouchedRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    const justOpened = !wasOpenRef.current;
+    wasOpenRef.current = true;
+    if (!justOpened) return;
+
+    pricingTouchedRef.current = false;
+    prevPayerIdRef.current = editOrder?.user_id ?? initialCustomer?.id ?? null;
     setSessionCount(0);
     setSavedToast('');
     setError('');
@@ -354,6 +366,10 @@ export function QuickAdminOrderModal({
   }, [products, quantities, itemPriceOverrides, itemSubsidyOverrides, discountPercent, fixedDiscount, orderType, selectedUser, customerPriceTier, pricingMode]);
 
   const resetFormForNext = () => {
+    pricingTouchedRef.current = false;
+    prevPayerIdRef.current = null;
+    setPricingMode('regular');
+    setRecipientOverride('');
     setCustomerInput('');
     setPhoneInput('');
     setSelectedUser(null);
@@ -748,7 +764,10 @@ export function QuickAdminOrderModal({
                     <button
                       key={pm}
                       type="button"
-                      onClick={() => setPricingMode(pm)}
+                      onClick={() => {
+                        pricingTouchedRef.current = true;
+                        setPricingMode(pm);
+                      }}
                       className={`px-2 py-1 rounded-lg text-[11px] font-extrabold transition-colors ${
                         pricingMode === pm
                           ? 'bg-[#1E242B] text-white'
@@ -892,7 +911,12 @@ export function QuickAdminOrderModal({
                       type="button"
                       onClick={() => {
                         setSelectedUser(u);
-                        setPricingMode(u.default_pricing_mode || 'regular');
+                        if (prevPayerIdRef.current !== u.id) {
+                          prevPayerIdRef.current = u.id;
+                          if (!pricingTouchedRef.current) {
+                            setPricingMode(u.default_pricing_mode || 'regular');
+                          }
+                        }
                         setCustomerInput(u.name);
                         setPhoneInput(u.phone || '');
                         setDiscountPercent(String(u.discount_percent ?? 0));

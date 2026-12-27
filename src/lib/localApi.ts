@@ -3896,21 +3896,58 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
   const recalculateUserBalance = (uid: number): boolean => {
     const target = db.users.find((u) => Number(u.id) === Number(uid));
     if (!target || target.role === 'admin' || target.role === 'staff') return false;
-    const activeUserOrders = db.orders.filter(
-      (o) =>
-        (Number(o.user_id) === Number(uid) || Number(o.payer_id) === Number(uid)) &&
-        o.order_type !== 'charity' &&
-        o.status !== 'cancelled' &&
-        o.status !== 'deleted_by_vendor' &&
-        o.status !== 'awaiting_approval'
-    );
+    const uNameNorm = String(target.name || '').trim().toLowerCase();
+    const isYairSharafi = /יאיר\s*שרפי|שרפי\s*יאיר/.test(uNameNorm);
+    const subEntityMap = new Map((db.subsidized_entities || []).map((e) => [e.id, e]));
+    const activeUserOrders = db.orders.filter((o) => {
+      if (
+        o.status === 'cancelled' ||
+        o.status === 'deleted_by_vendor' ||
+        o.status === 'awaiting_approval'
+      ) {
+        return false;
+      }
+      if (Number(o.user_id) === Number(uid)) return true;
+      if (o.payer_id != null && Number(o.payer_id) === Number(uid)) return true;
+      if (uNameNorm && String(o.payer_name || '').trim().toLowerCase() === uNameNorm) return true;
+      if (o.order_type === 'charity') {
+        const notesLow = String(o.notes || '').toLowerCase();
+        if (uNameNorm && notesLow.includes(uNameNorm)) return true;
+        const ent = o.subsidized_entity_id ? subEntityMap.get(o.subsidized_entity_id) : undefined;
+        if (ent && uNameNorm && String(ent.name || '').toLowerCase().includes(uNameNorm)) return true;
+        if (
+          isYairSharafi &&
+          (String(o.recurring_template_id || '').startsWith('kollel-') ||
+            String(o.recurring_template_id || '').startsWith('sharafi-') ||
+            (ent && (ent.name.includes('כולל') || ent.name.includes('שרפי'))))
+        ) {
+          return true;
+        }
+      }
+      return false;
+    });
     const userIncomeTx = db.transactions.filter(
       (t) => Number(t.user_id) === Number(uid) && t.type === 'income'
     );
     if (activeUserOrders.length === 0 && userIncomeTx.length === 0) return false;
 
+    const getOrderDebitAmount = (o: StoredOrder): number => {
+      if (o.order_type !== 'charity') return round2(Number(o.total_amount) || 0);
+      const items = db.order_items.filter((oi) => oi.order_id === o.id);
+      let costSum = 0;
+      for (const oi of items) {
+        const p = prodMap.get(oi.product_id);
+        const unitCost =
+          p && p.cost_price > 0
+            ? p.cost_price
+            : Number(oi.cost_price_snapshot) || 0;
+        costSum += unitCost * (Number(oi.quantity) || 0);
+      }
+      return round2(costSum);
+    };
+
     const totalBilled = round2(
-      activeUserOrders.reduce((s, o) => s + (Number(o.total_amount) || 0), 0)
+      activeUserOrders.reduce((s, o) => s + getOrderDebitAmount(o), 0)
     );
     // זיהוי הזמנות שכבר יש להן תנועת תשלום מקושרת ב-transactions (למניעת כפל ספירה)
     const hasLinkedTx = (o: StoredOrder) =>
@@ -3933,7 +3970,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     );
     const unlinkedOrderPaid = round2(
       activeUserOrders
-        .filter((o) => (Number(o.paid_amount) || 0) > 0 && !hasLinkedTx(o))
+        .filter((o) => o.order_type !== 'charity' && (Number(o.paid_amount) || 0) > 0 && !hasLinkedTx(o))
         .reduce((s, o) => s + (Number(o.paid_amount) || 0), 0)
     );
 

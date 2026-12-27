@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
@@ -108,6 +108,18 @@ export function PayerRecurringPackagesPanel({
   const [title, setTitle] = useState('');
   const [packageCount, setPackageCount] = useState('10');
   const [pricingMode, setPricingMode] = useState<DefaultPricingMode>(payerDefaultPricing);
+  const prevPayerIdRef = useRef<number>(Number(fixedPayer?.id || selectedPayerId) || 0);
+  const pricingTouchedRef = useRef(false);
+
+  useEffect(() => {
+    const nextPayerId = Number(activePayer?.id || 0);
+    if (nextPayerId && prevPayerIdRef.current !== nextPayerId) {
+      prevPayerIdRef.current = nextPayerId;
+      if (!pricingTouchedRef.current) {
+        setPricingMode(activePayer?.default_pricing_mode || 'regular');
+      }
+    }
+  }, [activePayer?.id, activePayer?.default_pricing_mode]);
   const [quantities, setQuantities] = useState<Record<number, number>>({});
   const [customPrices, setCustomPrices] = useState<Record<number, string>>({});
   const [rawNamesText, setRawNamesText] = useState('');
@@ -124,6 +136,8 @@ export function PayerRecurringPackagesPanel({
   const parsedFormNames = useMemo(() => parseFreeTextNames(rawNamesText), [rawNamesText]);
 
   const openNewForm = (initialKind: PackageTemplateKind) => {
+    pricingTouchedRef.current = false;
+    prevPayerIdRef.current = Number(activePayer?.id || 0);
     setEditingId(null);
     setKind(initialKind);
     setTitle(initialKind === 'multi' ? 'כולל' : '');
@@ -141,6 +155,8 @@ export function PayerRecurringPackagesPanel({
   };
 
   const openEditForm = (tpl: PayerRecurringPackage) => {
+    pricingTouchedRef.current = false;
+    prevPayerIdRef.current = Number(activePayer?.id || 0);
     setEditingId(tpl.id);
     setKind(tpl.kind);
     setTitle(tpl.title);
@@ -726,7 +742,10 @@ export function PayerRecurringPackagesPanel({
                 <button
                   key={pm}
                   type="button"
-                  onClick={() => setPricingMode(pm)}
+                  onClick={() => {
+                    pricingTouchedRef.current = true;
+                    setPricingMode(pm);
+                  }}
                   className={`px-2 py-2 rounded-xl text-[11px] font-extrabold border transition-colors ${
                     pricingMode === pm
                       ? 'bg-[#1E242B] text-white border-[#1E242B]'
