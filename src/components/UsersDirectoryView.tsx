@@ -6,6 +6,7 @@ import {
   ChevronUp,
   CreditCard,
   Edit3,
+  Eye,
   Plus,
   Search,
   ShoppingBag,
@@ -15,6 +16,7 @@ import {
 import { ReportExportBar } from './ReportExportBar';
 import { BakeryLedgerModal } from './BakeryLedgerModal';
 import { IconTooltipButton } from './ui/IconTooltipButton';
+import { useAuth } from '../context/AuthContext';
 import { apiFetch } from '../lib/api';
 import { pushLocalStateToCloud } from '../lib/supabaseSync';
 import {
@@ -67,6 +69,7 @@ function round2(n: number): number {
 }
 
 export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: UsersDirectoryViewProps) {
+  const { isRealAdmin, startImpersonation } = useAuth();
   const [users, setUsers] = useState<User[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [products, setProducts] = useState<AdminProduct[]>([]);
@@ -989,27 +992,40 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setProfileTab('ledger')}
-            title="לחץ לפתיחת כרטסת החיובים והתשלומים"
-            className={`px-3.5 py-2 rounded-2xl text-sm font-extrabold tabular-nums border inline-flex items-center gap-1.5 transition-all hover:shadow-sm active:scale-[0.98] cursor-pointer ${
-              balance > 0
-                ? 'bg-emerald-50 hover:bg-emerald-100/80 text-emerald-700 border-emerald-200'
-                : balance < 0
-                ? 'bg-red-50 hover:bg-red-100/80 text-red-700 border-red-200'
-                : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-slate-200'
-            }`}
-          >
-            <span>
-              {balance > 0
-                ? `זכות ${formatILS(balance)}`
-                : balance < 0
-                ? `חובה ${formatILS(Math.abs(balance))}`
-                : 'יתרה ₪0.00'}
-            </span>
-            <span className="text-[10px] font-bold opacity-75">· כרטסת</span>
-          </button>
+          <div className="flex items-center gap-2 flex-wrap">
+            {isRealAdmin && selectedUser.role !== 'admin' && (
+              <button
+                type="button"
+                onClick={() => startImpersonation(selectedUser)}
+                title="צפה כמשתמש"
+                className="px-3 py-2 rounded-2xl border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-extrabold inline-flex items-center gap-1.5"
+              >
+                <Eye className="w-4 h-4" />
+                <span>צפה כמשתמש</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setProfileTab('ledger')}
+              title="לחץ לפתיחת כרטסת החיובים והתשלומים"
+              className={`px-3.5 py-2 rounded-2xl text-sm font-extrabold tabular-nums border inline-flex items-center gap-1.5 transition-all hover:shadow-sm active:scale-[0.98] cursor-pointer ${
+                balance > 0
+                  ? 'bg-emerald-50 hover:bg-emerald-100/80 text-emerald-700 border-emerald-200'
+                  : balance < 0
+                  ? 'bg-red-50 hover:bg-red-100/80 text-red-700 border-red-200'
+                  : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-slate-200'
+              }`}
+            >
+              <span>
+                {balance > 0
+                  ? `זכות ${formatILS(balance)}`
+                  : balance < 0
+                  ? `חובה ${formatILS(Math.abs(balance))}`
+                  : 'יתרה ₪0.00'}
+              </span>
+              <span className="text-[10px] font-bold opacity-75">· כרטסת</span>
+            </button>
+          </div>
         </div>
 
         {/* 3 לשוניות נקיות בלבד */}
@@ -1922,76 +1938,85 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  {/* אזור מחירון אישי קבוע — נמשך אוטומטית בכל הזמנה של לקוח/ספק זה */}
+                  <div className="p-3.5 rounded-2xl bg-[#FDFBF7] border-2 border-[#E8D5BE] space-y-3">
                     <div>
-                      <label className="block text-xs font-bold text-slate-600 mb-1">הנחה (%)</label>
-                      <input
-                        type="number"
-                        min="0"
-                        max="100"
-                        step="any"
-                        dir="ltr"
-                        value={form.discount_percent}
-                        onChange={(e) => setForm({ ...form, discount_percent: e.target.value })}
-                        className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm tabular-nums"
-                      />
+                      <div className="text-sm font-extrabold text-slate-900">💰 מחירון אישי קבוע</div>
+                      <div className="text-[11px] text-slate-500">
+                        המחירים וההנחות שיוגדרו כאן יימשכו אוטומטית בכל הזמנה חדשה או עריכה (עם אפשרות דריסה נקודתית).
+                      </div>
                     </div>
-                    <div>
-                      <label className="block text-xs font-bold text-slate-600 mb-1">הנחה קבועה (₪)</label>
-                      <input
-                        type="number"
-                        min="0"
-                        step="any"
-                        dir="ltr"
-                        value={form.fixed_discount}
-                        onChange={(e) => setForm({ ...form, fixed_discount: e.target.value })}
-                        className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm tabular-nums"
-                      />
-                    </div>
-                    <div className="col-span-2 sm:col-span-1">
-                      <label className="block text-xs font-bold text-slate-600 mb-1">הערות</label>
-                      <input
-                        type="text"
-                        value={form.notes}
-                        onChange={(e) => setForm({ ...form, notes: e.target.value })}
-                        className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm"
-                      />
-                    </div>
-                  </div>
 
-                  {/* ברירת מחדל לתמחור של משלם/לקוח זה */}
-                  <div>
-                    <label className="block text-xs font-bold text-slate-600 mb-1.5">
-                      סוג תמחור ברירת מחדל להזמנות של לקוח/משלם זה
-                    </label>
-                    <div className="grid grid-cols-3 gap-2">
-                      {(['regular', 'cost', 'custom'] as const).map((pm) => (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-600 mb-1">הנחה קבועה (%)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="any"
+                          dir="ltr"
+                          value={form.discount_percent}
+                          onChange={(e) => setForm({ ...form, discount_percent: e.target.value })}
+                          className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-white text-left text-sm tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-600 mb-1">הנחה / תקרת סבסוד (₪)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          dir="ltr"
+                          value={form.fixed_discount}
+                          onChange={(e) => setForm({ ...form, fixed_discount: e.target.value })}
+                          className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-white text-left text-sm tabular-nums"
+                        />
+                      </div>
+                      <div className="col-span-2 sm:col-span-1">
+                        <label className="block text-xs font-bold text-slate-600 mb-1">הערות</label>
+                        <input
+                          type="text"
+                          value={form.notes}
+                          onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                          className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-white text-sm"
+                        />
+                      </div>
+                    </div>
+
+                    {/* מסלול תמחור ברירת מחדל */}
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1.5">
+                        מסלול תמחור ברירת מחדל (דוכן / מוקדמת / ספק / עלות)
+                      </label>
+                      <div className="grid grid-cols-3 gap-2">
+                        {(['regular', 'cost', 'custom'] as const).map((pm) => (
+                          <button
+                            key={pm}
+                            type="button"
+                            onClick={() => setForm({ ...form, default_pricing_mode: pm })}
+                            className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition-colors ${
+                              form.default_pricing_mode === pm
+                                ? 'bg-[#1E242B] text-white border-[#1E242B]'
+                                : 'bg-white text-slate-700 border-[#E8D5BE] hover:bg-[#FAF6F0]'
+                            }`}
+                          >
+                            {PRICING_MODE_LABELS[pm]}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {products.length > 0 && (
+                      <div className="border border-[#E8D5BE] rounded-2xl overflow-hidden bg-white">
                         <button
-                          key={pm}
                           type="button"
-                          onClick={() => setForm({ ...form, default_pricing_mode: pm })}
-                          className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition-colors ${
-                            form.default_pricing_mode === pm
-                              ? 'bg-[#1E242B] text-white border-[#1E242B]'
-                              : 'bg-[#FDFBF7] text-slate-700 border-[#E8D5BE] hover:bg-[#FAF6F0]'
-                          }`}
+                          onClick={() => setShowCustomPrices((v) => !v)}
+                          className="w-full px-3.5 py-2.5 bg-[#FAF6F0] flex items-center justify-between text-xs font-extrabold text-slate-800"
                         >
-                          {PRICING_MODE_LABELS[pm]}
+                          <span>מחיר מיוחד קבוע למוצר ספציפי</span>
+                          <span>{showCustomPrices ? 'הסתר' : 'הצג'}</span>
                         </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {products.length > 0 && (
-                    <div className="border border-[#E8D5BE] rounded-2xl overflow-hidden">
-                      <button
-                        type="button"
-                        onClick={() => setShowCustomPrices((v) => !v)}
-                        className="w-full px-3.5 py-2.5 bg-[#FAF6F0] flex items-center justify-between text-xs font-bold text-slate-700"
-                      >
-                        <span>מחירון אישי (חל רק על ספק/לקוח זה)</span>
-                        <span>{showCustomPrices ? 'הסתר' : 'הצג'}</span>
-                      </button>
                       {showCustomPrices && (
                         <div className="p-3 grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto">
                           {products.map((p) => (
@@ -2018,6 +2043,7 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                       )}
                     </div>
                   )}
+                  </div>
 
                   <div className="flex items-center justify-between flex-wrap gap-2 pt-2 border-t border-[#F1E6D8]">
                     <div className="flex items-center gap-2 flex-wrap">

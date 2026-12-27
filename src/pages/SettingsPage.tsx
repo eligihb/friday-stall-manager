@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   HeartHandshake,
   Repeat,
+  Eye,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { APP_VERSION } from '../lib/version';
@@ -62,7 +63,7 @@ type SettingsMenuKey =
   | 'more';
 
 export function SettingsPage() {
-  const { user: currentUser, updateUserName } = useAuth();
+  const { user: currentUser, isRealAdmin, startImpersonation, updateUserName } = useAuth();
   const isSuperAdmin = currentUser?.role === 'admin';
   const [menu, setMenu] = useState<SettingsMenuKey>('home');
 
@@ -728,6 +729,17 @@ export function SettingsPage() {
                         </div>
                         {!(st.id === 1 && currentUser?.id !== 1) && (
                         <div className="flex items-center gap-1 flex-wrap shrink-0">
+                          {isRealAdmin && st.id !== 1 && st.id !== currentUser?.id && (
+                            <button
+                              type="button"
+                              onClick={() => startImpersonation(st)}
+                              className="p-1.5 rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 inline-flex items-center gap-1 text-[11px] font-extrabold"
+                              title="צפה כמשתמש"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span className="hidden sm:inline">צפה כמשתמש</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() =>

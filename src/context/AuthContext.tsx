@@ -2,9 +2,21 @@ import React, { createContext, useContext, useEffect, useState, useCallback } fr
 import { apiFetch } from '../lib/api';
 import type { User, UserRole } from '../types';
 
+const IMPERSONATE_USER_KEY = 'fsm_impersonated_user';
+const IMPERSONATE_UID_KEY = 'fsm_impersonated_uid';
+
 interface AuthContextValue {
+  /** המשתמש הפעיל (effectiveUser = impersonatedUser || realUser) */
   user: User | null;
+  /** המשתמש המחובר בפועל (לעולם לא מתנתק בזמן צפייה כמשתמש) */
+  realUser: User | null;
+  /** המשתמש שכרגע צופים כמותו (זמני ב-sessionStorage בלבד) */
+  impersonatedUser: User | null;
+  /** האם המשתמש המחובר בפועל הוא מנהל ראשי */
+  isRealAdmin: boolean;
   loading: boolean;
+  startImpersonation: (targetUser: User) => void;
+  stopImpersonation: () => void;
   refreshUser: () => Promise<void>;
   updateUserName: (newName: string) => Promise<void>;
   login: (email: string, password: string) => Promise<void>;
@@ -20,9 +32,52 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+function loadImpersonatedFromSession(): User | null {
+  try {
+    const raw = window.sessionStorage.getItem(IMPERSONATE_USER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as User;
+    return parsed && typeof parsed.id === 'number' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
+  const [realUser, setRealUser] = useState<User | null>(null);
+  const [impersonatedUser, setImpersonatedUser] = useState<User | null>(() =>
+    loadImpersonatedFromSession()
+  );
   const [loading, setLoading] = useState(true);
+
+  const isRealAdmin = realUser?.role === 'admin';
+  const effectiveUser = isRealAdmin && impersonatedUser ? impersonatedUser : realUser;
+
+  const startImpersonation = useCallback(
+    (targetUser: User) => {
+      if (!realUser || realUser.role !== 'admin') return;
+      if (targetUser.id === realUser.id) return;
+      const safeTarget: User = { ...targetUser, mustChangePassword: false };
+      setImpersonatedUser(safeTarget);
+      try {
+        window.sessionStorage.setItem(IMPERSONATE_USER_KEY, JSON.stringify(safeTarget));
+        window.sessionStorage.setItem(IMPERSONATE_UID_KEY, String(safeTarget.id));
+      } catch {
+        // ignore
+      }
+    },
+    [realUser]
+  );
+
+  const stopImpersonation = useCallback(() => {
+    setImpersonatedUser(null);
+    try {
+      window.sessionStorage.removeItem(IMPERSONATE_USER_KEY);
+      window.sessionStorage.removeItem(IMPERSONATE_UID_KEY);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const refreshUser = useCallback(async () => {
     try {
@@ -40,9 +95,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           // ignore
         }
       }
-      setUser(u);
+      setRealUser(u);
+      if (!u || u.role !== 'admin') {
+        setImpersonatedUser(null);
+        try {
+          window.sessionStorage.removeItem(IMPERSONATE_USER_KEY);
+          window.sessionStorage.removeItem(IMPERSONATE_UID_KEY);
+        } catch {
+          // ignore
+        }
+      }
     } catch {
-      setUser(null);
+      setRealUser(null);
+      setImpersonatedUser(null);
     } finally {
       setLoading(false);
     }
@@ -50,29 +115,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const updateUserName = async (newName: string) => {
     const clean = newName.trim();
-    if (!clean || !user) return;
+    if (!clean || !realUser) return;
     try {
-      await apiFetch(`/api/users/${user.id}`, {
+      await apiFetch(`/api/users/${realUser.id}`, {
         method: 'PUT',
         body: JSON.stringify({
           name: clean,
-          phone: user.phone,
-          role: user.role,
-          balance: user.balance,
-          notes: user.notes,
+          phone: realUser.phone,
+          role: realUser.role,
+          balance: realUser.balance,
+          notes: realUser.notes,
         }),
       });
     } catch {
       // fallback to local override
     }
-    if (user.role === 'admin') {
+    if (realUser.role === 'admin') {
       try {
         localStorage.setItem('fsm_admin_display_name', clean);
       } catch {
         // ignore
       }
     }
-    setUser((prev) => (prev ? { ...prev, name: clean } : prev));
+    setRealUser((prev) => (prev ? { ...prev, name: clean } : prev));
   };
 
   useEffect(() => {
@@ -80,11 +145,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [refreshUser]);
 
   const login = async (email: string, password: string) => {
+    stopImpersonation();
     const data = await apiFetch<{ user: User }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     });
-    setUser(data.user);
+    setRealUser(data.user);
   };
 
   const signup = async (payload: {
@@ -94,20 +160,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     password: string;
     role: Exclude<UserRole, 'admin'>;
   }) => {
+    stopImpersonation();
     const data = await apiFetch<{ user: User }>('/api/auth/signup', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
-    setUser(data.user);
+    setRealUser(data.user);
   };
 
   const logout = async () => {
+    stopImpersonation();
     await apiFetch('/api/auth/logout', { method: 'POST' });
-    setUser(null);
+    setRealUser(null);
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, refreshUser, updateUserName, login, signup, logout }}>
+    <AuthContext.Provider
+      value={{
+        user: effectiveUser,
+        realUser,
+        impersonatedUser: isRealAdmin ? impersonatedUser : null,
+        isRealAdmin,
+        loading,
+        startImpersonation,
+        stopImpersonation,
+        refreshUser,
+        updateUserName,
+        login,
+        signup,
+        logout,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );

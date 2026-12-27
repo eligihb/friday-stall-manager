@@ -74,9 +74,8 @@ interface NavItem {
 
 const ADMIN_NAV: NavItem[] = [
   { id: 'dashboard', label: 'מסך ראשי ותפעול שישי', icon: LayoutDashboard },
-  { id: 'customer-orders', label: 'הזמנות לקוחות', icon: ShoppingBag },
-  { id: 'supplier-orders', label: 'הזמנות ספקים', icon: Store },
-  { id: 'charity-orders', label: 'הזמנות מסובסדות', icon: HeartHandshake },
+  { id: 'customer-orders', label: 'הזמנות', icon: ShoppingBag },
+  { id: 'supplier-orders', label: 'ספקים וחובות', icon: Store },
   { id: 'archive', label: 'הזמנות קודמות', icon: History },
   { id: 'users', label: 'לקוחות וספקים', icon: Users },
   { id: 'products', label: 'מחירון מוצרים', icon: Tag },
@@ -581,7 +580,7 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
 
           {/* סרגל תת-לשוניות מהיר במובייל עבור קבוצת הזמנות או כספים */}
           {isAdmin && isOrdersGroup && (
-            <div className="mt-2.5 grid grid-cols-3 gap-1.5 bg-white/8 p-1 rounded-xl">
+            <div className="mt-2.5 grid grid-cols-2 gap-1.5 bg-white/8 p-1 rounded-xl">
               <button
                 type="button"
                 onClick={() => onSelectTab('customer-orders')}
@@ -589,7 +588,7 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
                   activeTab === 'customer-orders' ? 'bg-[#C85A17] text-white' : 'text-slate-300'
                 }`}
               >
-                לקוחות
+                כל ההזמנות
               </button>
               <button
                 type="button"
@@ -598,14 +597,7 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
                   activeTab === 'supplier-orders' ? 'bg-[#C85A17] text-white' : 'text-slate-300'
                 }`}
               >
-                ספקים
-              </button>
-              <button
-                type="button"
-                onClick={() => onSelectTab('charity-orders')}
-                className="py-1.5 rounded-lg text-xs font-bold text-slate-300"
-              >
-                מסובסדות
+                ספקים וחובות
               </button>
             </div>
           )}
@@ -744,7 +736,8 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
                 group: 'תפעול',
                 items: [
                   { tab: 'cash-waste' as AdminTab, label: 'מאפייה, קופה ופחת', icon: ChefHat },
-                  { tab: 'charity-orders' as AdminTab, label: 'מסובסדות', icon: HeartHandshake },
+                  { tab: 'users' as AdminTab, label: 'לקוחות וספקים', icon: Users },
+                  { tab: 'archive' as AdminTab, label: 'הזמנות קודמות', icon: History },
                 ],
               },
               {

@@ -466,10 +466,29 @@ function sanitizeUser(u: StoredUser): User {
   };
 }
 
-function getSessionUser(db: LocalDb): StoredUser | null {
+const IMPERSONATE_UID_SESSION_KEY = 'fsm_impersonated_uid';
+
+function getRealSessionUser(db: LocalDb): StoredUser | null {
   const uid = Number(safeGetItem(SESSION_KEY) || 0);
   if (!uid) return null;
   return db.users.find((u) => u.id === uid) || null;
+}
+
+function getSessionUser(db: LocalDb): StoredUser | null {
+  const realUser = getRealSessionUser(db);
+  if (!realUser) return null;
+  if (realUser.role === 'admin') {
+    try {
+      const impUid = Number(window.sessionStorage.getItem(IMPERSONATE_UID_SESSION_KEY) || 0);
+      if (impUid && impUid !== realUser.id) {
+        const target = db.users.find((u) => u.id === impUid);
+        if (target) return target;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return realUser;
 }
 
 function throwErr(message: string, status: number): never {
@@ -2736,12 +2755,18 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
   if (path === '/api/auth/logout' && method === 'POST') {
     safeRemoveItem(SESSION_KEY);
     safeRemoveItem(SESSION_ROLE_KEY);
+    try {
+      window.sessionStorage.removeItem(IMPERSONATE_UID_SESSION_KEY);
+      window.sessionStorage.removeItem('fsm_impersonated_user');
+    } catch {
+      // ignore
+    }
     return { ok: true } as T;
   }
 
-  const me = getSessionUser(db);
-  if (!me || me.role === 'customer') {
-    if (me?.role === 'customer') {
+  const realMe = getRealSessionUser(db);
+  if (!realMe || realMe.role === 'customer') {
+    if (realMe?.role === 'customer') {
       safeRemoveItem(SESSION_KEY);
       safeRemoveItem(SESSION_ROLE_KEY);
     }
@@ -2749,9 +2774,11 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
   }
 
   if (path === '/api/auth/me' && method === 'GET') {
-    safeSetItem(SESSION_ROLE_KEY, me.role);
-    return { user: sanitizeUser(me) } as T;
+    safeSetItem(SESSION_ROLE_KEY, realMe.role);
+    return { user: sanitizeUser(realMe) } as T;
   }
+
+  const me = getSessionUser(db) || realMe;
 
   // החלפת סיסמת חובה בכניסה ראשונה (עבור משתמשים קבועים)
   if (path === '/api/auth/change-password' && method === 'POST') {

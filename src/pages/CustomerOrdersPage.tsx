@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
-import { Plus, Minus, Search, ChevronDown, ChevronUp, LayoutGrid, List, RefreshCw, Trash2, X, Edit3, Share2, Sparkles, RotateCcw, History, CheckCircle2, SlidersHorizontal, Clock, Package, Copy, Check } from 'lucide-react';
+import { Plus, Minus, Search, ChevronDown, ChevronUp, LayoutGrid, List, RefreshCw, Trash2, X, Edit3, Share2, Sparkles, RotateCcw, History, CheckCircle2, SlidersHorizontal, Clock, Package, Copy, Check, Settings } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { downloadCsv } from '../lib/csvExport';
 import { TableExportActions } from '../components/TableExportActions';
@@ -48,6 +48,7 @@ type OrdersQuickFilter =
   | 'special'
   | 'suppliers'
   | 'subsidized'
+  | 'bundles'
   | 'unpaid'
   | 'manual'
   | 'auto'
@@ -135,7 +136,14 @@ export function CustomerOrdersPage() {
   // חלונית Bottom Sheet יצירה / עריכה
   const [modalOpen, setModalOpen] = useState(false);
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
-  const [formOrderType, setFormOrderType] = useState<'customer' | 'special'>('customer');
+  const [formOrderType, setFormOrderType] = useState<'customer' | 'special' | 'charity'>('customer');
+  const [upgradePanelOpen, setUpgradePanelOpen] = useState(false);
+  const [subsidyCapInput, setSubsidyCapInput] = useState('');
+  const [isRecurringUpgrade, setIsRecurringUpgrade] = useState(false);
+  const [isBundleUpgrade, setIsBundleUpgrade] = useState(false);
+  const [bundleNamesList, setBundleNamesList] = useState<string[]>(['']);
+  const [bundlePasteOpen, setBundlePasteOpen] = useState(false);
+  const [bundlePasteText, setBundlePasteText] = useState('');
   const [specialEventLabel, setSpecialEventLabel] = useState('בית כנסת');
   const [formFriday, setFormFriday] = useState(() => getActiveWeekRange().fridayDate);
   const [selectedUserId, setSelectedUserId] = useState('');
@@ -298,7 +306,11 @@ export function CustomerOrdersPage() {
       } else if (quickFilter === 'suppliers') {
         base = base.filter((o) => o.order_type === 'supplier');
       } else if (quickFilter === 'subsidized') {
-        base = base.filter((o) => o.order_type === 'charity');
+        base = base.filter(
+          (o) => o.order_type === 'charity' || Boolean(o.subsidized_entity_id)
+        );
+      } else if (quickFilter === 'bundles') {
+        base = base.filter((o) => Boolean(o.bundle_id || o.recurring_template_id));
       } else if (quickFilter === 'unpaid') {
         base = base.filter(
           (o) =>
@@ -307,9 +319,9 @@ export function CustomerOrdersPage() {
             computeEffectiveOrderTotal(o) > (Number(o.paid_amount) || 0)
         );
       } else if (quickFilter === 'manual') {
-        base = base.filter((o) => o.source !== 'auto');
+        base = base.filter((o) => o.source !== 'auto' && !isRecurringOrder(o));
       } else if (quickFilter === 'auto') {
-        base = base.filter((o) => o.source === 'auto');
+        base = base.filter((o) => o.source === 'auto' || isRecurringOrder(o));
       }
 
       if (statusFilter === 'pending') {
@@ -520,6 +532,13 @@ export function CustomerOrdersPage() {
     setEditingOrder(null);
     setError('');
     setFormOrderType(presetType);
+    setUpgradePanelOpen(false);
+    setSubsidyCapInput('');
+    setIsRecurringUpgrade(false);
+    setIsBundleUpgrade(false);
+    setBundleNamesList(['']);
+    setBundlePasteOpen(false);
+    setBundlePasteText('');
     setSpecialEventLabel('בית כנסת');
     setFormFriday(fridayDate || getActiveWeekRange().fridayDate);
     setSelectedUserId(presetUser ? String(presetUser.id) : '');
@@ -543,7 +562,16 @@ export function CustomerOrdersPage() {
   const openEditModal = (o: Order) => {
     setEditingOrder(o);
     setError('');
-    setFormOrderType(o.order_type === 'special' ? 'special' : 'customer');
+    setFormOrderType(
+      o.order_type === 'special' ? 'special' : o.order_type === 'charity' ? 'charity' : 'customer'
+    );
+    setUpgradePanelOpen(false);
+    setSubsidyCapInput('');
+    setIsRecurringUpgrade(Boolean(o.source === 'auto' || isRecurringOrder(o)));
+    setIsBundleUpgrade(Boolean(o.bundle_id));
+    setBundleNamesList([o.recipient_name || '']);
+    setBundlePasteOpen(false);
+    setBundlePasteText('');
     setSpecialEventLabel(o.special_event_label || 'בית כנסת');
     setFormFriday(o.friday_date || fridayDate || getActiveWeekRange().fridayDate);
     setSelectedUserId(o.user_id ? String(o.user_id) : '');
@@ -671,15 +699,23 @@ export function CustomerOrdersPage() {
   );
 
   const getCustomerListPrice = (p: AdminProduct) => {
-    if (editingOrder?.order_type === 'charity') return 0;
+    if (editingOrder?.order_type === 'charity' || formOrderType === 'charity') return p.cost_price;
     const ov = selectedCustomer?.custom_prices?.[p.id];
     if (ov !== undefined && !Number.isNaN(Number(ov)) && Number(ov) >= 0) return Number(ov);
-    if (editingOrder?.order_type === 'supplier') return p.supplier_price;
+    if (selectedCustomer?.default_pricing_mode === 'cost') return p.cost_price;
+    if (editingOrder?.order_type === 'supplier' || selectedCustomer?.role === 'supplier') return p.supplier_price;
     return p.preorder_price;
   };
 
+  const hasPersonalPriceForProduct = (p: AdminProduct) => {
+    if (!selectedCustomer) return false;
+    const ov = selectedCustomer.custom_prices?.[p.id];
+    if (ov !== undefined && !Number.isNaN(Number(ov)) && Number(ov) >= 0) return true;
+    if (selectedCustomer.default_pricing_mode === 'cost') return true;
+    return false;
+  };
+
   const getCustomerUnitPrice = (p: AdminProduct) => {
-    if (editingOrder?.order_type === 'charity') return 0;
     const rawOv = itemPriceOverrides[p.id];
     if (rawOv !== undefined && rawOv.trim() !== '' && !Number.isNaN(Number(rawOv)) && Number(rawOv) >= 0) {
       return Number(rawOv);
@@ -766,10 +802,12 @@ export function CustomerOrdersPage() {
           body: JSON.stringify({
             friday_date: safeFriday,
             order_type:
-              editingOrder.order_type === 'supplier' || editingOrder.order_type === 'charity'
-                ? editingOrder.order_type
+              editingOrder.order_type === 'supplier'
+                ? 'supplier'
                 : formOrderType,
             special_event_label: formOrderType === 'special' ? specialEventLabel.trim() : null,
+            pricing_mode: formOrderType === 'charity' ? 'cost' : undefined,
+            source: isRecurringUpgrade ? 'auto' : editingOrder.source,
             recipient_name: recipientName.trim(),
             delivery_fee: Number(deliveryFee) || 0,
             ...discPayload,
@@ -782,23 +820,59 @@ export function CustomerOrdersPage() {
           }),
         });
       } else {
-        await apiFetch('/api/orders', {
-          method: 'POST',
-          body: JSON.stringify({
-            friday_date: safeFriday,
-            order_type: formOrderType,
-            special_event_label: formOrderType === 'special' ? specialEventLabel.trim() : null,
-            price_tier: 'preorder_price',
-            user_id: selectedUserId ? Number(selectedUserId) : null,
-            recipient_name: recipientName.trim(),
-            delivery_fee: Number(deliveryFee) || 0,
-            ...discPayload,
-            paid_amount: effectivePaid,
-            payment_method: paymentMethod,
-            notes: notes.trim(),
-            items,
-          }),
-        });
+        const cleanBundleNames = isBundleUpgrade
+          ? bundleNamesList.map((s) => s.trim()).filter(Boolean)
+          : [];
+        if (isBundleUpgrade && cleanBundleNames.length > 1) {
+          const bundleId = `bundle-${Date.now()}`;
+          const bundleLabel = recipientName.trim() || 'אגד מארזים';
+          const payerId = selectedUserId ? Number(selectedUserId) : null;
+          for (const subName of cleanBundleNames) {
+            await apiFetch('/api/orders', {
+              method: 'POST',
+              body: JSON.stringify({
+                friday_date: safeFriday,
+                order_type: formOrderType,
+                special_event_label: formOrderType === 'special' ? specialEventLabel.trim() : null,
+                pricing_mode: formOrderType === 'charity' ? 'cost' : undefined,
+                source: isRecurringUpgrade ? 'auto' : 'manual',
+                bundle_id: bundleId,
+                bundle_name: bundleLabel,
+                payer_id: payerId,
+                payer_name: selectedCustomer?.name || bundleLabel,
+                price_tier: selectedCustomer?.role === 'supplier' ? 'supplier_price' : 'preorder_price',
+                user_id: payerId,
+                recipient_name: subName,
+                delivery_fee: 0,
+                ...discPayload,
+                paid_amount: 0,
+                payment_method: paymentMethod,
+                notes: notes.trim(),
+                items,
+              }),
+            });
+          }
+        } else {
+          await apiFetch('/api/orders', {
+            method: 'POST',
+            body: JSON.stringify({
+              friday_date: safeFriday,
+              order_type: formOrderType,
+              special_event_label: formOrderType === 'special' ? specialEventLabel.trim() : null,
+              pricing_mode: formOrderType === 'charity' ? 'cost' : undefined,
+              source: isRecurringUpgrade ? 'auto' : 'manual',
+              price_tier: selectedCustomer?.role === 'supplier' ? 'supplier_price' : 'preorder_price',
+              user_id: selectedUserId ? Number(selectedUserId) : null,
+              recipient_name: recipientName.trim(),
+              delivery_fee: Number(deliveryFee) || 0,
+              ...discPayload,
+              paid_amount: effectivePaid,
+              payment_method: paymentMethod,
+              notes: notes.trim(),
+              items,
+            }),
+          });
+        }
       }
       setModalOpen(false);
       await loadData();
@@ -1861,6 +1935,257 @@ export function CustomerOrdersPage() {
             </div>
           )}
 
+          {/* כפתור ופאנל "הגדרות ושדרוג הזמנה" — 3 שכבות: סוג ותמחור, תזמון, מבנה */}
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={() => setUpgradePanelOpen((v) => !v)}
+              className="w-full px-3.5 py-2.5 rounded-2xl border border-[#E8D5BE] bg-[#FAF6F0] hover:bg-[#FFF7ED] flex items-center justify-between gap-2 text-xs font-extrabold text-slate-800 transition-colors"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Settings className="w-4 h-4 text-[#C85A17]" />
+                <span>⚙️ הגדרות ושדרוג הזמנה</span>
+              </span>
+              <span className="flex items-center gap-1 flex-wrap">
+                {formOrderType === 'special' && (
+                  <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px]">מיוחדת</span>
+                )}
+                {formOrderType === 'charity' && (
+                  <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 text-[10px]">מסובסדת</span>
+                )}
+                {isRecurringUpgrade && (
+                  <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 text-[10px]">↻ מתחדשת</span>
+                )}
+                {isBundleUpgrade && (
+                  <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px]">
+                    אגד ({bundleNamesList.filter((s) => s.trim()).length})
+                  </span>
+                )}
+                {upgradePanelOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </span>
+            </button>
+
+            {upgradePanelOpen && (
+              <div className="p-3.5 rounded-2xl bg-white border-2 border-[#E8D5BE] space-y-3 text-xs">
+                {/* שכבה 1: סוג ותמחור */}
+                <div className="space-y-1.5">
+                  <div className="font-extrabold text-slate-700">1. סוג ותמחור</div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        ['customer', 'רגילה'],
+                        ['special', 'מיוחדת'],
+                        ['charity', 'מסובסדת'],
+                      ] as const
+                    ).map(([tKey, tLabel]) => (
+                      <button
+                        key={tKey}
+                        type="button"
+                        onClick={() => setFormOrderType(tKey)}
+                        className={`py-2 px-2 rounded-xl font-extrabold border transition-colors ${
+                          formOrderType === tKey
+                            ? 'bg-[#1E242B] text-white border-[#1E242B]'
+                            : 'bg-[#FAF6F0] text-slate-700 border-[#E8D5BE]'
+                        }`}
+                      >
+                        {tLabel}
+                      </button>
+                    ))}
+                  </div>
+                  {formOrderType === 'charity' && (
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-0.5">
+                          תקרת סבסוד (₪)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          dir="ltr"
+                          placeholder="0"
+                          value={subsidyCapInput}
+                          onChange={(e) => {
+                            setSubsidyCapInput(e.target.value);
+                            setFixedDiscountInput(e.target.value || '0');
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-0.5">
+                          אחוז הנחה (%)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="any"
+                          dir="ltr"
+                          value={discountPercentInput}
+                          onChange={(e) => setDiscountPercentInput(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left tabular-nums"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* שכבה 2: תזמון */}
+                <div className="space-y-1.5 pt-2 border-t border-[#F1E6D8]">
+                  <div className="font-extrabold text-slate-700">2. תזמון</div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setIsRecurringUpgrade(false)}
+                      className={`py-2 px-2 rounded-xl font-extrabold border ${
+                        !isRecurringUpgrade
+                          ? 'bg-[#1E242B] text-white border-[#1E242B]'
+                          : 'bg-[#FAF6F0] text-slate-700 border-[#E8D5BE]'
+                      }`}
+                    >
+                      חד־פעמית / עתידית
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsRecurringUpgrade(true)}
+                      className={`py-2 px-2 rounded-xl font-extrabold border ${
+                        isRecurringUpgrade
+                          ? 'bg-sky-700 text-white border-sky-700'
+                          : 'bg-[#FAF6F0] text-slate-700 border-[#E8D5BE]'
+                      }`}
+                    >
+                      ↻ מתחדשת אוטומטית
+                    </button>
+                  </div>
+                </div>
+
+                {/* שכבה 3: מבנה (בודדת מול אגד מרוכז) */}
+                {!editingOrder && (
+                  <div className="space-y-2 pt-2 border-t border-[#F1E6D8]">
+                    <div className="font-extrabold text-slate-700">3. מבנה ההזמנה</div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setIsBundleUpgrade(false)}
+                        className={`py-2 px-2 rounded-xl font-extrabold border ${
+                          !isBundleUpgrade
+                            ? 'bg-[#1E242B] text-white border-[#1E242B]'
+                            : 'bg-[#FAF6F0] text-slate-700 border-[#E8D5BE]'
+                        }`}
+                      >
+                        הזמנה בודדת
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsBundleUpgrade(true)}
+                        className={`py-2 px-2 rounded-xl font-extrabold border ${
+                          isBundleUpgrade
+                            ? 'bg-[#C85A17] text-white border-[#C85A17]'
+                            : 'bg-[#FAF6F0] text-slate-700 border-[#E8D5BE]'
+                        }`}
+                      >
+                        הזמנה מרוכזת (אגד)
+                      </button>
+                    </div>
+
+                    {isBundleUpgrade && (
+                      <div className="space-y-2 p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE]">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="font-extrabold text-slate-700">
+                            תתי־הזמנות באגד ({bundleNamesList.filter((s) => s.trim()).length})
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setBundlePasteOpen((v) => !v)}
+                              className="px-2.5 py-1 rounded-lg bg-white border border-[#E8D5BE] hover:bg-[#FFF7ED] font-extrabold text-[#9A420E]"
+                            >
+                              📋 טען שמות
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setBundleNamesList((prev) => [...prev, ''])}
+                              className="px-2.5 py-1 rounded-lg bg-[#1E242B] text-white font-extrabold"
+                            >
+                              + הוסף תת־הזמנה
+                            </button>
+                          </div>
+                        </div>
+
+                        {bundlePasteOpen && (
+                          <div className="space-y-1.5">
+                            <textarea
+                              rows={3}
+                              value={bundlePasteText}
+                              onChange={(e) => setBundlePasteText(e.target.value)}
+                              placeholder="הדבק רשימת שמות מוואטסאפ (שורה לכל שם או מופרד בפסיקים)..."
+                              className="w-full p-2 rounded-xl border border-[#E8D5BE] bg-white text-xs"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const parsed = bundlePasteText
+                                  .split(/[\n,]+/)
+                                  .map((line) =>
+                                    line
+                                      .replace(/^\s*[\d]+[.)\-\s]+/, '')
+                                      .replace(/^[•*\-–—\s]+/, '')
+                                      .trim()
+                                  )
+                                  .filter((s) => s.length >= 2 && !/ואלה\s*שמות|רשימת/.test(s));
+                                if (parsed.length > 0) {
+                                  setBundleNamesList(parsed);
+                                  setBundlePasteOpen(false);
+                                  setBundlePasteText('');
+                                }
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold"
+                            >
+                              טען שמות לרשימה
+                            </button>
+                          </div>
+                        )}
+
+                        <div className="space-y-1 max-h-40 overflow-y-auto">
+                          {bundleNamesList.map((name, idx) => (
+                            <div key={idx} className="flex items-center gap-1.5">
+                              <span className="w-5 text-center font-bold text-slate-400 tabular-nums">
+                                {idx + 1}.
+                              </span>
+                              <input
+                                type="text"
+                                value={name}
+                                onChange={(e) =>
+                                  setBundleNamesList((prev) =>
+                                    prev.map((v, i) => (i === idx ? e.target.value : v))
+                                  )
+                                }
+                                placeholder={`שם מקבל #${idx + 1}`}
+                                className="flex-1 px-2.5 py-1.5 rounded-lg border border-[#E8D5BE] bg-white text-xs font-bold"
+                              />
+                              {bundleNamesList.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setBundleNamesList((prev) => prev.filter((_, i) => i !== idx))
+                                  }
+                                  className="p-1 text-red-500 hover:bg-red-50 rounded"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* בחירת קטגוריית הזמנה: רגילה מול מכירה מיוחדת */}
           {(!editingOrder || editingOrder.order_type === 'customer' || editingOrder.order_type === 'special') && (
             <div className="space-y-2">
@@ -2045,6 +2370,11 @@ export function CustomerOrdersPage() {
                           <span className={hasOverride ? 'line-through text-slate-400' : ''}>
                             מחירון: {formatILS(listPrice)}
                           </span>
+                          {hasPersonalPriceForProduct(p) && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-extrabold">
+                              מחירון אישי
+                            </span>
+                          )}
                           {hasOverride && (
                             <span className="font-extrabold text-[#C85A17]">
                               מחיר מנהל: {formatILS(effectivePrice)}
@@ -2625,10 +2955,12 @@ export function CustomerOrdersPage() {
               {(
                 [
                   { key: 'all', label: 'הכל' },
-                  { key: 'private', label: 'פרטי' },
-                  { key: 'suppliers', label: 'ספקים' },
+                  { key: 'auto', label: '↻ מתחדשות אוטומטית' },
                   { key: 'subsidized', label: 'מסובסדות' },
-                  { key: 'special', label: 'מכירות מיוחדות' },
+                  { key: 'special', label: 'מיוחדות' },
+                  { key: 'bundles', label: 'מרוכזות (אגדים)' },
+                  { key: 'suppliers', label: 'ספקים' },
+                  { key: 'private', label: 'פרטי' },
                 ] as Array<{ key: OrdersQuickFilter; label: string }>
               ).map((f) => (
                 <button

@@ -31,6 +31,7 @@ import { ApproveCancelView } from './pages/ApproveCancelView';
 import { DigitalMenuPage } from './pages/DigitalMenuPage';
 import { FlyerPage } from './pages/FlyerPage';
 import { APP_BRAND_NAME } from './lib/version';
+import { ROLE_LABELS } from './lib/format';
 import { apiFetch } from './lib/api';
 import { decodeOrderLinkPayload, persistImportedOrderBackup } from './lib/orderLinkCodec';
 import { ensureWeeklyFridayBackup } from './lib/backupManager';
@@ -183,7 +184,7 @@ function isLoginHash(): boolean {
 }
 
 function AppRouter() {
-  const { user, loading } = useAuth();
+  const { user, impersonatedUser, stopImpersonation, loading } = useAuth();
   const [adminTab, setAdminTabState] = useState<AdminTab>(() => getTabFromHash());
   const [showStaffLogin, setShowStaffLogin] = useState<boolean>(() => isLoginHash());
   const [specialRoute, setSpecialRoute] = useState(() => parseSpecialRoute());
@@ -301,17 +302,48 @@ function AppRouter() {
     return <ForcePasswordChangeScreen />;
   }
 
+  const handleExitImpersonation = () => {
+    stopImpersonation();
+    setAdminTab('settings');
+  };
+
+  const impersonationBanner = impersonatedUser ? (
+    <div
+      dir="rtl"
+      className="sticky top-0 z-50 bg-indigo-950 text-white px-3 py-2 flex items-center justify-between gap-2 text-xs shadow-md border-b border-indigo-700"
+    >
+      <div className="font-extrabold truncate flex items-center gap-1.5">
+        <span>👁️</span>
+        <span className="truncate">
+          צופה כ: {impersonatedUser.name} ({ROLE_LABELS[impersonatedUser.role] || impersonatedUser.role})
+        </span>
+      </div>
+      <button
+        type="button"
+        onClick={handleExitImpersonation}
+        className="px-3 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold shrink-0 transition-colors"
+      >
+        חזור למנהל
+      </button>
+    </div>
+  ) : null;
+
   // פורטל ספק עצמאי ומופרד לגמרי (#/vendor או התחברות ספק) — ללא תפריטי ניהול
   if (user.role === 'supplier') {
     return (
-      <div className="min-h-screen bg-[#FAF6F0] p-3.5">
-        <SupplierPortal />
-      </div>
+      <>
+        {impersonationBanner}
+        <div className="min-h-screen bg-[#FAF6F0] p-3.5">
+          <SupplierPortal />
+        </div>
+      </>
     );
   }
 
   return (
-    <Layout activeTab={adminTab} onSelectTab={setAdminTab}>
+    <>
+      {impersonationBanner}
+      <Layout activeTab={adminTab} onSelectTab={setAdminTab}>
       {user.role === 'admin' || user.role === 'staff' ? (
         <>
           {adminTab === 'dashboard' && <AdminDashboard onNavigate={setAdminTab} />}
@@ -335,7 +367,8 @@ function AppRouter() {
       ) : (
         <CustomerPortal />
       )}
-    </Layout>
+      </Layout>
+    </>
   );
 }
 
