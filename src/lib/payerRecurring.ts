@@ -26,6 +26,8 @@ export interface PayerRecurringPackage {
   items: PayerPackageItem[];
   /** חלון טקסט חופשי להדבקת שמות (מופרדים בירידת שורה או פסיק) */
   rawNamesText: string;
+  /** שמות שנטענו לשישי ספציפי בלבד (לפי תאריך YYYY-MM-DD) */
+  namesByFriday?: Record<string, string[]>;
   /** האם רץ כל שישי קדימה */
   isRecurring: boolean;
   /** לכמה שבועות או חודשים קדימה */

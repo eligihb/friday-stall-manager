@@ -236,6 +236,9 @@ export function PayerRecurringPackagesPanel({
   );
 
   const [expandedDateMapId, setExpandedDateMapId] = useState<string | null>(null);
+  const [namesModalTpl, setNamesModalTpl] = useState<PayerRecurringPackage | null>(null);
+  const [namesModalRaw, setNamesModalRaw] = useState('');
+  const [namesModalParsed, setNamesModalParsed] = useState<string[]>([]);
 
   // תבניות הממתינות לאישור ידני לשישי הנבחר (לא כולל ימי שישי שדולגו)
   const pendingForSelectedFriday = useMemo(() => {
@@ -443,17 +446,55 @@ export function PayerRecurringPackagesPanel({
     }
   };
 
+  const getWeeklyNamesForTemplate = (tpl: PayerRecurringPackage, fri: string): string[] => {
+    const saved = tpl.namesByFriday?.[fri];
+    if (Array.isArray(saved) && saved.length > 0) return saved;
+    if (pendingNamesDraft[tpl.id] !== undefined) return parseFreeTextNames(pendingNamesDraft[tpl.id]);
+    return parseFreeTextNames(tpl.rawNamesText);
+  };
+
+  const openNamesModal = (tpl: PayerRecurringPackage) => {
+    const existing = getWeeklyNamesForTemplate(tpl, selectedFriday);
+    setNamesModalTpl(tpl);
+    setNamesModalRaw(existing.join('\n'));
+    setNamesModalParsed(existing);
+  };
+
+  const handleSaveWeeklyNames = () => {
+    if (!namesModalTpl) return;
+    const cleaned = parseFreeTextNames(namesModalRaw);
+    const mapped = cleaned.slice(0, Math.max(1, namesModalTpl.packageCount));
+    const nextList = templates.map((t) =>
+      t.id === namesModalTpl.id
+        ? {
+            ...t,
+            namesByFriday: { ...(t.namesByFriday || {}), [selectedFriday]: mapped },
+            updatedAt: new Date().toISOString(),
+          }
+        : t
+    );
+    setTemplates(nextList);
+    savePayerRecurringPackages(nextList, true);
+    setPendingNamesDraft((prev) => ({ ...prev, [namesModalTpl.id]: mapped.join('\n') }));
+    setNamesModalTpl(null);
+    onToast?.(`✓ נשמרו ${mapped.length}/${namesModalTpl.packageCount} שמות לשישי ${formatShortFriday(selectedFriday)}`);
+  };
+
   const handleApproveTemplate = async (tpl: PayerRecurringPackage) => {
     setBusy(true);
     try {
-      const draftNames =
-        pendingNamesDraft[tpl.id] !== undefined ? pendingNamesDraft[tpl.id] : tpl.rawNamesText;
+      const weeklyNames = getWeeklyNamesForTemplate(tpl, selectedFriday);
+      const draftNames = weeklyNames.join('\n');
       const created = await materializeTemplateForFriday(tpl, selectedFriday, draftNames);
       const nextList = templates.map((t) =>
         t.id === tpl.id
           ? {
               ...t,
-              rawNamesText: tpl.kind === 'multi' ? draftNames : t.rawNamesText,
+              rawNamesText: tpl.kind === 'multi' && draftNames ? draftNames : t.rawNamesText,
+              namesByFriday:
+                tpl.kind === 'multi' && weeklyNames.length > 0
+                  ? { ...(t.namesByFriday || {}), [selectedFriday]: weeklyNames }
+                  : t.namesByFriday,
               approvedFridays: Array.from(new Set([...(t.approvedFridays || []), selectedFriday])),
               updatedAt: new Date().toISOString(),
             }
@@ -480,14 +521,18 @@ export function PayerRecurringPackagesPanel({
       let totalCreated = 0;
       let nextList = [...templates];
       for (const tpl of pendingForSelectedFriday) {
-        const draftNames =
-          pendingNamesDraft[tpl.id] !== undefined ? pendingNamesDraft[tpl.id] : tpl.rawNamesText;
+        const weeklyNames = getWeeklyNamesForTemplate(tpl, selectedFriday);
+        const draftNames = weeklyNames.join('\n');
         totalCreated += await materializeTemplateForFriday(tpl, selectedFriday, draftNames);
         nextList = nextList.map((t) =>
           t.id === tpl.id
             ? {
                 ...t,
-                rawNamesText: tpl.kind === 'multi' ? draftNames : t.rawNamesText,
+                rawNamesText: tpl.kind === 'multi' && draftNames ? draftNames : t.rawNamesText,
+                namesByFriday:
+                  tpl.kind === 'multi' && weeklyNames.length > 0
+                    ? { ...(t.namesByFriday || {}), [selectedFriday]: weeklyNames }
+                    : t.namesByFriday,
                 approvedFridays: Array.from(new Set([...(t.approvedFridays || []), selectedFriday])),
                 updatedAt: new Date().toISOString(),
               }
@@ -562,37 +607,21 @@ export function PayerRecurringPackagesPanel({
     onToast?.('✓ התבנית הוסרה (הזמנות עבר לא נפגעו)');
   };
 
-  const quickFridays = useMemo(
-    () => [
-      { label: 'לפני שבועיים', iso: addDaysToIso(activeFriday, -14) },
-      { label: 'שישי קודם', iso: addDaysToIso(activeFriday, -7) },
-      { label: 'שישי הקרוב', iso: activeFriday },
-    ],
-    [activeFriday]
-  );
-
   return (
     <div className="bg-white rounded-3xl border border-[#E8D5BE] p-4 sm:p-5 space-y-4">
-      {/* כותרת + בורר שישי (כולל עבר בדיעבד) */}
-      <div className="flex flex-col gap-3 border-b border-[#F1E6D8] pb-3.5">
-        <div className="flex items-start justify-between gap-2 flex-wrap">
-          <div>
-            <h3 className="text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-2">
-              <RefreshCw className="w-4 h-4 text-[#C85A17]" />
-              <span>הזמנות קבועות ומארזים {activePayer ? `— ${activePayer.name}` : ''}</span>
-            </h3>
-            <p className="text-[11px] text-slate-500 mt-0.5">
-              תמחור ברירת מחדל של המשלם:{' '}
-              <strong className="text-slate-800">{PRICING_MODE_LABELS[payerDefaultPricing]}</strong>
-              {' · '}כל מופע שבועי ממתין לאישור ידני לפני כניסה לייצור ולכרטסת.
-            </p>
-          </div>
+      {/* כותרת + בורר שישי אחד ממורכז + 2 כפתורי הוספה קומפקטיים */}
+      <div className="flex flex-col gap-2.5 border-b border-[#F1E6D8] pb-3.5">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <h3 className="text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-2">
+            <RefreshCw className="w-4 h-4 text-[#C85A17]" />
+            <span>הזמנות קבועות ומארזים {activePayer ? `— ${activePayer.name}` : ''}</span>
+          </h3>
 
           {!fixedPayer && (
             <select
               value={selectedPayerId}
               onChange={(e) => setSelectedPayerId(Number(e.target.value))}
-              className="px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-bold text-slate-800"
+              className="px-3 py-1.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-bold text-slate-800"
             >
               {users.map((u) => (
                 <option key={u.id} value={u.id}>
@@ -603,149 +632,102 @@ export function PayerRecurringPackagesPanel({
           )}
         </div>
 
-        {/* בחירת יום שישי — תמיכה מלאה בשישי קודם ובדיעבד */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-[#FAF6F0] rounded-2xl p-2.5 border border-[#EFE4D6]">
-          <div className="flex items-center gap-2 flex-wrap">
-            <FridaySelector
-              value={selectedFriday}
-              onChange={setSelectedFriday}
-              label="שישי יעד:"
-            />
-            <div className="flex items-center gap-1 flex-wrap">
-              {quickFridays.map((qf) => (
-                <button
-                  key={qf.iso}
-                  type="button"
-                  onClick={() => setSelectedFriday(qf.iso)}
-                  className={`px-2 py-1 rounded-lg text-[11px] font-bold transition-colors ${
-                    selectedFriday === qf.iso
-                      ? 'bg-[#1E242B] text-white'
-                      : 'bg-white border border-[#E8D5BE] text-slate-600 hover:bg-[#FFF7ED]'
-                  }`}
-                >
-                  {qf.label} ({formatShortFriday(qf.iso)})
-                </button>
-              ))}
-            </div>
-          </div>
+        {/* בורר תאריך אחד ממורכז ברוחב מלא */}
+        <div className="w-full flex justify-center bg-[#FAF6F0] rounded-2xl px-3 py-2 border border-[#EFE4D6]">
+          <FridaySelector value={selectedFriday} onChange={setSelectedFriday} />
+        </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => openNewForm('single')}
-              className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white text-xs font-extrabold"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>מארז בודד</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openNewForm('multi')}
-              className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#C85A17] hover:bg-[#B24D12] text-white text-xs font-extrabold"
-            >
-              <Users className="w-3.5 h-3.5" />
-              <span>מארזים מרובים + שמות</span>
-            </button>
-          </div>
+        {/* שורת הוספה קומפקטית אחת (2 עמודות שוות) */}
+        <div className="grid grid-cols-2 gap-2 w-full">
+          <button
+            type="button"
+            onClick={() => openNewForm('single')}
+            className="h-9 w-full inline-flex items-center justify-center gap-1.5 px-3 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white text-xs font-extrabold"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>מארז בודד</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => openNewForm('multi')}
+            className="h-9 w-full inline-flex items-center justify-center gap-1.5 px-3 rounded-xl bg-[#C85A17] hover:bg-[#B24D12] text-white text-xs font-extrabold"
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>אגד מארזים</span>
+          </button>
         </div>
       </div>
 
-      {/* תור אישור שבועי ידני ("ממתין לאישור") */}
+      {/* תור אישור שבועי ידני ("ממתינים לאישור") */}
       {pendingForSelectedFriday.length > 0 && (
-        <div className="rounded-2xl border-2 border-amber-300 bg-amber-50/70 p-3.5 space-y-3">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-2">
+        <div className="rounded-2xl border-2 border-amber-300 bg-amber-50/70 p-3 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs sm:text-sm font-extrabold text-amber-950">
               <Clock className="w-4 h-4 text-amber-700 shrink-0" />
-              <div>
-                <div className="text-xs sm:text-sm font-extrabold text-amber-950">
-                  ממתין לאישור לשישי {formatShortFriday(selectedFriday)} ({pendingForSelectedFriday.length})
-                </div>
-                <div className="text-[11px] text-amber-800">
-                  לא נכנס לייצור או לכרטסת עד שתלחץ על אישור.
-                </div>
-              </div>
+              <span>ממתינים לאישור ({pendingForSelectedFriday.length})</span>
             </div>
             {pendingForSelectedFriday.length > 1 && (
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void handleApproveAllPending()}
-                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-extrabold shrink-0"
               >
-                אשר הכל לשישי זה
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>אשר הכל</span>
               </button>
             )}
           </div>
 
-          <div className="space-y-2.5">
+          <div className="space-y-2">
             {pendingForSelectedFriday.map((tpl) => {
-              const draftText =
-                pendingNamesDraft[tpl.id] !== undefined
-                  ? pendingNamesDraft[tpl.id]
-                  : tpl.rawNamesText;
-              const detectedNames = parseFreeTextNames(draftText);
+              const weeklyNames = getWeeklyNamesForTemplate(tpl, selectedFriday);
               const costInfo = computeItemsCost(tpl.items, tpl.pricingMode, tpl.packageCount);
+              const isMulti = tpl.kind === 'multi' || tpl.packageCount > 1;
 
               return (
                 <div
                   key={tpl.id}
-                  className="bg-white rounded-2xl border border-amber-200 p-3 space-y-2.5"
+                  className="bg-white rounded-2xl border border-amber-200 p-3 flex items-center justify-between gap-2 flex-wrap"
                 >
-                  <div className="flex items-start justify-between gap-2 flex-wrap">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="font-extrabold text-sm text-slate-900">{tpl.title}</span>
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900">
-                          ממתין לאישור
-                        </span>
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">
-                          {tpl.kind === 'multi' ? `${tpl.packageCount} מארזים` : 'מארז בודד'}
-                        </span>
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-800">
-                          {PRICING_MODE_LABELS[tpl.pricingMode]}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-500 mt-1">
-                        {tpl.items.map((it) => `${it.quantity}× ${it.productName}`).join(' · ')}
-                        {' · '}
-                        <strong className="text-slate-800 tabular-nums">
-                          סה״כ {formatILS(costInfo.total)}
-                        </strong>
-                      </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-extrabold text-sm text-slate-900">{tpl.title}</span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900">
+                        ממתין לאישור
+                      </span>
                     </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                      {isMulti ? `${tpl.packageCount} מארזים · ` : ''}
+                      {tpl.items.map((it) => `${it.quantity}× ${it.productName}`).join(' · ')}
+                      {' · '}
+                      <strong className="text-slate-800">{formatILS(costInfo.total)}</strong>
+                    </div>
+                  </div>
 
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {isMulti && (
+                      <button
+                        type="button"
+                        onClick={() => openNamesModal(tpl)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 text-[11px] font-extrabold tabular-nums"
+                      >
+                        <span>📋 טען שמות</span>
+                        <span className="px-1.5 py-0.5 rounded-md bg-white text-[10px]">
+                          {weeklyNames.length}/{tpl.packageCount}
+                        </span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void handleApproveTemplate(tpl)}
-                      className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold shrink-0"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-extrabold"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>אשר והכנס לייצור</span>
+                      <span>אשר לייצור</span>
                     </button>
                   </div>
-
-                  {tpl.kind === 'multi' && (
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="font-bold text-slate-600">
-                          שמות לשישי זה (הפרדה בירידת שורה או פסיק — שורות פתיחה מסוננות אוטומטית):
-                        </span>
-                        <span className="font-extrabold text-emerald-700 tabular-nums">
-                          זוהו {detectedNames.length} שמות
-                        </span>
-                      </div>
-                      <textarea
-                        rows={2}
-                        value={draftText}
-                        onChange={(e) =>
-                          setPendingNamesDraft((prev) => ({ ...prev, [tpl.id]: e.target.value }))
-                        }
-                        placeholder="הדבק רשימת שמות מוואטסאפ (ירידת שורה או פסיק)..."
-                        className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs min-h-[68px]"
-                      />
-                    </div>
-                  )}
                 </div>
               );
             })}
@@ -1095,6 +1077,19 @@ export function PayerRecurringPackagesPanel({
                   </div>
 
                   <div className="flex items-center gap-1 shrink-0">
+                    {(tpl.kind === 'multi' || tpl.packageCount > 1) && (
+                      <button
+                        type="button"
+                        onClick={() => openNamesModal(tpl)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 text-[10px] font-extrabold tabular-nums"
+                        title="טען שמות לשישי הנבחר"
+                      >
+                        <span>📋 טען שמות</span>
+                        <span>
+                          ({getWeeklyNamesForTemplate(tpl, selectedFriday).length}/{tpl.packageCount})
+                        </span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => openEditForm(tpl)}
@@ -1218,6 +1213,108 @@ export function PayerRecurringPackagesPanel({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* מודאל טעינת שמות שבועית לאגד מארזים */}
+      {namesModalTpl && (
+        <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-3">
+          <div
+            dir="rtl"
+            className="w-full max-w-md bg-white rounded-3xl border border-[#E8D5BE] p-4 space-y-3 shadow-xl max-h-[85vh] flex flex-col text-xs"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h4 className="text-sm font-extrabold text-slate-900">
+                  📋 טעינת שמות — {namesModalTpl.title} ({namesModalTpl.packageCount} מארזים)
+                </h4>
+                <div className="text-[11px] text-slate-500">
+                  לשישי {formatShortFriday(selectedFriday)} בלבד
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNamesModalTpl(null)}
+                className="text-slate-500 font-bold px-2"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <textarea
+                rows={4}
+                value={namesModalRaw}
+                onChange={(e) => {
+                  setNamesModalRaw(e.target.value);
+                  setNamesModalParsed(parseFreeTextNames(e.target.value));
+                }}
+                placeholder="הדבק רשימת שמות מוואטסאפ (שם בכל שורה או מופרד בפסיקים — מספור ורווחים מנוקים אוטומטית)..."
+                className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs min-h-[92px]"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setNamesModalParsed(parseFreeTextNames(namesModalRaw))}
+                  className="px-3 py-1.5 rounded-xl bg-[#C85A17] hover:bg-[#b24d12] text-white font-extrabold inline-flex items-center gap-1"
+                >
+                  <span>📋 טען שמות</span>
+                </button>
+                <span className="font-extrabold tabular-nums">
+                  {namesModalParsed.length === namesModalTpl.packageCount ? (
+                    <span className="text-emerald-700">
+                      ✓ התאמה מלאה ({namesModalParsed.length}/{namesModalTpl.packageCount})
+                    </span>
+                  ) : namesModalParsed.length < namesModalTpl.packageCount ? (
+                    <span className="text-amber-700">
+                      חסרים {namesModalTpl.packageCount - namesModalParsed.length} שמות ({namesModalParsed.length}/{namesModalTpl.packageCount})
+                    </span>
+                  ) : (
+                    <span className="text-red-600">
+                      עודף של {namesModalParsed.length - namesModalTpl.packageCount} שמות (יישמרו {namesModalTpl.packageCount} הראשונים)
+                    </span>
+                  )}
+                </span>
+              </div>
+            </div>
+
+            {/* תצוגה מקדימה ממוספרת 1..N */}
+            <div className="overflow-y-auto flex-1 rounded-2xl border border-[#E8D5BE] bg-[#FAF6F0] p-2.5 space-y-1 max-h-48">
+              {Array.from({ length: namesModalTpl.packageCount }, (_, idx) => {
+                const name = namesModalParsed[idx] || '';
+                return (
+                  <div
+                    key={idx}
+                    className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-white border border-[#EFE4D6] text-[11px]"
+                  >
+                    <span className="font-black text-slate-400 tabular-nums w-5">
+                      {idx + 1}.
+                    </span>
+                    <span className={`flex-1 font-bold truncate ${name ? 'text-slate-900' : 'text-slate-400 italic'}`}>
+                      {name || `מארז #${idx + 1} (ללא שם)`}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1 border-t border-[#F1E6D8]">
+              <button
+                type="button"
+                onClick={() => setNamesModalTpl(null)}
+                className="px-3 py-2 rounded-xl border border-[#E8D5BE] text-slate-600 font-bold"
+              >
+                ביטול
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveWeeklyNames}
+                className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold"
+              >
+                שמור שמות לשישי זה
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
