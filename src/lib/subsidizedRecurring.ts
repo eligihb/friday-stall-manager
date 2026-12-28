@@ -1,5 +1,6 @@
 import type { AdminProduct, Order } from '../types';
 import { scheduleCloudPush } from './supabaseSync';
+import { generateUniqueId } from './id';
 
 export interface RecurringSubsidizedItem {
   productName: string;
@@ -223,8 +224,8 @@ export function loadRecurringTemplates(): RecurringSubsidizedTemplate[] {
     }
     // סנן כל שארית ישנה של kollel-001..010
     const cleaned = parsed.filter((t) => !/^kollel-\d{3}$/.test(String(t.id || '')));
-    const normalized: RecurringSubsidizedTemplate[] = cleaned.map((t, idx) => ({
-      id: t.id || `rec-tpl-${idx}`,
+    const normalized: RecurringSubsidizedTemplate[] = cleaned.map((t) => ({
+      id: t.id || generateUniqueId('tpl'),
       recipientName: String(t.recipientName || '').trim() || 'זכאי',
       group:
         t.group ||

@@ -666,6 +666,7 @@ export function formatIsraeliWhatsAppPhone(phone?: string | null): string {
 }
 
 export interface BakeryOpsInput {
+  uid?: string;
   fridayDate: string;
   bakeryOrderStatus?: 'draft' | 'sent' | 'picked_up';
   bakeryPickedUpAt?: string | null;
@@ -684,6 +685,8 @@ export interface BakeryLedgerItemBreakdown {
 
 export interface BakeryLedgerEntry {
   id: string;
+  /** מזהה UUID ייחודי קבוע להזמנת המאפייה (bak_<uuid>) */
+  bakeryOrderUid?: string;
   date: string;
   fridayDate: string | null;
   kind: 'charge' | 'payment';
@@ -776,6 +779,7 @@ export function computeBakeryLedger(params: {
 
     rawEntries.push({
       id: `bakery-order-${fri}`,
+      bakeryOrderUid: ops.uid || `bak_${fri}`,
       date: fri,
       fridayDate: fri,
       sortKey: `${fri}|1|00000000`,
@@ -920,7 +924,7 @@ export function computeBakeryLedger(params: {
 
   rawEntries.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
 
-  // חישוב תשלומים משויכים לכל הזמנת מאפייה (לפי friday_date או מס' חשבונית עסקה)
+  // חישוב תשלומים משויכים לכל הזמנת מאפייה (קודם לפי bakery_order_id ייחודי, ואח״כ תאימות לאחור לפי friday_date / חשבונית)
   const paymentEntries = rawEntries.filter((e) => e.kind === 'payment' && e.tx);
   for (const e of rawEntries) {
     if (e.kind !== 'charge' || !e.fridayDate) continue;
@@ -928,6 +932,7 @@ export function computeBakeryLedger(params: {
     const matched = paymentEntries
       .map((pe) => pe.tx!)
       .filter((tx) => {
+        if (e.bakeryOrderUid && tx.bakery_order_id && tx.bakery_order_id === e.bakeryOrderUid) return true;
         if (tx.friday_date && tx.friday_date === e.fridayDate) return true;
         if (inv && tx.reference && tx.reference.trim() === inv) return true;
         return false;

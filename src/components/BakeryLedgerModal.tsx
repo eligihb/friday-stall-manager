@@ -290,6 +290,8 @@ export function BakeryLedgerModal({
     setSavingPay(true);
     setError('');
     try {
+      const matchedCharge = payAlloc === 'friday' ? chargeOrders.find((c) => c.fridayDate === payFriday) : null;
+      const linkedBakeryOrderId = matchedCharge?.bakeryOrderUid || undefined;
       if (editingTx) {
         await apiFetch(`/api/transactions/${editingTx.id}`, {
           method: 'PUT',
@@ -298,6 +300,7 @@ export function BakeryLedgerModal({
             date: payDate,
             payment_method: payMethod,
             friday_date: payAlloc === 'friday' ? payFriday : null,
+            bakery_order_id: linkedBakeryOrderId ?? null,
             reference: payRef.trim() || undefined,
             payment_proof_image: payProofImage || undefined,
             notes: payNotes.trim() || payKind,
@@ -313,6 +316,7 @@ export function BakeryLedgerModal({
             amount: amt,
             date: payDate,
             friday_date: payAlloc === 'friday' ? payFriday : null,
+            bakery_order_id: linkedBakeryOrderId,
             payment_method: payMethod,
             reference: payRef.trim() || undefined,
             payment_proof_image: payProofImage || undefined,

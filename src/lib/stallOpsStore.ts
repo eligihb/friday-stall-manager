@@ -1,4 +1,5 @@
 import { scheduleCloudPush } from './supabaseSync';
+import { generateUniqueId } from './id';
 
 export type StallSupplierKey = 'bakery' | 'giat';
 
@@ -23,6 +24,8 @@ export interface ManualBakeryItem {
 }
 
 export interface FridayStallOpsRecord {
+  /** מזהה UUID ייחודי קבוע להזמנת/משיכת המאפייה (bak_<uuid>) */
+  uid?: string;
   fridayDate: string;
   /** שלב 1: כמות סופית שהוזמנה לספק לכל מוצר (משמש את המנוע הלומד בשבוע הבא) */
   supplierOrderedQty: Record<number, number>;
@@ -201,6 +204,7 @@ export function saveStallOpsState(state: StallOpsState, syncCloud = true): void 
 
 export function createEmptyFridayOps(fridayDate: string): FridayStallOpsRecord {
   return {
+    uid: generateUniqueId('bak'),
     fridayDate,
     supplierOrderedQty: {},
     manualAddedQty: {},

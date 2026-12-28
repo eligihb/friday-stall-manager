@@ -461,34 +461,59 @@ function mergeRemoteAndLocalMainDb(
         }
       }
     }
-
-    const baseUsers: Array<{ id: number; phone?: string }> = (
-      Array.isArray(baseDb.users) ? [...baseDb.users] : []
-    ).filter((u) => !deletedUserIdSet.has(String(u.id)));
-    const baseUserIds = new Set(baseUsers.map((u) => String(u.id)));
-    const secUsers: Array<{ id: number; phone?: string }> = Array.isArray(secondaryDb.users)
-      ? secondaryDb.users
-      : [];
-    for (const u of secUsers) {
-      if (deletedUserIdSet.has(String(u.id))) continue;
-      if (!baseUserIds.has(String(u.id))) {
-        baseUsers.push(u);
-        baseUserIds.add(String(u.id));
+    const deletedUidSet = new Set<string>();
+    for (const src of [baseDb.deleted_uids, secondaryDb.deleted_uids]) {
+      if (Array.isArray(src)) {
+        for (const u of src) {
+          if (u != null && String(u).trim() !== '') deletedUidSet.add(String(u).trim());
+        }
       }
     }
 
-    const baseTx: Array<{ id: number }> = (
+    const baseUsers: Array<{ id: number; uid?: string; phone?: string }> = (
+      Array.isArray(baseDb.users) ? [...baseDb.users] : []
+    ).filter((u) => !deletedUserIdSet.has(String(u.id)) && (!u.uid || !deletedUidSet.has(u.uid)));
+    const baseUserIds = new Set(baseUsers.map((u) => String(u.id)));
+    const baseUserUids = new Set(baseUsers.map((u) => u.uid).filter(Boolean) as string[]);
+    const secUsers: Array<{ id: number; uid?: string; phone?: string }> = Array.isArray(secondaryDb.users)
+      ? secondaryDb.users
+      : [];
+    for (const u of secUsers) {
+      if (deletedUserIdSet.has(String(u.id)) || (u.uid && deletedUidSet.has(u.uid))) continue;
+      if (u.uid && baseUserUids.has(u.uid)) continue;
+      if (!baseUserIds.has(String(u.id))) {
+        baseUsers.push(u);
+        baseUserIds.add(String(u.id));
+        if (u.uid) baseUserUids.add(u.uid);
+      }
+    }
+
+    let maxTxId = Math.max(
+      0,
+      ...(Array.isArray(baseDb.transactions) ? baseDb.transactions : []).map((t: { id?: number }) => Number(t.id) || 0),
+      ...(Array.isArray(secondaryDb.transactions) ? secondaryDb.transactions : []).map((t: { id?: number }) => Number(t.id) || 0)
+    );
+    const baseTx: Array<{ id: number; uid?: string }> = (
       Array.isArray(baseDb.transactions) ? [...baseDb.transactions] : []
-    ).filter((t) => !deletedTxIdSet.has(String(t.id)));
+    ).filter((t) => !deletedTxIdSet.has(String(t.id)) && (!t.uid || !deletedUidSet.has(t.uid)));
     const baseTxIds = new Set(baseTx.map((t) => String(t.id)));
-    const secTx: Array<{ id: number }> = Array.isArray(secondaryDb.transactions)
+    const baseTxUids = new Set(baseTx.map((t) => t.uid).filter(Boolean) as string[]);
+    const secTx: Array<{ id: number; uid?: string }> = Array.isArray(secondaryDb.transactions)
       ? secondaryDb.transactions
       : [];
     for (const t of secTx) {
-      if (deletedTxIdSet.has(String(t.id))) continue;
+      if (deletedTxIdSet.has(String(t.id)) || (t.uid && deletedUidSet.has(t.uid))) continue;
+      if (t.uid && baseTxUids.has(t.uid)) continue;
       if (!baseTxIds.has(String(t.id))) {
         baseTx.push(t);
         baseTxIds.add(String(t.id));
+        if (t.uid) baseTxUids.add(t.uid);
+      } else if (t.uid && !baseTxUids.has(t.uid)) {
+        // התנגשות id מספרי בין שני תשלומים שונים (UUID שונה) — שמור את שניהם עם id חדש ללא דריסה!
+        maxTxId += 1;
+        baseTx.push({ ...t, id: maxTxId });
+        baseTxIds.add(String(maxTxId));
+        baseTxUids.add(t.uid);
       }
     }
 
@@ -562,8 +587,10 @@ function mergeRemoteAndLocalMainDb(
       deleted_transaction_ids: mergedDeletedTxIds,
       deleted_product_ids: mergedDeletedProdIds,
       deleted_fixed_expense_ids: mergedDeletedFxIds,
+      deleted_uids: Array.from(deletedUidSet),
       cleanupDuplicateGiatV1: Boolean(baseDb.cleanupDuplicateGiatV1 || secondaryDb.cleanupDuplicateGiatV1),
       trioDefsSeededV1: Boolean(baseDb.trioDefsSeededV1 || secondaryDb.trioDefsSeededV1),
+      uuidBackfillV325: Boolean(baseDb.uuidBackfillV325 || secondaryDb.uuidBackfillV325),
       nextIds: {
         ...(baseDb.nextIds || {}),
         users: Math.max(1, ...baseUsers.map((u) => Number(u.id) || 0)) + 1,

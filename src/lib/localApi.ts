@@ -20,6 +20,7 @@ import type {
   UserRole,
 } from '../types';
 import { getActiveWeekRange, getNextFridayISO, isBeforeFridayCancelCutoff } from './format';
+import { buildOrderDisplayCode, generateUniqueId } from './id';
 import { CUSTOMER_LOCKED_MESSAGE, isOrderBillableInLedger } from './orderLifecycle';
 import { computeUserLedger, resolveAccountingFriday } from './accountingEngine';
 import { getFridayPricingStatus } from './pricingCutoff';
@@ -118,8 +119,10 @@ interface LocalDb {
   deleted_transaction_ids?: number[];
   deleted_product_ids?: number[];
   deleted_fixed_expense_ids?: number[];
+  deleted_uids?: string[];
   cleanupDuplicateGiatV1?: boolean;
   trioDefsSeededV1?: boolean;
+  uuidBackfillV325?: boolean;
   demoPurgedV191?: boolean;
   catalogUpdatedV228?: boolean;
   wastePctV229?: boolean;
@@ -1877,6 +1880,34 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     dbMutated = true;
   }
 
+  // מיגרציה שקטה חד-פעמית (v3.2.5): הצמדת UUID קבוע (uid) ו-display_code לכל רשומה היסטורית ללא שינוי נתונים
+  if (!db.uuidBackfillV325) {
+    const userUidById = new Map<number, string>();
+    for (const u of db.users) {
+      if (!u.uid) u.uid = generateUniqueId('usr');
+      userUidById.set(Number(u.id), u.uid);
+    }
+    for (const o of db.orders) {
+      if (!o.uid) o.uid = generateUniqueId('ord');
+      if (!o.display_code) o.display_code = buildOrderDisplayCode(o.id);
+      if (o.user_id != null && !o.customer_uid) {
+        o.customer_uid = userUidById.get(Number(o.user_id)) || null;
+      }
+    }
+    for (const t of db.transactions) {
+      if (!t.uid) t.uid = generateUniqueId(t.type === 'expense' ? 'exp' : 'pay');
+      if (t.user_id != null && !t.customer_uid) {
+        t.customer_uid = userUidById.get(Number(t.user_id)) || null;
+      }
+    }
+    for (const f of db.fixed_expenses) {
+      if (!f.uid) f.uid = generateUniqueId('exp');
+    }
+    if (!Array.isArray(db.deleted_uids)) db.deleted_uids = [];
+    db.uuidBackfillV325 = true;
+    dbMutated = true;
+  }
+
   if (dbMutated) {
     saveDb(db, false, false);
     if (cleanedDuplicateGiat) {
@@ -3563,9 +3594,13 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     const resolvedStatus: OrderStatus =
       body.status === 'awaiting_approval' ? 'awaiting_approval' : 'pending';
     const isTestOrder = Boolean(body.is_test_order);
+    const linkedCustomerUid = user_id ? userMap.get(user_id)?.uid || null : null;
     db.orders.push({
       id: orderId,
+      uid: generateUniqueId('ord'),
+      display_code: buildOrderDisplayCode(orderId),
       user_id,
+      ...(linkedCustomerUid ? { customer_uid: linkedCustomerUid } : {}),
       subsidized_entity_id:
         order_type === 'charity'
           ? ((body as Record<string, unknown>).__resolvedSubEntId as number | null) ?? null
@@ -4199,6 +4234,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       : String(body.password || DEFAULT_TEMP_PASSWORD).trim() || DEFAULT_TEMP_PASSWORD;
     const user: StoredUser = {
       id: db.nextIds.users++,
+      uid: generateUniqueId('usr'),
       name,
       phone,
       email,
@@ -4537,6 +4573,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             : `תשלום מאת ${u.name}`;
         db.transactions.push({
           id: db.nextIds.transactions++,
+          uid: generateUniqueId('pay'),
           date: payDate,
           friday_date: fridayDateVal,
           type: 'income',
@@ -4544,6 +4581,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
           payment_method: r.payment_method,
           amount: r.amount,
           user_id: uid,
+          ...(u.uid ? { customer_uid: u.uid } : {}),
           notes: baseNotes || autoLabel,
           ...(r.reference ? { reference: r.reference } : {}),
           ...(r.due_date ? { due_date: r.due_date } : {}),
@@ -4612,9 +4650,13 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     if (!tx) throwErr('רשומת התשלום/תנועה לא נמצאה', 404);
 
     if (!Array.isArray(db.deleted_transaction_ids)) db.deleted_transaction_ids = [];
+    if (!Array.isArray(db.deleted_uids)) db.deleted_uids = [];
     const numTxId = Number(tx.id);
     if (numTxId && !db.deleted_transaction_ids.includes(numTxId)) {
       db.deleted_transaction_ids.push(numTxId);
+    }
+    if (tx.uid && !db.deleted_uids.includes(tx.uid)) {
+      db.deleted_uids.push(tx.uid);
     }
     db.transactions = db.transactions.filter((t) => String(t.id) !== txIdRaw);
     // חישוב מחדש עקבי של היתרה מתוך ההזמנות והתנועות שנותרו (מונע סטיות)
@@ -4667,6 +4709,9 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     }
     if (body.friday_date !== undefined) tx.friday_date = body.friday_date ? String(body.friday_date).slice(0, 10) : null;
     if (body.order_id !== undefined) tx.order_id = body.order_id ? Number(body.order_id) : null;
+    if (body.bakery_order_id !== undefined) {
+      tx.bakery_order_id = body.bakery_order_id ? String(body.bakery_order_id).trim() : null;
+    }
     if (body.payment_proof_image !== undefined) {
       tx.payment_proof_image = body.payment_proof_image ? String(body.payment_proof_image) : null;
     }
@@ -5577,15 +5622,24 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
 
     if (path === '/api/finance/transactions' && method === 'POST') {
       const id = db.nextIds.transactions++;
+      const txType = body.type === 'expense' ? 'expense' : 'income';
+      const txUserId = body.user_id ? Number(body.user_id) : null;
+      const txCustUid = txUserId ? userMap.get(txUserId)?.uid || null : null;
+      const isBakeryPay =
+        txType === 'expense' &&
+        (String(body.category || '').includes('מאפייה') || String(body.category || '').includes('מאפיה'));
       db.transactions.push({
         id,
+        uid: generateUniqueId(isBakeryPay || txType === 'income' ? 'pay' : 'exp'),
         date: String(body.date || new Date().toISOString().slice(0, 10)).slice(0, 10),
         friday_date: body.friday_date ? String(body.friday_date).slice(0, 10) : null,
-        type: body.type === 'expense' ? 'expense' : 'income',
+        type: txType,
         category: String(body.category || '').trim(),
         payment_method: normalizePM(body.payment_method, 'cash'),
         amount: round2(Number(body.amount || 0)),
-        user_id: body.user_id ? Number(body.user_id) : null,
+        user_id: txUserId,
+        ...(txCustUid ? { customer_uid: txCustUid } : {}),
+        ...(body.bakery_order_id ? { bakery_order_id: String(body.bakery_order_id).trim() } : {}),
         notes: String(body.notes || '').trim(),
         ...(body.reference ? { reference: String(body.reference).trim() } : {}),
         ...(body.payment_proof_image ? { payment_proof_image: String(body.payment_proof_image) } : {}),

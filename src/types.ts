@@ -20,6 +20,8 @@ export interface UserAuditRef {
 
 export interface User {
   id: number;
+  /** מזהה UUID ייחודי קבוע (usr_<uuid>) — עמיד בפני התנגשויות ושינויי שם */
+  uid?: string;
   name: string;
   phone: string;
   email: string;
@@ -142,7 +144,13 @@ export interface SpecialSaleHistorySuggestion {
 
 export interface Order {
   id: number;
+  /** מזהה UUID ייחודי קבוע (ord_<uuid>) */
+  uid?: string;
+  /** קוד תצוגה קצר ורץ (#92, #A01) — לתצוגה בלבד; המערכת עובדת לפי id/uid */
+  display_code?: string;
   user_id: number | null;
+  /** מזהה UUID של הלקוח המשויך (usr_<uuid>) */
+  customer_uid?: string | null;
   user_name?: string | null;
   user_phone?: string | null;
   /** משלם מרוכז (אופציונלי — למשל יאיר שרפי עבור הזמנות מסובסדות/כולל) */
@@ -236,6 +244,8 @@ export interface TransactionEditHistoryEntry {
 
 export interface Transaction {
   id: number;
+  /** מזהה UUID ייחודי קבוע (pay_<uuid> או exp_<uuid>) */
+  uid?: string;
   date: string;
   friday_date: string | null;
   type: 'income' | 'expense';
@@ -243,6 +253,10 @@ export interface Transaction {
   payment_method: PaymentMethod;
   amount: number;
   user_id: number | null;
+  /** מזהה UUID של הלקוח/ספק המשויך */
+  customer_uid?: string | null;
+  /** מזהה UUID של הזמנת המאפייה המשויכת (bak_<uuid>) */
+  bakery_order_id?: string | null;
   user_name?: string | null;
   notes: string;
   /** אסמכתא / מספר צ'ק */
@@ -261,6 +275,8 @@ export interface Transaction {
 
 export interface FixedExpense {
   id: number;
+  /** מזהה UUID ייחודי קבוע (exp_<uuid>) */
+  uid?: string;
   name: string;
   amount: number;
   frequency: 'weekly' | 'monthly';
