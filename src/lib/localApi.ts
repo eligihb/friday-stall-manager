@@ -2833,6 +2833,20 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     return { settings: db.settings, bakeryProfile: db.settings.bakeryProfile } as T;
   }
 
+  if (path === '/api/settings/bakery-invoice' && method === 'PUT') {
+    requireAdmin();
+    const fri = String(body.friday_date || '').slice(0, 10);
+    if (!fri) throwErr('תאריך שישי חסר', 400);
+    const inv = String(body.invoice_number || '').trim();
+    const nextMap = { ...(db.settings.bakeryInvoices || {}) };
+    if (inv) nextMap[fri] = inv;
+    else delete nextMap[fri];
+    db.settings = { ...db.settings, bakeryInvoices: nextMap };
+    saveDb(db, false);
+    await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+    return { ok: true, bakeryInvoices: nextMap } as T;
+  }
+
   if (path === '/api/settings' && method === 'PUT') {
     requireSuperAdmin();
     const incomingBp = body.bakeryProfile && typeof body.bakeryProfile === 'object' ? body.bakeryProfile as Record<string, unknown> : null;
@@ -4653,6 +4667,9 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     }
     if (body.friday_date !== undefined) tx.friday_date = body.friday_date ? String(body.friday_date).slice(0, 10) : null;
     if (body.order_id !== undefined) tx.order_id = body.order_id ? Number(body.order_id) : null;
+    if (body.payment_proof_image !== undefined) {
+      tx.payment_proof_image = body.payment_proof_image ? String(body.payment_proof_image) : null;
+    }
     tx.edit_history = history;
 
     if (tx.user_id != null) {
@@ -4668,7 +4685,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       details: `₪${history[history.length - 1].previous_amount} -> ₪${tx.amount}`,
     }, false);
     saveDb(db, false);
-    await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+    // mergeWithRemoteFirst: false כדי שהעריכה המקומית לעולם לא תידרס חזרה ע"י העותק הישן מהענן
+    await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
     return { ok: true, transaction: tx } as T;
   }
 
@@ -5572,7 +5590,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         ...(body.reference ? { reference: String(body.reference).trim() } : {}),
         ...(body.payment_proof_image ? { payment_proof_image: String(body.payment_proof_image) } : {}),
       });
-      saveDb(db);
+      saveDb(db, false);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
       return { id } as T;
     }
 

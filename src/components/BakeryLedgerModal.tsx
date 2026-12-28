@@ -47,6 +47,8 @@ import type {
 interface BakeryLedgerModalProps {
   open: boolean;
   onClose: () => void;
+  /** כש-true, הכרטסת מוצגת ישירות בתוך המסך (למשל בטאב "מאפייה") ללא BottomSheet עוטף */
+  inline?: boolean;
   onJumpToBakeryStep1?: (fridayDate: string) => void;
   onDataChanged?: () => void;
 }
@@ -62,6 +64,7 @@ const DEFAULT_PROFILE: BakeryProfile = {
 export function BakeryLedgerModal({
   open,
   onClose,
+  inline = false,
   onJumpToBakeryStep1,
   onDataChanged,
 }: BakeryLedgerModalProps) {
@@ -141,7 +144,10 @@ export function BakeryLedgerModal({
         paymentTerms: bp?.paymentTerms || '',
       });
       setOpsByFriday(loadStallOpsState().byFriday);
-      setBakeryInvoices(loadBakeryInvoices());
+      setBakeryInvoices({
+        ...loadBakeryInvoices(),
+        ...(setRes.settings?.bakeryInvoices || {}),
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה בטעינת כרטסת המאפייה');
     } finally {
@@ -197,17 +203,25 @@ export function BakeryLedgerModal({
   );
 
   const handleSaveInvoiceNumber = async (fri: string) => {
-    const val = (invoiceDrafts[fri] ?? bakeryInvoices[fri] ?? opsByFriday[fri]?.bakeryInvoiceNumber ?? '').trim();
-    setSavingInvoiceFri(fri);
+    const cleanFri = String(fri || '').slice(0, 10);
+    const val = (invoiceDrafts[cleanFri] ?? bakeryInvoices[cleanFri] ?? opsByFriday[cleanFri]?.bakeryInvoiceNumber ?? '').trim();
+    setSavingInvoiceFri(cleanFri);
     setError('');
     try {
-      const nextMap = saveBakeryInvoiceNumber(fri, val);
-      setBakeryInvoices(nextMap);
+      const localMap = saveBakeryInvoiceNumber(cleanFri, val);
+      const res = await apiFetch<{ ok: boolean; bakeryInvoices?: Record<string, string> }>(
+        '/api/settings/bakery-invoice',
+        {
+          method: 'PUT',
+          body: JSON.stringify({ friday_date: cleanFri, invoice_number: val }),
+        }
+      );
+      const mergedMap = { ...localMap, ...(res.bakeryInvoices || {}) };
+      setBakeryInvoices(mergedMap);
       setOpsByFriday(loadStallOpsState().byFriday);
-      setInvoiceDrafts((prev) => ({ ...prev, [fri]: val }));
-      await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
-      setSavedInvoiceFri(fri);
-      showToast(`✓ מס׳ חשבונית עסקה נשמר לשישי ${fri.slice(8, 10)}/${fri.slice(5, 7)}`);
+      setInvoiceDrafts((prev) => ({ ...prev, [cleanFri]: val }));
+      setSavedInvoiceFri(cleanFri);
+      showToast(`✓ מס׳ חשבונית עסקה נשמר לשישי ${cleanFri.slice(8, 10)}/${cleanFri.slice(5, 7)}`);
     } catch (err) {
       setSavedInvoiceFri(null);
       setError(err instanceof Error ? err.message : 'שגיאה בשמירת מס׳ חשבונית עסקה');
@@ -368,15 +382,34 @@ export function BakeryLedgerModal({
     }
   };
 
-  return (
-    <BottomSheet
-      open={open}
-      onClose={onClose}
-      title="כרטסת מאפייה והתחשבנות"
-      subtitle={`תקופה: כלל ההזמנות שנמשכו ותשלומי המאפייה`}
-      maxWidthClass="md:max-w-2xl"
-    >
+  const ledgerContent = (
+    <>
       <div className="space-y-4">
+        {inline && (
+          <div className="flex items-center justify-between gap-2 flex-wrap bg-white rounded-2xl border border-[#E8D5BE] px-3.5 py-2.5">
+            <div className="font-extrabold text-sm text-slate-900">🥖 כרטסת מאפייה והתחשבנות</div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={() => {
+                  window.location.hash = '#/cash-waste';
+                }}
+                className="px-2.5 py-1.5 rounded-xl bg-[#FAF6F0] hover:bg-[#FFF7ED] border border-[#E8D5BE] text-[11px] font-extrabold text-slate-800"
+              >
+                📋 הזמנת מאפייה לשישי
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  window.location.hash = '#/settings';
+                }}
+                className="px-2.5 py-1.5 rounded-xl bg-[#FAF6F0] hover:bg-slate-100 border border-[#E8D5BE] text-[11px] font-extrabold text-slate-800"
+              >
+                ⚙️ הגדרות ומחירון מאפייה
+              </button>
+            </div>
+          </div>
+        )}
         {toast && (
           <div className="px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-extrabold">
             {toast}
@@ -1074,6 +1107,22 @@ export function BakeryLedgerModal({
           </div>
         )}
       </BottomSheet>
+    </>
+  );
+
+  if (inline) {
+    return ledgerContent;
+  }
+
+  return (
+    <BottomSheet
+      open={open}
+      onClose={onClose}
+      title="כרטסת מאפייה והתחשבנות"
+      subtitle={`תקופה: כלל ההזמנות שנמשכו ותשלומי המאפייה`}
+      maxWidthClass="md:max-w-2xl"
+    >
+      {ledgerContent}
     </BottomSheet>
   );
 }

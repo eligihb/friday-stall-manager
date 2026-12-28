@@ -2898,21 +2898,21 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
           />
         </div>
 
-        <div className="flex items-center gap-2 justify-between sm:justify-end flex-wrap">
-          <div className="inline-flex items-center bg-white p-1 rounded-2xl border border-[#E8D5BE] gap-1 flex-wrap">
+        <div className="flex items-center gap-1.5 justify-between sm:justify-end">
+          <div className="flex items-center bg-white p-1 rounded-2xl border border-[#E8D5BE] gap-0.5 flex-nowrap overflow-x-auto max-w-full">
             {(
               [
                 ['all', `הכל (${counts.all})`],
                 ['customers', `לקוחות (${counts.customers})`],
-                ['bakery', '🥖 מאפייה'],
-                ['suppliers_payers', `ספקים ומשלמים (${counts.suppliersPayers})`],
+                ['suppliers_payers', `ספקים (${counts.suppliersPayers})`],
+                ['bakery', 'מאפייה'],
               ] as const
             ).map(([key, label]) => (
               <button
                 key={key}
                 type="button"
                 onClick={() => setDirTab(key)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition-colors ${
+                className={`px-2.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-extrabold whitespace-nowrap shrink-0 transition-colors ${
                   dirTab === key
                     ? key === 'bakery'
                       ? 'bg-amber-600 text-white'
@@ -2940,47 +2940,14 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
         </div>
       </div>
 
-      {/* מסך גישה מהיר למאפייה (כרטסת, הזמנת שישי, הגדרות ומחירון) */}
+      {/* טאב מאפייה: הצגה מיידית של כרטסת המאפייה וההתחשבנות ישירות בתוך המסך */}
       {dirTab === 'bakery' ? (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <button
-            type="button"
-            onClick={() => setBakeryLedgerOpen(true)}
-            className="text-right bg-white hover:bg-amber-50/50 rounded-3xl border-2 border-amber-200 hover:border-amber-400 p-5 space-y-2 transition-all cursor-pointer shadow-sm"
-          >
-            <div className="text-2xl">🥖</div>
-            <div className="text-sm font-extrabold text-slate-900">כרטסת מאפייה והתחשבנות</div>
-            <div className="text-xs text-slate-500">
-              כל משיכות השישי, מס׳ חשבוניות עסקה, שיוך תשלומים ויתרה פתוחה
-            </div>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              window.location.hash = '#/cash-waste';
-            }}
-            className="text-right bg-white hover:bg-[#FFF7ED] rounded-3xl border border-[#E8D5BE] hover:border-[#C85A17] p-5 space-y-2 transition-all cursor-pointer shadow-sm"
-          >
-            <div className="text-2xl">📋</div>
-            <div className="text-sm font-extrabold text-slate-900">הזמנת מאפייה לשישי</div>
-            <div className="text-xs text-slate-500">
-              שלב 1: תכנון כמויות, תוספת חופשית, שליחה בוואטסאפ ונעילת הזמנה
-            </div>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              window.location.hash = '#/settings';
-            }}
-            className="text-right bg-white hover:bg-slate-50 rounded-3xl border border-[#E8D5BE] hover:border-slate-400 p-5 space-y-2 transition-all cursor-pointer shadow-sm"
-          >
-            <div className="text-2xl">⚙️</div>
-            <div className="text-sm font-extrabold text-slate-900">הגדרות ומחירון מאפייה</div>
-            <div className="text-xs text-slate-500">
-              פרטי איש קשר, מספר וואטסאפ של המאפייה ועלויות ייצור במחירון
-            </div>
-          </button>
-        </div>
+        <BakeryLedgerModal
+          open
+          inline
+          onClose={() => setDirTab('all')}
+          onDataChanged={() => void loadData()}
+        />
       ) : loading ? (
         <div className="py-12 text-center text-xs text-slate-400">טוען רשימה...</div>
       ) : filteredUsers.length === 0 ? (

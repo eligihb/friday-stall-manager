@@ -29,7 +29,11 @@ import { useAuth } from '../context/AuthContext';
 import { WhatsAppOrderParser } from './WhatsAppOrderParser';
 import { SensitiveEditConfirmModal } from './SensitiveEditConfirmModal';
 import { FridaySelector } from './FridaySelector';
+import { SaveButton } from './ui/SaveButton';
+import { PaymentProofUpload, isDigitalPaymentMethod } from './PaymentProofUpload';
 import type { AdminProduct, DefaultPricingMode, Order, OrderType, PaymentMethod, SpecialSaleHistorySuggestion, User } from '../types';
+
+type QuickOrderTab = 'products' | 'date_status' | 'pricing' | 'recurring' | 'payment';
 
 const SPECIAL_PRESETS = ['בית כנסת', 'שבת חתן', 'קידוש / אזכרה', 'אירוע משפחתי'];
 
@@ -73,6 +77,10 @@ export function QuickAdminOrderModal({
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(false);
   const [entryMode, setEntryMode] = useState<'form' | 'whatsapp'>('form');
+  const [activeTab, setActiveTab] = useState<QuickOrderTab>('products');
+  const [justSaved, setJustSaved] = useState(false);
+  const [paymentProofImage, setPaymentProofImage] = useState<string | null>(null);
+  const [paymentRef, setPaymentRef] = useState('');
   const [orderFridayDate, setOrderFridayDate] = useState<string>(fridayDate);
   const [midweekDeliveryEnabled, setMidweekDeliveryEnabled] = useState(false);
   const [deliveryDate, setDeliveryDate] = useState<string>('');
@@ -720,9 +728,35 @@ export function QuickAdminOrderModal({
             </div>
           ) : (
           <>
-          {/* 1. סוג הזמנה (הסבסוד מוגדר בנפרד בשורת התמחור למטה — ללא כפילות) */}
-          <div className="space-y-2">
-            <div className="grid grid-cols-3 gap-1.5 bg-white p-1.5 rounded-2xl border border-[#E8D5BE]">
+          {/* סרגל טאבים מודולרי (ללא גלילה ארוכה) */}
+          <div className="flex items-center gap-1 bg-white p-1 rounded-2xl border border-[#E8D5BE] flex-nowrap overflow-x-auto">
+            {(
+              [
+                ['products', 'מוצרים'],
+                ['date_status', 'תאריך וסטטוס'],
+                ['pricing', 'תמחור וסבסוד'],
+                ['recurring', 'מתחדשת / אגד'],
+                ['payment', 'תשלום'],
+              ] as const
+            ).map(([tabKey, tabLabel]) => (
+              <button
+                key={tabKey}
+                type="button"
+                onClick={() => setActiveTab(tabKey)}
+                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold whitespace-nowrap shrink-0 transition-colors ${
+                  activeTab === tabKey
+                    ? 'bg-[#1E242B] text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-[#FAF6F0]'
+                }`}
+              >
+                {tabLabel}
+              </button>
+            ))}
+          </div>
+
+          {/* 1. סוג הזמנה + תאריך/תמחור */}
+          <div className={`space-y-2 ${activeTab === 'pricing' || activeTab === 'date_status' || activeTab === 'recurring' ? '' : 'hidden'}`}>
+            <div className={`grid grid-cols-3 gap-1.5 bg-white p-1.5 rounded-2xl border border-[#E8D5BE] ${activeTab === 'pricing' ? '' : 'hidden'}`}>
               {(
                 [
                   ['customer', 'לקוח פרטי'],
@@ -751,7 +785,7 @@ export function QuickAdminOrderModal({
             </div>
 
             {/* אפשרות אספקה באמצע שבוע — משייכת אוטומטית לשישי החשבונאי הקרוב */}
-            <div className="px-3 py-2 rounded-xl bg-white border border-[#E8D5BE] space-y-1.5">
+            <div className={`px-3 py-2 rounded-xl bg-white border border-[#E8D5BE] space-y-1.5 ${activeTab === 'date_status' ? '' : 'hidden'}`}>
               <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-700">
                 <input
                   type="checkbox"
@@ -888,7 +922,7 @@ export function QuickAdminOrderModal({
           </div>
 
           {/* 2. בחירת לקוח / שם וטלפון עם Auto-complete */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className={`grid grid-cols-1 sm:grid-cols-2 gap-2.5 ${activeTab === 'products' ? '' : 'hidden'}`}>
             <div className="relative">
               <label className="block text-xs font-bold text-slate-700 mb-1">
                 שם לקוח / חיפוש מהיר *
@@ -991,7 +1025,7 @@ export function QuickAdminOrderModal({
           </div>
 
           {/* 3. רשימת מוצרי המחירון עם + / - והקלדת כמות ישירה */}
-          <div>
+          <div className={activeTab === 'products' ? '' : 'hidden'}>
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-xs font-extrabold text-slate-700">מוצרים וכמויות</label>
               <span className="text-xs font-bold text-slate-500 tabular-nums">
@@ -1196,7 +1230,7 @@ export function QuickAdminOrderModal({
           </div>
 
           {/* 3.5 הנחת מנהל (מחוץ למחירון הכללי) */}
-          {orderType !== 'charity' && (
+          {orderType !== 'charity' && activeTab === 'pricing' && (
             <div className="bg-amber-50/70 rounded-2xl border border-amber-200 p-3 space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-extrabold text-amber-950">הנחת מנהל (מחוץ למחירון הכללי)</span>
@@ -1237,7 +1271,7 @@ export function QuickAdminOrderModal({
           )}
 
           {/* 4. סטטוס תשלום + כפתור "לא שולם" שנועל אוטומטית את שדות התשלום */}
-          {orderType !== 'charity' && (
+          {orderType !== 'charity' && activeTab === 'payment' && (
             <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-extrabold text-slate-700">סטטוס תשלום</span>
@@ -1310,8 +1344,24 @@ export function QuickAdminOrderModal({
             </div>
           )}
 
+            {activeTab === 'payment' && isDigitalPaymentMethod(payOption) && (
+              <PaymentProofUpload
+                compact
+                proofImage={paymentProofImage}
+                onChangeProofImage={(img) => {
+                  setPaymentProofImage(img);
+                  setJustSaved(false);
+                }}
+                reference={paymentRef}
+                onChangeReference={(r) => {
+                  setPaymentRef(r);
+                  setJustSaved(false);
+                }}
+              />
+            )}
+
           {/* תובנות שולי רווח במכירות מיוחדות */}
-          {orderType === 'special' && totals.units > 0 && (
+          {orderType === 'special' && activeTab === 'pricing' && totals.units > 0 && (
             <div className="p-3 rounded-2xl bg-indigo-50/80 border border-indigo-200 space-y-1.5 text-xs tabular-nums">
               <div className="flex items-center gap-1.5 font-extrabold text-indigo-950">
                 <TrendingUp className="w-3.5 h-3.5 text-indigo-700" />
@@ -1340,11 +1390,14 @@ export function QuickAdminOrderModal({
             </div>
           )}
 
-          <div>
+          <div className={activeTab === 'date_status' || activeTab === 'products' ? '' : 'hidden'}>
             <input
               type="text"
               value={notes}
-              onChange={(e) => setNotes(e.target.value)}
+              onChange={(e) => {
+                setNotes(e.target.value);
+                setJustSaved(false);
+              }}
               placeholder="הערה להזמנה (אופציונלי)"
               className="w-full px-3.5 py-2 rounded-xl border border-[#E8D5BE] bg-white text-xs font-semibold focus:border-[#C85A17] focus:outline-none"
             />
@@ -1366,14 +1419,18 @@ export function QuickAdminOrderModal({
           </div>
 
           {editOrder ? (
-            <button
+            <SaveButton
               type="button"
-              disabled={saving || totals.units === 0}
-              onClick={() => void submitOrder(false)}
-              className="w-full min-h-[46px] px-4 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-50 text-white font-extrabold text-sm transition-colors"
-            >
-              {saving ? 'שומר שינויים...' : 'שמור שינויים בהזמנה'}
-            </button>
+              saving={saving}
+              saved={justSaved}
+              disabled={totals.units === 0}
+              onClick={async () => {
+                await submitOrder(false);
+                setJustSaved(true);
+              }}
+              label="שמור"
+              className="w-full min-h-[46px]"
+            />
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
               <button

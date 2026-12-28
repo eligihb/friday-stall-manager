@@ -13,6 +13,8 @@ import {
   formatFridayLabel,
   formatHebrewDate,
   formatILS,
+  formatOrderCode,
+  formatOrderFridayTag,
   getActiveWeekRange,
   getFridayTimeframeStyle,
   getNextFridayISO,
@@ -1082,24 +1084,26 @@ export function CustomerOrdersPage() {
           📅 {timeframeStyle.bannerText}
         </div>
       )}
-      {/* כותרת ובורר תאריך לדסקטופ בלבד — במובייל קיים בורר ב-Header וכפתור הזמנה חדשה בסרגל התחתון */}
-      <div className="hidden md:flex md:items-center md:justify-between gap-3">
-        <div>
+      {/* בורר תאריך שישי קבוע ובולט בראש המסך (מובייל + דסקטופ) */}
+      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2.5">
+        <div className="hidden md:block">
           <h2 className="font-serif text-3xl font-bold text-slateink-800">הזמנות לקוחות</h2>
           <p className="text-sm text-slate-600 mt-1">
             יצירה ועריכת הזמנות, תיעוד תשלומים ושיתוף בוואטסאפ.
           </p>
         </div>
-        <div className="flex flex-wrap items-center justify-end gap-2.5">
-          <FridaySelector value={fridayDate} onChange={setFridayDate} allowAll />
+        <div className="flex flex-wrap items-center justify-between md:justify-end gap-2 w-full md:w-auto">
+          <div className="flex-1 md:flex-none flex items-center justify-center">
+            <FridaySelector value={fridayDate} onChange={setFridayDate} allowAll />
+          </div>
           {futureOrdersInfo.count > 0 && (
             <button
               type="button"
               onClick={() => setFridayDate(futureOrdersInfo.nearestDate)}
-              className="inline-flex items-center gap-1 px-2.5 min-h-[40px] rounded-xl bg-purple-50 hover:bg-purple-100 border border-purple-300 text-purple-900 font-extrabold text-xs"
+              className="inline-flex items-center gap-1 px-2.5 min-h-[38px] rounded-xl bg-purple-50 hover:bg-purple-100 border border-purple-300 text-purple-900 font-extrabold text-xs"
               title="מעבר להזמנות העתידיות"
             >
-              <span>📅 הזמנות עתידיות: {futureOrdersInfo.count}</span>
+              <span>📅 עתידיות: {futureOrdersInfo.count}</span>
             </button>
           )}
           <button
@@ -1108,10 +1112,10 @@ export function CustomerOrdersPage() {
               setQuickAdminPresetCustomer(null);
               setQuickAdminOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 px-4 min-h-[42px] rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white font-bold text-sm"
+            className="hidden md:inline-flex items-center gap-1.5 px-4 min-h-[42px] rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white font-bold text-sm"
           >
             <Plus className="w-4 h-4" />
-            <span>+ הזמנה חדשה</span>
+            <span>הזמנה חדשה</span>
           </button>
         </div>
       </div>
@@ -1670,11 +1674,34 @@ export function CustomerOrdersPage() {
                           />
                         )}
                         <span className="text-[11px] font-extrabold text-slate-500 tabular-nums shrink-0">
-                          #{o.id}
+                          {formatOrderCode(o.id)}
                         </span>
                         <span className="font-extrabold text-sm text-slate-900 truncate">
                           {o.recipient_name}
                         </span>
+                        {(() => {
+                          const fTag = formatOrderFridayTag(o.friday_date, o.delivery_date, o.status);
+                          return (
+                            <span
+                              className={`px-1.5 py-0.5 rounded-md text-[10px] font-extrabold border whitespace-nowrap shrink-0 ${
+                                fTag.tone === 'future'
+                                  ? 'bg-sky-50 text-sky-800 border-sky-200'
+                                  : fTag.tone === 'past'
+                                  ? 'bg-slate-100 text-slate-600 border-slate-300'
+                                  : fTag.tone === 'early'
+                                  ? 'bg-teal-50 text-teal-800 border-teal-200'
+                                  : 'bg-[#FAF6F0] text-slate-700 border-[#E8D5BE]'
+                              }`}
+                            >
+                              {fTag.stateTag ? `${fTag.shortLabel} · ${fTag.stateTag}` : fTag.shortLabel}
+                            </span>
+                          );
+                        })()}
+                        {o.is_test_order && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-fuchsia-100 border border-fuchsia-300 text-fuchsia-900 text-[10px] font-black whitespace-nowrap shrink-0">
+                            🧪 בדיקה
+                          </span>
+                        )}
                         {o.delivery_date && o.delivery_date !== o.friday_date && (
                           <span className="px-1.5 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-sky-900 text-[10px] font-extrabold whitespace-nowrap shrink-0">
                             {formatDeliveryDayBadge(o.delivery_date)}

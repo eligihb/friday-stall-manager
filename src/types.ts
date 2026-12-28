@@ -352,6 +352,7 @@ export interface BusinessSettings {
   free_delivery_threshold?: number;
   whatsapp_footer: string;
   bakeryProfile?: BakeryProfile;
+  bakeryInvoices?: Record<string, string>;
 }
 
 export interface PaymentBucket {
