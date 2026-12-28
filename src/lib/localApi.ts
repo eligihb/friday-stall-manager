@@ -116,7 +116,10 @@ interface LocalDb {
   deleted_order_notices?: DeletedOrderNotice[];
   deleted_user_ids?: number[];
   deleted_transaction_ids?: number[];
+  deleted_product_ids?: number[];
+  deleted_fixed_expense_ids?: number[];
   cleanupDuplicateGiatV1?: boolean;
+  trioDefsSeededV1?: boolean;
   demoPurgedV191?: boolean;
   catalogUpdatedV228?: boolean;
   wastePctV229?: boolean;
@@ -552,18 +555,6 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     dbMutated = true;
   }
 
-  const trioDefs: Array<Omit<AdminProduct, 'id' | 'is_active'>> = [
-    { name: 'מארז זלביה', cost_price: 7.0, supplier_price: 9.5, preorder_price: 12.0, customer_price: 12.0 },
-    { name: 'מארז לחם שום', cost_price: 6.5, supplier_price: 9.5, preorder_price: 12.0, customer_price: 12.0 },
-    { name: 'מארז פיתה זעתר', cost_price: 6.6, supplier_price: 9.99, preorder_price: 12.0, customer_price: 12.0 },
-    { name: 'מארז פיתה שומשום', cost_price: 6.6, supplier_price: 9.99, preorder_price: 12.0, customer_price: 12.0 },
-  ];
-  for (const tp of trioDefs) {
-    if (!db.products.some((p) => p.name === tp.name)) {
-      db.products.push({ id: db.nextIds.products++, ...tp, is_active: true });
-      dbMutated = true;
-    }
-  }
   if (!db.product_price_history) {
     db.product_price_history = [];
     db.nextIds.price_history = 1;
@@ -573,6 +564,37 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     Number(db.nextIds.price_history) || 1,
     db.product_price_history.reduce((m, h) => Math.max(m, Number(h.id) || 0), 0) + 1
   );
+
+  // מיגרציה חד-פעמית בלבד עבור trioDefs והיסטוריית מחירים התחלתית — לא מוזרק שוב לאחר מחיקה/שינוי שם
+  if (!db.trioDefsSeededV1) {
+    const trioDefs: Array<Omit<AdminProduct, 'id' | 'is_active'>> = [
+      { name: 'מארז זלביה', cost_price: 7.0, supplier_price: 9.5, preorder_price: 12.0, customer_price: 12.0 },
+      { name: 'מארז לחם שום', cost_price: 6.5, supplier_price: 9.5, preorder_price: 12.0, customer_price: 12.0 },
+      { name: 'מארז פיתה זעתר', cost_price: 6.6, supplier_price: 9.99, preorder_price: 12.0, customer_price: 12.0 },
+      { name: 'מארז פיתה שומשום', cost_price: 6.6, supplier_price: 9.99, preorder_price: 12.0, customer_price: 12.0 },
+    ];
+    for (const tp of trioDefs) {
+      if (!db.products.some((p) => p.name === tp.name)) {
+        db.products.push({ id: db.nextIds.products++, ...tp, is_active: true });
+      }
+    }
+    for (const p of db.products) {
+      if (!db.product_price_history.some((h) => h.product_id === p.id)) {
+        db.product_price_history.push({
+          id: db.nextIds.price_history++,
+          product_id: p.id,
+          effective_date: '2020-01-01',
+          cost_price: p.cost_price,
+          supplier_price: p.supplier_price,
+          preorder_price: p.preorder_price,
+          customer_price: p.customer_price,
+          created_at: new Date().toISOString().slice(0, 10),
+        });
+      }
+    }
+    db.trioDefsSeededV1 = true;
+    dbMutated = true;
+  }
   // מיגרציות v1.7.0 ב-localStorage: פייבוקס, הזמנות מסובסדות ופחת
   if (!db.subsidized_entities) {
     db.subsidized_entities = [
@@ -607,32 +629,6 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
   db.nextIds.transactions = Math.max(Number(db.nextIds.transactions) || 1, db.transactions.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0) + 1);
   db.nextIds.fixed_expenses = Math.max(Number(db.nextIds.fixed_expenses) || 1, db.fixed_expenses.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0) + 1);
 
-  for (const t of db.transactions) {
-    if ((t.payment_method as string) === 'bit') { t.payment_method = 'paybox'; dbMutated = true; }
-    if (String(t.category || '').includes('ביט')) { t.category = String(t.category).replace(/ביט/g, 'פייבוקס'); dbMutated = true; }
-    if (String(t.notes || '').includes('ביט')) { t.notes = String(t.notes).replace(/ביט/g, 'פייבוקס'); dbMutated = true; }
-  }
-  for (const f of db.fixed_expenses) {
-    if ((f.payment_method as string) === 'bit') { f.payment_method = 'paybox'; dbMutated = true; }
-  }
-  for (const o of db.orders) {
-    if (String(o.notes || '').includes('בביט')) { o.notes = String(o.notes).replace(/בביט/g, 'בפייבוקס'); dbMutated = true; }
-  }
-  for (const p of db.products) {
-    if (!db.product_price_history.some((h) => h.product_id === p.id)) {
-      db.product_price_history.push({
-        id: db.nextIds.price_history++,
-        product_id: p.id,
-        effective_date: '2020-01-01',
-        cost_price: p.cost_price,
-        supplier_price: p.supplier_price,
-        preorder_price: p.preorder_price,
-        customer_price: p.customer_price,
-        created_at: new Date().toISOString().slice(0, 10),
-      });
-      dbMutated = true;
-    }
-  }
   // מיגרציה חד-פעמית v1.9.1: ניקוי מלא של נתוני דמו (הזמנות, לקוחות דמו, תנועות, מלאי ופחת)
   // תוך שמירה מלאה על קטלוג המוצרים, היסטוריית המחירים, חשבון המנהל וחשבונות הספקים
   if (!db.demoPurgedV191) {
@@ -3156,6 +3152,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       for (const child of db.products) {
         if (child.base_product_id === pid) child.base_product_id = null;
       }
+      if (!Array.isArray(db.deleted_product_ids)) db.deleted_product_ids = [];
+      if (!db.deleted_product_ids.includes(pid)) db.deleted_product_ids.push(pid);
       db.products = db.products.filter((p) => p.id !== pid);
       db.product_price_history = (db.product_price_history || []).filter((h) => h.product_id !== pid);
       db.friday_inventory = db.friday_inventory.filter((fi) => fi.product_id !== pid);
@@ -3962,7 +3960,23 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         (i) => String(i.order_id) !== String(oidRaw) && String(i.order_id) !== String(targetOrd.id)
       );
       const orderTag = `#${targetOrd.id ?? oidRaw}`;
-      db.transactions = db.transactions.filter((t) => !String(t.notes || '').includes(orderTag));
+      const isLinkedTx = (t: (typeof db.transactions)[number]) => {
+        const txOrderId = (t as { order_id?: number | null }).order_id;
+        if (txOrderId != null && (String(txOrderId) === String(targetOrd.id) || String(txOrderId) === String(oidRaw))) {
+          return true;
+        }
+        return String(t.notes || '').includes(orderTag);
+      };
+      if (!Array.isArray(db.deleted_transaction_ids)) db.deleted_transaction_ids = [];
+      for (const t of db.transactions) {
+        if (isLinkedTx(t)) {
+          const tid = Number(t.id);
+          if (tid && !db.deleted_transaction_ids.includes(tid)) {
+            db.deleted_transaction_ids.push(tid);
+          }
+        }
+      }
+      db.transactions = db.transactions.filter((t) => !isLinkedTx(t));
       removeImportedOrderBackup(targetOrd.id ?? oidRaw, targetOrd.recipient_name || '', targetOrd.friday_date || '');
       saveDb(db, false);
       const pushed = await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
@@ -5538,8 +5552,11 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         return { ok: true } as T;
       }
       if (method === 'DELETE') {
+        if (!Array.isArray(db.deleted_fixed_expense_ids)) db.deleted_fixed_expense_ids = [];
+        if (!db.deleted_fixed_expense_ids.includes(fid)) db.deleted_fixed_expense_ids.push(fid);
         db.fixed_expenses = db.fixed_expenses.filter((f) => f.id !== fid);
-        saveDb(db);
+        saveDb(db, false);
+        await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
         return { ok: true } as T;
       }
     }

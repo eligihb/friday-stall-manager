@@ -444,6 +444,22 @@ function mergeRemoteAndLocalMainDb(
         }
       }
     }
+    const deletedProdIdSet = new Set<string>();
+    for (const src of [baseDb.deleted_product_ids, secondaryDb.deleted_product_ids]) {
+      if (Array.isArray(src)) {
+        for (const pid of src) {
+          if (pid != null && String(pid).trim() !== '') deletedProdIdSet.add(String(pid));
+        }
+      }
+    }
+    const deletedFxIdSet = new Set<string>();
+    for (const src of [baseDb.deleted_fixed_expense_ids, secondaryDb.deleted_fixed_expense_ids]) {
+      if (Array.isArray(src)) {
+        for (const fid of src) {
+          if (fid != null && String(fid).trim() !== '') deletedFxIdSet.add(String(fid));
+        }
+      }
+    }
 
     const baseUsers: Array<{ id: number; phone?: string }> = (
       Array.isArray(baseDb.users) ? [...baseDb.users] : []
@@ -489,10 +505,46 @@ function mergeRemoteAndLocalMainDb(
       }
     }
 
+    const baseProducts: Array<{ id: number }> = (
+      Array.isArray(baseDb.products) ? [...baseDb.products] : []
+    ).filter((p) => !deletedProdIdSet.has(String(p.id)));
+    const baseProdIds = new Set(baseProducts.map((p) => String(p.id)));
+    const secProducts: Array<{ id: number }> = Array.isArray(secondaryDb.products)
+      ? secondaryDb.products
+      : [];
+    for (const p of secProducts) {
+      if (deletedProdIdSet.has(String(p.id))) continue;
+      if (!baseProdIds.has(String(p.id))) {
+        baseProducts.push(p);
+        baseProdIds.add(String(p.id));
+      }
+    }
+
+    const baseFixedExpenses: Array<{ id: number }> = (
+      Array.isArray(baseDb.fixed_expenses) ? [...baseDb.fixed_expenses] : []
+    ).filter((f) => !deletedFxIdSet.has(String(f.id)));
+    const baseFxIds = new Set(baseFixedExpenses.map((f) => String(f.id)));
+    const secFixedExpenses: Array<{ id: number }> = Array.isArray(secondaryDb.fixed_expenses)
+      ? secondaryDb.fixed_expenses
+      : [];
+    for (const f of secFixedExpenses) {
+      if (deletedFxIdSet.has(String(f.id))) continue;
+      if (!baseFxIds.has(String(f.id))) {
+        baseFixedExpenses.push(f);
+        baseFxIds.add(String(f.id));
+      }
+    }
+
     const mergedDeletedUserIds = Array.from(deletedUserIdSet)
       .map((x) => Number(x))
       .filter((n) => Number.isFinite(n) && n > 0);
     const mergedDeletedTxIds = Array.from(deletedTxIdSet)
+      .map((x) => Number(x))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    const mergedDeletedProdIds = Array.from(deletedProdIdSet)
+      .map((x) => Number(x))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    const mergedDeletedFxIds = Array.from(deletedFxIdSet)
       .map((x) => Number(x))
       .filter((n) => Number.isFinite(n) && n > 0);
 
@@ -502,13 +554,20 @@ function mergeRemoteAndLocalMainDb(
       order_items: baseItems,
       users: baseUsers,
       transactions: baseTx,
+      products: baseProducts,
+      fixed_expenses: baseFixedExpenses,
       deleted_order_notices: baseNotices,
       deleted_user_ids: mergedDeletedUserIds,
       deleted_transaction_ids: mergedDeletedTxIds,
+      deleted_product_ids: mergedDeletedProdIds,
+      deleted_fixed_expense_ids: mergedDeletedFxIds,
       cleanupDuplicateGiatV1: Boolean(baseDb.cleanupDuplicateGiatV1 || secondaryDb.cleanupDuplicateGiatV1),
+      trioDefsSeededV1: Boolean(baseDb.trioDefsSeededV1 || secondaryDb.trioDefsSeededV1),
       nextIds: {
         ...(baseDb.nextIds || {}),
         users: Math.max(1, ...baseUsers.map((u) => Number(u.id) || 0)) + 1,
+        products: Math.max(1, ...baseProducts.map((p) => Number(p.id) || 0)) + 1,
+        fixed_expenses: Math.max(1, ...baseFixedExpenses.map((f) => Number(f.id) || 0)) + 1,
         orders:
           Math.max(
             1,

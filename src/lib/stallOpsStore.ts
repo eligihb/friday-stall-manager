@@ -88,7 +88,7 @@ const DEFAULT_SUPPLIERS: Record<StallSupplierKey, StallSupplierContact> = {
   },
   giat: {
     key: 'giat',
-    name: 'פיצוחי גיאת',
+    name: 'נחמה גיאת',
     phone: '',
     notes: 'סחוג וחילבה לשישי',
   },
