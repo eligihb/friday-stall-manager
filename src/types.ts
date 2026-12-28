@@ -289,8 +289,8 @@ export interface Transaction {
   recurring_key?: string | null;
   /** האם ההוצאה שולמה בפועל (לכפתור מהיר ✓ סמן שולם בשורות מתחדשות) */
   is_paid?: boolean;
-  /** סטטוס תשלום להוצאה: unpaid = חובה פתוחה, paid = שולם בפועל */
-  status?: 'paid' | 'unpaid';
+  /** סטטוס תשלום: unpaid = חובה פתוחה, paid = שולם/אושר בפועל, pending = ממתין לאישור מנהל (העלאת אסמכתא ע"י לקוח) */
+  status?: 'paid' | 'unpaid' | 'pending';
   /** חותמת זמן רישום ההוצאה (למשל YYYY-MM-DDT06:00:00) */
   occurred_at?: string | null;
   /** חותמת זמן תשלום בפועל */

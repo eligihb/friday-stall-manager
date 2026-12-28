@@ -504,6 +504,22 @@ function mergeRemoteAndLocalMainDb(
       }
     });
 
+    const getTxTimestamp = (tx: Transaction): number => {
+      const raw = tx as unknown as Record<string, unknown>;
+      const lastEditAt =
+        Array.isArray(tx.edit_history) && tx.edit_history.length > 0
+          ? tx.edit_history[tx.edit_history.length - 1]?.edited_at
+          : null;
+      const candidates = [raw.updated_at, tx.paid_at, lastEditAt, tx.occurred_at, raw.created_at, tx.date];
+      let best = 0;
+      for (const c of candidates) {
+        if (!c) continue;
+        const parsed = Date.parse(String(c));
+        if (Number.isFinite(parsed) && parsed > best) best = parsed;
+      }
+      return best;
+    };
+
     const mergeCanonicalTx = (existing: Transaction, incoming: Transaction): Transaction => {
       const mergedPaid =
         existing.status === 'paid' ||
@@ -512,6 +528,14 @@ function mergeRemoteAndLocalMainDb(
         incoming.is_paid === true;
       const mergedClosing =
         Boolean(existing.included_in_stall_closing) || Boolean(incoming.included_in_stall_closing);
+      let resolvedProofImage = existing.payment_proof_image;
+      if (incoming.payment_proof_image && !existing.payment_proof_image) {
+        resolvedProofImage = incoming.payment_proof_image;
+      } else if (incoming.payment_proof_image && existing.payment_proof_image) {
+        if (getTxTimestamp(incoming) > getTxTimestamp(existing)) {
+          resolvedProofImage = incoming.payment_proof_image;
+        }
+      }
       return {
         ...existing,
         ...(incoming.uid && !existing.uid ? { uid: incoming.uid } : {}),
@@ -529,9 +553,7 @@ function mergeRemoteAndLocalMainDb(
               paid_time_mode: incoming.paid_time_mode || existing.paid_time_mode || null,
             }
           : {}),
-        ...(incoming.payment_proof_image && !existing.payment_proof_image
-          ? { payment_proof_image: incoming.payment_proof_image }
-          : {}),
+        ...(resolvedProofImage !== undefined ? { payment_proof_image: resolvedProofImage } : {}),
         ...(incoming.reference && !existing.reference ? { reference: incoming.reference } : {}),
       };
     };
@@ -587,6 +609,11 @@ function mergeRemoteAndLocalMainDb(
               .filter(
                 (t) =>
                   t.type === 'income' &&
+                  t.status !== 'pending' &&
+                  t.status !== 'unpaid' &&
+                  String(t.status || '') !== 'rejected' &&
+                  !deletedTxIdSet.has(String(t.id)) &&
+                  (!t.uid || !deletedUidSet.has(t.uid)) &&
                   (Number(t.amount) || 0) > 0 &&
                   extractOid(t) === oid &&
                   (t.order_id != null || ord.user_id == null || t.user_id == null || Number(t.user_id) === Number(ord.user_id))

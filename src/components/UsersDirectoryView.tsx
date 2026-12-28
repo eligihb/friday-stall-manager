@@ -42,7 +42,6 @@ import { filterUsersByNameOrPhone } from '../lib/whatsappParser';
 import { BottomSheet } from './BottomSheet';
 import { QuickAdminOrderModal } from './QuickAdminOrderModal';
 import { PaymentProofUpload, PaymentProofViewerButton, isDigitalPaymentMethod } from './PaymentProofUpload';
-import { StallClosingToggle } from './StallClosingToggle';
 import { DeletionAuditLogModal, LedgerDeleteConfirmModal } from './LedgerDeleteConfirmModal';
 import { appendDeletionAuditLog } from '../lib/deletionAuditLog';
 import { PayerRecurringPackagesPanel } from './PayerRecurringPackagesPanel';
@@ -136,8 +135,6 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
   >([{ id: 's1', payment_method: 'paybox', amount: '', reference: '', due_date: '' }]);
   const [payNotes, setPayNotes] = useState('');
   const [payProofImage, setPayProofImage] = useState<string | null>(null);
-  const [payIncludedInClosing, setPayIncludedInClosing] = useState(false);
-  const [payStallClosingDate, setPayStallClosingDate] = useState(() => getActiveWeekRange().fridayDate);
   const [payError, setPayError] = useState('');
   const [savingPay, setSavingPay] = useState(false);
 
@@ -553,8 +550,8 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
           order_id: payAllocationType === 'order' && payOrderId ? Number(payOrderId) : null,
           notes: payNotes.trim(),
           payment_proof_image: payProofImage || undefined,
-          included_in_stall_closing: payIncludedInClosing,
-          stall_closing_date: payIncludedInClosing ? (payStallClosingDate || payFridayDate) : null,
+          included_in_stall_closing: false,
+          stall_closing_date: null,
           splits: validSplits,
         }),
       });
@@ -565,7 +562,6 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
       setPayOrderId('');
       setPayNotes('');
       setPayProofImage(null);
-      setPayIncludedInClosing(false);
       setPayError('');
       showToast(
         validSplits.length > 1
@@ -1671,18 +1667,9 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                                     />
                                   )}
                                   {t && row.kind === 'credit' && (
-                                    t.included_in_stall_closing ? (
-                                      <span className="px-1.5 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-800 text-[10px] font-extrabold tabular-nums">
-                                        {PAYMENT_METHOD_LABELS[t.payment_method] || t.payment_method} · כלול בדוכן{' '}
-                                        {(t.stall_closing_date || t.friday_date || '').length >= 10
-                                          ? `${(t.stall_closing_date || t.friday_date || '').slice(8, 10)}/${(t.stall_closing_date || t.friday_date || '').slice(5, 7)}`
-                                          : ''}
-                                      </span>
-                                    ) : (
-                                      <span className="px-1.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold">
-                                        {PAYMENT_METHOD_LABELS[t.payment_method] || t.payment_method} · תשלום נפרד
-                                      </span>
-                                    )
+                                    <span className="px-1.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold">
+                                      {PAYMENT_METHOD_LABELS[t.payment_method] || t.payment_method}
+                                    </span>
                                   )}
                                   {hasHistory && t && (
                                     <button
@@ -2569,14 +2556,6 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                 onChangeProofImage={setPayProofImage}
               />
             )}
-
-            <StallClosingToggle
-              checked={payIncludedInClosing}
-              onChangeChecked={setPayIncludedInClosing}
-              closingDate={payStallClosingDate}
-              onChangeClosingDate={setPayStallClosingDate}
-              defaultFridayDate={payFridayDate}
-            />
 
             <div className="px-3.5 py-2.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between text-xs font-extrabold text-emerald-950 tabular-nums">
               <span>סה״כ תשלום לתיעוד ({paySplits.length} שורות)</span>

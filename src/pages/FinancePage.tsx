@@ -34,6 +34,7 @@ import { ExpensesLedgerModal } from '../components/ExpensesLedgerModal';
 import { PnLDrilldownModal, type PnLDrilldownTrack } from '../components/PnLDrilldownModal';
 import { TransactionDedupModal } from '../components/TransactionDedupModal';
 import { OrderPaymentReconcileModal } from '../components/OrderPaymentReconcileModal';
+import { PaymentProofViewerButton } from '../components/PaymentProofUpload';
 import { findDuplicateTransactionGroups } from '../lib/dedupTransactions';
 import {
   PeriodSelector,
@@ -542,7 +543,9 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
     for (const t of periodTransactionsAll) {
       const amt = Number(t.amount) || 0;
       if (t.type === 'income') {
-        actualIncome += amt;
+        if (t.status !== 'pending') {
+          actualIncome += amt;
+        }
       } else if (t.status === 'unpaid' || t.is_paid === false) {
         openDebts += amt;
       } else {
@@ -1482,6 +1485,7 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
                 {periodFilteredTransactions.map((t) => {
                   const isUnpaidExpense =
                     t.type === 'expense' && (t.status === 'unpaid' || t.is_paid === false);
+                  const isPendingIncome = t.type === 'income' && t.status === 'pending';
                   const isRecRow = Boolean(t.recurring_expense_template_id || t.recurring_key);
                   const scope = t.type === 'expense' ? resolveExpenseScope(t) : null;
                   const timeStr =
@@ -1518,6 +1522,15 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
                               {isUnpaidExpense ? 'חובה (לא שולם)' : 'שולם ✓'}
                             </span>
                           )}
+                          {isPendingIncome && (
+                            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-sky-100 text-sky-900 border border-sky-300">
+                              ⏳ ממתין לאישור תשלום
+                            </span>
+                          )}
+                          <PaymentProofViewerButton
+                            proofImage={t.payment_proof_image}
+                            reference={t.reference}
+                          />
                           <span className="px-2 py-0.5 rounded-full bg-[#FAF6F0] border border-[#E8D5BE] text-[10px] font-bold text-slate-600">
                             {PAYMENT_METHOD_LABELS[t.payment_method] || t.payment_method}
                           </span>
@@ -1539,6 +1552,31 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
+                        {isPendingIncome && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await apiFetch(`/api/transactions/${t.id}/approve`, { method: 'POST' });
+                                await loadAll();
+                              }}
+                              className="px-2.5 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-extrabold"
+                            >
+                              ✓ אשר תשלום
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (!window.confirm('לדחות ולמחוק את דיווח התשלום הממתין?')) return;
+                                await apiFetch(`/api/transactions/${t.id}/reject`, { method: 'POST' });
+                                await loadAll();
+                              }}
+                              className="px-2 py-1 rounded-xl bg-red-600 hover:bg-red-700 text-white text-[10px] font-extrabold"
+                            >
+                              דחה
+                            </button>
+                          </>
+                        )}
                         {isUnpaidExpense && (
                           <button
                             type="button"

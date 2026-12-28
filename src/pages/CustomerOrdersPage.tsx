@@ -39,6 +39,7 @@ import {
   resolveOrderLedgerCoverage,
   type UserLedgerResult,
 } from '../lib/accountingEngine';
+import { PaymentProofViewerButton } from '../components/PaymentProofUpload';
 import type {
   AdminProduct,
   BusinessSettings,
@@ -107,6 +108,14 @@ export function CustomerOrdersPage() {
     ownerName: string;
     ownerId: number | null;
     balance: number | null;
+  } | null>(null);
+  const [paymentDotInfo, setPaymentDotInfo] = useState<{
+    title: string;
+    statusLabel: string;
+    dotCls: string;
+    paid: number;
+    billed: number;
+    methods: string[];
   } | null>(null);
   const [activeBundleKey, setActiveBundleKey] = useState<string | null>(null);
   const [summaryModalKind, setSummaryModalKind] = useState<'total' | 'paid' | 'unpaid' | null>(null);
@@ -1059,6 +1068,37 @@ export function CustomerOrdersPage() {
     setLedgerData(res);
   };
 
+  const pendingTxByOrderId = useMemo(() => {
+    const m = new Map<number, Transaction>();
+    for (const t of allTransactions) {
+      if (t.type === 'income' && t.status === 'pending' && t.order_id) {
+        m.set(Number(t.order_id), t);
+      }
+    }
+    return m;
+  }, [allTransactions]);
+
+  const handleApprovePendingTx = async (txId: number) => {
+    try {
+      await apiFetch(`/api/transactions/${txId}/approve`, { method: 'POST' });
+      await loadData(true);
+      showToast('התשלום אושר ונקלט בכרטסת ✓');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'שגיאה באישור התשלום');
+    }
+  };
+
+  const handleRejectPendingTx = async (txId: number) => {
+    if (!window.confirm('לדחות ולמחוק את דיווח התשלום הממתין?')) return;
+    try {
+      await apiFetch(`/api/transactions/${txId}/reject`, { method: 'POST' });
+      await loadData(true);
+      showToast('דיווח התשלום נדחה והוסר');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'שגיאה בדחיית התשלום');
+    }
+  };
+
   const consolidatedSummary = useMemo(() => {
     const activeVisible = filteredOrders.filter(
       (o) => !o.is_test_order && o.status !== 'cancelled' && o.status !== 'deleted_by_vendor'
@@ -1077,7 +1117,7 @@ export function CustomerOrdersPage() {
       });
       const cov = getOrderCoverage(o);
       totalAmount += fin.billedAmount;
-      totalPaid += cov.kind === 'in_ledger_payer' ? 0 : cov.effectivePaidAmount;
+      totalPaid += cov.effectivePaidAmount;
       totalOpen += cov.openCollectibleAmount;
       for (const it of o.items) {
         const qty = Number(it.quantity) || 0;
@@ -1481,6 +1521,9 @@ export function CustomerOrdersPage() {
                       bizSettings={bizSettings}
                       showFridayDate={!fridayDate || quickFilter === 'deleted'}
                       ledgerCoverage={getOrderCoverage(o)}
+                      pendingPaymentTx={pendingTxByOrderId.get(o.id) || null}
+                      onApprovePendingPayment={handleApprovePendingTx}
+                      onRejectPendingPayment={handleRejectPendingTx}
                       onCycleStatus={handleCycleStatus}
                       onQuickPay={(ord) => setPayOrder(ord)}
                       onEdit={openEditModal}
@@ -1606,6 +1649,46 @@ export function CustomerOrdersPage() {
                   const pct = Math.round((g.deliveredCount / Math.max(1, g.orders.length)) * 100);
                   const allDone = g.deliveredCount === g.orders.length;
                   const hasRecurring = g.orders.some((x) => isRecurringOrder(x));
+                  let bundleBilled = 0;
+                  let bundlePaid = 0;
+                  const bundleMethodsSet = new Set<string>();
+                  for (const bo of g.orders) {
+                    const bEff = computeEffectiveOrderTotal(bo);
+                    const bCov = getOrderCoverage(bo);
+                    bundleBilled += bEff;
+                    const boPaid =
+                      bCov.kind === 'paid' || bCov.kind === 'covered_by_ledger'
+                        ? bEff
+                        : bCov.effectivePaidAmount;
+                    bundlePaid += boPaid;
+                    for (const t of allTransactions) {
+                      if (
+                        t.type === 'income' &&
+                        (t.order_id === bo.id || String(t.notes || '').includes(`#${bo.id}`))
+                      ) {
+                        bundleMethodsSet.add(PAYMENT_METHOD_LABELS[t.payment_method] || t.payment_method);
+                      }
+                    }
+                  }
+                  bundleBilled = Math.round(bundleBilled * 100) / 100;
+                  bundlePaid = Math.round(Math.min(bundleBilled, bundlePaid) * 100) / 100;
+                  const bundleHasPending = g.orders.some((bo) => pendingTxByOrderId.has(bo.id));
+                  const bundleDotCls =
+                    bundleBilled > 0 && bundlePaid >= bundleBilled - 0.01
+                      ? 'bg-emerald-500'
+                      : bundleHasPending
+                      ? 'bg-sky-500 ring-2 ring-sky-200'
+                      : bundlePaid > 0.01
+                      ? 'bg-amber-500'
+                      : 'bg-stone-300';
+                  const bundlePayStatusLabel =
+                    bundleBilled > 0 && bundlePaid >= bundleBilled - 0.01
+                      ? 'שולם מלא'
+                      : bundleHasPending
+                      ? 'ממתין לאישור תשלום'
+                      : bundlePaid > 0.01
+                      ? 'שולם חלקית'
+                      : 'לא שולם';
 
                   return (
                     <div
@@ -1632,8 +1715,31 @@ export function CustomerOrdersPage() {
                             {g.bundleName} ({g.orders.length} מארזים)
                           </span>
                         </div>
-                        <div className="font-extrabold text-sm text-slate-900 shrink-0 tabular-nums">
-                          {formatILS(g.totalAmount)}
+                        <div
+                          className="flex items-center gap-1.5 shrink-0 tabular-nums"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPaymentDotInfo({
+                                title: `${g.bundleName} (${g.orders.length} מארזים)`,
+                                statusLabel: bundlePayStatusLabel,
+                                dotCls: bundleDotCls,
+                                paid: bundlePaid,
+                                billed: bundleBilled,
+                                methods: Array.from(bundleMethodsSet),
+                              })
+                            }
+                            title={`${bundlePayStatusLabel} — לחץ לפרטי תשלום`}
+                            aria-label={`סטטוס תשלום: ${bundlePayStatusLabel}`}
+                            className="p-1 rounded-full hover:bg-black/5 transition-colors shrink-0"
+                          >
+                            <span className={`block w-2.5 h-2.5 rounded-full ${bundleDotCls}`} />
+                          </button>
+                          <span className="font-extrabold text-sm text-slate-900 whitespace-nowrap">
+                            {formatILS(g.totalAmount)}
+                          </span>
                         </div>
                       </div>
 
@@ -1783,6 +1889,65 @@ export function CustomerOrdersPage() {
                         className="flex items-center gap-1.5 shrink-0 tabular-nums"
                         onClick={(e) => e.stopPropagation()}
                       >
+                        {!isInactive && o.order_type !== 'charity' && (() => {
+                          const pendingTx = pendingTxByOrderId.get(o.id) || null;
+                          const ordPaid =
+                            cov.kind === 'paid' || cov.kind === 'covered_by_ledger'
+                              ? effTotal
+                              : Math.round(Math.min(effTotal, cov.effectivePaidAmount) * 100) / 100;
+                          const dotCls =
+                            effTotal > 0 && ordPaid >= effTotal - 0.01
+                              ? 'bg-emerald-500'
+                              : pendingTx
+                              ? 'bg-sky-500 ring-2 ring-sky-200'
+                              : ordPaid > 0.01
+                              ? 'bg-amber-500'
+                              : 'bg-stone-300';
+                          const statusLbl =
+                            effTotal > 0 && ordPaid >= effTotal - 0.01
+                              ? cov.kind === 'covered_by_ledger'
+                                ? 'מכוסה בכרטסת (שולם מלא)'
+                                : 'שולם מלא'
+                              : pendingTx
+                              ? `ממתין לאישור תשלום (${formatILS(pendingTx.amount)})`
+                              : ordPaid > 0.01
+                              ? 'שולם חלקית'
+                              : cov.kind === 'in_ledger_payer'
+                              ? `בכרטסת (${cov.payerLabel || 'משלם מרוכז'})`
+                              : 'לא שולם';
+                          const linkedMethods = Array.from(
+                            new Set(
+                              allTransactions
+                                .filter(
+                                  (t) =>
+                                    t.type === 'income' &&
+                                    (t.order_id === o.id ||
+                                      (t.user_id === o.user_id && String(t.notes || '').includes(`#${o.id}`)))
+                                )
+                                .map((t) => PAYMENT_METHOD_LABELS[t.payment_method] || t.payment_method)
+                            )
+                          );
+                          return (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPaymentDotInfo({
+                                  title: `${formatOrderCode(o.id)} · ${o.recipient_name}`,
+                                  statusLabel: statusLbl,
+                                  dotCls,
+                                  paid: ordPaid,
+                                  billed: effTotal,
+                                  methods: linkedMethods,
+                                })
+                              }
+                              title={`${statusLbl} — לחץ לפרטי תשלום`}
+                              aria-label={`סטטוס תשלום: ${statusLbl}`}
+                              className="p-1 rounded-full hover:bg-black/5 transition-colors shrink-0"
+                            >
+                              <span className={`block w-2.5 h-2.5 rounded-full ${dotCls}`} />
+                            </button>
+                          );
+                        })()}
                         <span className="font-extrabold text-sm text-slate-900 whitespace-nowrap">
                           {o.order_type === 'charity' || isInactive ? '₪0' : formatILS(effTotal)}
                         </span>
@@ -2962,24 +3127,45 @@ export function CustomerOrdersPage() {
                     );
                     if (orderPayments.length > 0) {
                       return (
-                        <div className="space-y-1 pt-1 border-t border-[#F3EAE0]">
+                        <div className="space-y-1.5 pt-1 border-t border-[#F3EAE0]">
                           {orderPayments.map((tx) => {
                             const pmLabel = PAYMENT_METHOD_LABELS[tx.payment_method] || tx.payment_method;
-                            const dtStr = tx.stall_closing_date || tx.friday_date || viewOrder.friday_date || '';
-                            const ddmm = dtStr.length >= 10 ? `${dtStr.slice(8, 10)}/${dtStr.slice(5, 7)}` : '';
+                            const isPendingTx = tx.status === 'pending';
                             return (
-                              <div key={tx.id} className="flex items-center justify-between gap-1 flex-wrap text-[10px]">
-                                <span
-                                  className={`px-1.5 py-0.5 rounded-md border font-extrabold ${
-                                    tx.included_in_stall_closing
-                                      ? 'bg-indigo-50 border-indigo-200 text-indigo-800'
-                                      : 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                                  }`}
-                                >
-                                  {pmLabel} · {tx.included_in_stall_closing ? `כלול בדוכן ${ddmm}` : 'תשלום נפרד'}
-                                </span>
-                                {orderPayments.length > 1 && (
+                              <div key={tx.id} className="flex items-center justify-between gap-1.5 flex-wrap text-[10px]">
+                                <div className="flex items-center gap-1 flex-wrap">
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded-md border font-extrabold ${
+                                      isPendingTx
+                                        ? 'bg-sky-50 border-sky-300 text-sky-900'
+                                        : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                    }`}
+                                  >
+                                    {isPendingTx ? `⏳ ממתין לאישור · ${pmLabel}` : pmLabel}
+                                  </span>
+                                  <PaymentProofViewerButton
+                                    proofImage={tx.payment_proof_image}
+                                    reference={tx.reference}
+                                  />
                                   <span className="font-bold text-slate-700">{formatILS(tx.amount)}</span>
+                                </div>
+                                {isPendingTx && (
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleApprovePendingTx(tx.id)}
+                                      className="px-2 py-0.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold"
+                                    >
+                                      ✓ אשר תשלום
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleRejectPendingTx(tx.id)}
+                                      className="px-2 py-0.5 rounded-md bg-red-600 hover:bg-red-700 text-white font-extrabold"
+                                    >
+                                      דחה
+                                    </button>
+                                  </div>
                                 )}
                               </div>
                             );
@@ -2988,19 +3174,10 @@ export function CustomerOrdersPage() {
                       );
                     }
                     if (viewOrder.paid_amount > 0) {
-                      const pmLabel = 'תשלום';
-                      const dtStr = viewOrder.stall_closing_date || viewOrder.friday_date || '';
-                      const ddmm = dtStr.length >= 10 ? `${dtStr.slice(8, 10)}/${dtStr.slice(5, 7)}` : '';
                       return (
                         <div className="pt-1 border-t border-[#F3EAE0]">
-                          <span
-                            className={`inline-block px-1.5 py-0.5 rounded-md border text-[10px] font-extrabold ${
-                              viewOrder.included_in_stall_closing
-                                ? 'bg-indigo-50 border-indigo-200 text-indigo-800'
-                                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                            }`}
-                          >
-                            {pmLabel} · {viewOrder.included_in_stall_closing ? `כלול בדוכן ${ddmm}` : 'תשלום נפרד'}
+                          <span className="inline-block px-1.5 py-0.5 rounded-md border text-[10px] font-extrabold bg-emerald-50 border-emerald-200 text-emerald-800">
+                            שולם
                           </span>
                         </div>
                       );
@@ -3372,8 +3549,50 @@ export function CustomerOrdersPage() {
         </div>
       )}
 
+      {/* חלונית מידע קצרה לנקודת סטטוס התשלום */}
+      {paymentDotInfo && (
+        <div
+          className="fixed inset-0 z-[105] bg-black/45 flex items-center justify-center p-4"
+          onClick={() => setPaymentDotInfo(null)}
+        >
+          <div
+            dir="rtl"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl border border-[#E8D5BE] shadow-xl max-w-xs w-full p-4 space-y-2.5 text-xs tabular-nums"
+          >
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#F1E6D8]">
+              <div className="font-extrabold text-sm text-slate-900 flex items-center gap-2 min-w-0">
+                <span className={`w-3 h-3 rounded-full shrink-0 ${paymentDotInfo.dotCls}`} />
+                <span className="truncate">{paymentDotInfo.statusLabel}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPaymentDotInfo(null)}
+                className="p-1 rounded-lg hover:bg-slate-100 text-slate-500"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="font-bold text-slate-800">{paymentDotInfo.title}</div>
+            <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] font-extrabold text-slate-900">
+              שולם {formatILS(paymentDotInfo.paid)} מתוך {formatILS(paymentDotInfo.billed)}
+            </div>
+            {paymentDotInfo.methods.length > 0 && (
+              <div className="text-[11px] text-slate-600 font-semibold">
+                אמצעי תשלום: <strong className="text-slate-900">{paymentDotInfo.methods.join(' · ')}</strong>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       <QuickPaymentSheet
         order={payOrder}
+        orderUser={
+          payOrder?.user_id
+            ? allNonAdminUsers.find((u) => u.id === payOrder.user_id) || null
+            : null
+        }
         onClose={() => setPayOrder(null)}
         onConfirm={handleConfirmQuickPay}
       />

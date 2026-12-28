@@ -38,7 +38,7 @@ import { useContactDrawer } from '../context/ContactDrawerContext';
 import { useAuth } from '../context/AuthContext';
 import { formatAuditTimestamp } from '../lib/activityLog';
 import { getPaymentVisualState } from './SupplierInvoiceSheet';
-import type { BusinessSettings, Order, OrderStatus, OrderType } from '../types';
+import type { BusinessSettings, Order, OrderStatus, OrderType, Transaction } from '../types';
 
 const STATUS_STAGES: Array<{
   key: OrderStatus;
@@ -101,6 +101,10 @@ interface OrderCardProps {
     label: string;
     payerLabel?: string;
   };
+  /** דיווח תשלום בביט/דיגיטל שהועלה ע"י הלקוח וממתין לאישור מנהל */
+  pendingPaymentTx?: Transaction | null;
+  onApprovePendingPayment?: (txId: number) => Promise<void>;
+  onRejectPendingPayment?: (txId: number) => Promise<void>;
 }
 
 export function OrderCard({
@@ -117,6 +121,9 @@ export function OrderCard({
   onOpenLedger,
   accountCreditStatus,
   ledgerCoverage,
+  pendingPaymentTx,
+  onApprovePendingPayment,
+  onRejectPendingPayment,
 }: OrderCardProps) {
   const { openContactById } = useContactDrawer();
   const { user: currentUser } = useAuth();
@@ -431,15 +438,36 @@ export function OrderCard({
                 </span>
               )}
               <PaymentProofViewerButton
-                proofImage={order.payment_proof_image}
+                proofImage={pendingPaymentTx?.payment_proof_image || order.payment_proof_image}
                 reference={order.payment_reference}
               />
-              {order.included_in_stall_closing && (
-                <span className="px-1.5 py-0.5 rounded-md bg-sky-50 border border-sky-200 text-sky-900 text-[10px] font-extrabold">
-                  כלול בסגירת דוכן{' '}
-                  {(order.stall_closing_date || order.friday_date || '').length >= 10
-                    ? `${(order.stall_closing_date || order.friday_date).slice(8, 10)}/${(order.stall_closing_date || order.friday_date).slice(5, 7)}`
-                    : ''}
+              {pendingPaymentTx && (
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-sky-100 border border-sky-300 text-sky-900 text-[10px] font-black">
+                  <span>⏳ ממתין לאישור תשלום ({formatILS(pendingPaymentTx.amount)})</span>
+                  {onApprovePendingPayment && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void onApprovePendingPayment(pendingPaymentTx.id);
+                      }}
+                      className="px-1.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-extrabold"
+                    >
+                      אשר
+                    </button>
+                  )}
+                  {onRejectPendingPayment && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void onRejectPendingPayment(pendingPaymentTx.id);
+                      }}
+                      className="px-1.5 py-0.5 rounded bg-red-600 hover:bg-red-700 text-white text-[10px] font-extrabold"
+                    >
+                      דחה
+                    </button>
+                  )}
                 </span>
               )}
               {showFridayDate && <span className="hidden">· {formatFridayLabel(order.friday_date)}</span>}

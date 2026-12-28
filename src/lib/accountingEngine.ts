@@ -228,6 +228,7 @@ export function computeOrderFinancials(params: {
     const linked = transactions.filter(
       (t) =>
         t.type === 'income' &&
+        t.status !== 'pending' &&
         (Number(t.order_id) === Number(order.id) || String(t.notes || '').includes(`#${order.id}`))
     );
     if (linked.length > 0) {
@@ -327,7 +328,7 @@ export function computeUserLedger(params: {
   const safeTransactions = deduplicateTransactionsDefensive(transactions);
 
   const userIncomeTx = safeTransactions
-    .filter((t) => Number(t.user_id) === uid && t.type === 'income' && Number(t.amount) > 0)
+    .filter((t) => Number(t.user_id) === uid && t.type === 'income' && t.status !== 'pending' && Number(t.amount) > 0)
     .sort((a, b) => (a.date || '').localeCompare(b.date || '') || a.id - b.id);
 
   const paidByOrderId: Record<number, number> = {};
@@ -548,12 +549,18 @@ export function resolveOrderLedgerCoverage(params: {
   // 1. משלם כרטסת שוטפת (יאיר שרפי — משפחות / כולל / משלם מרוכז)
   if (isCentralizedPayerOrder(order, ownerUser)) {
     const payerName = String(order.payer_name || ownerUser?.name || 'משלם מרוכז').trim();
+    const fifoAllocated = userLedger?.paidByOrderId?.[order.id];
+    const effectivePaid = isInactive
+      ? 0
+      : userLedger && userLedger.balance >= -0.01
+      ? total
+      : round2(Math.min(total, Math.max(0, Number(fifoAllocated ?? order.paid_amount ?? 0) || 0)));
     return {
       kind: 'in_ledger_payer',
       label: `בכרטסת (${payerName})`,
       isCollectibleUnpaid: false,
       openCollectibleAmount: 0,
-      effectivePaidAmount: 0,
+      effectivePaidAmount: effectivePaid,
       payerLabel: payerName,
     };
   }
@@ -779,7 +786,7 @@ export function findUnlinkedOrderPayments(params: {
     const activeLinkedTxSum = round2(
       safeTxs
         .filter((t) => {
-          if (t.type !== 'income' || (Number(t.amount) || 0) <= 0) return false;
+          if (t.type !== 'income' || t.status === 'pending' || (Number(t.amount) || 0) <= 0) return false;
           if (extractOid(t) === Number(o.id)) return true;
           const cat = String(t.category || '');
           if (
@@ -995,7 +1002,7 @@ export function computeFridayPnL(params: {
   const ledgerNonCashPaymentsForFriday = round2(
     transactions
       .filter((t) => {
-        if (t.type !== 'income' || t.payment_method === 'cash') return false;
+        if (t.type !== 'income' || t.status === 'pending' || t.payment_method === 'cash') return false;
         if (t.order_id && weekOrderIds.has(Number(t.order_id))) return true;
         if (t.friday_date === fridayDate) return true;
         return false;
@@ -1067,6 +1074,7 @@ export function computeFridayPnL(params: {
       .filter(
         (t) =>
           t.type === 'income' &&
+          t.status !== 'pending' &&
           Boolean(t.included_in_stall_closing) &&
           (t.stall_closing_date || t.friday_date) === fridayDate
       )

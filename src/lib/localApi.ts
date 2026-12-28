@@ -590,7 +590,7 @@ function recalculateOrderPaymentFromTransactions(
   const linkedSum = round2(
     safeTxs
       .filter((t) => {
-        if (t.type !== 'income' || (Number(t.amount) || 0) <= 0) return false;
+        if (t.type !== 'income' || t.status === 'pending' || (Number(t.amount) || 0) <= 0) return false;
         if (t.order_id != null && Number(t.order_id) === oid) return true;
         if (
           t.order_id == null &&
@@ -3612,6 +3612,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       user_id = me.id;
       recipient_name = me.name;
       tier = 'supplier_price';
+    } else if (me.role === 'customer') {
+      order_type = 'customer';
+      user_id = me.id;
+      recipient_name = String(body.recipient_name || me.name || '').trim();
+      if (!recipient_name) throwErr('יש להזין שם מקבל ההזמנה', 400);
+      tier = 'preorder_price';
     } else {
       order_type =
         body.order_type === 'supplier' || body.order_type === 'charity' || body.order_type === 'special'
@@ -4877,6 +4883,198 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
 
   // --- EDIT OR DELETE TRANSACTION (עריכה בדיעבד / מחיקת תנועה ותשלום כולל עדכון יתרה וסנכרון מיידי) ---
   const txActionMatch = path.match(/^\/api\/(?:finance\/)?transactions\/([^/]+)\/?$/);
+  // --- CUSTOMER / IMPERSONATION OWN TRANSACTIONS (SAFE READ FOR PAYMENTS TAB) ---
+  if (path === '/api/me/transactions' && method === 'GET') {
+    const targetUid = isOperator && q.get('user_id') ? Number(q.get('user_id')) : me.id;
+    const list = db.transactions
+      .filter((t) => Number(t.user_id) === Number(targetUid))
+      .sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.id - a.id);
+    return {
+      transactions: list.map((t) => ({ ...t, user_name: t.user_id ? userMap.get(t.user_id)?.name || null : null })),
+    } as T;
+  }
+
+  // --- CUSTOMER / IMPERSONATION SELF PROFILE UPDATE ---
+  if (path === '/api/me/profile' && (method === 'PUT' || method === 'PATCH')) {
+    const targetUid = isOperator && body.user_id ? Number(body.user_id) : me.id;
+    const u = db.users.find((x) => Number(x.id) === Number(targetUid));
+    if (!u) throwErr('המשתמש לא נמצא', 404);
+    const prevName = u.name;
+    if (body.name !== undefined) {
+      const nextName = String(body.name).trim();
+      if (nextName.length < 2) throwErr('יש להזין שם מלא (לפחות 2 תווים)', 400);
+      u.name = nextName;
+      if (prevName && nextName !== prevName) {
+        for (const ord of db.orders) {
+          if (Number(ord.user_id) === Number(u.id) && ord.recipient_name === prevName) {
+            ord.recipient_name = nextName;
+          }
+          if (Number(ord.payer_id) === Number(u.id)) {
+            ord.payer_name = nextName;
+          }
+        }
+      }
+    }
+    if (body.phone !== undefined) {
+      u.phone = String(body.phone).trim();
+    }
+    if (body.notes !== undefined) {
+      u.notes = String(body.notes).trim();
+    }
+    saveDb(db, false);
+    await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+    const { password: _pw, ...pubUser } = u;
+    return { ok: true, user: pubUser } as T;
+  }
+
+  // --- CUSTOMER / IMPERSONATION BIT PAYMENT PROOF UPLOAD (PENDING APPROVAL IN db.transactions) ---
+  const orderProofMatch = path.match(/^\/api\/orders\/(\d+)\/payment-proof$/);
+  if (orderProofMatch && method === 'POST') {
+    const orderId = Number(orderProofMatch[1]);
+    const ord = db.orders.find((o) => Number(o.id) === orderId);
+    if (!ord) throwErr('ההזמנה לא נמצאה', 404);
+    if (!isOperator && Number(ord.user_id) !== Number(me.id) && Number(ord.payer_id) !== Number(me.id)) {
+      throwErr('אין הרשאה להעלות אסמכתא להזמנה זו', 403);
+    }
+    const proofImg = typeof body.payment_proof_image === 'string' && body.payment_proof_image.trim()
+      ? body.payment_proof_image.trim()
+      : null;
+    if (!proofImg) {
+      throwErr('יש לצרף צילום מסך אסמכתא לפני השליחה', 400);
+    }
+    const methodPm = normalizePM(body.payment_method, 'bit');
+    const amountRaw = body.amount !== undefined ? Number(body.amount) : Number(ord.total_amount || 0);
+    const amount = round2(Math.max(0.01, Number.isFinite(amountRaw) && amountRaw > 0 ? amountRaw : Number(ord.total_amount || 0)));
+    const noteText = String(
+      body.notes || `דיווח תשלום ${methodPm === 'bit' ? 'ביט' : methodPm === 'paybox' ? 'פייבוקס' : 'דיגיטלי'} מפורטל לקוח — הזמנה #${ord.id}`
+    ).trim();
+    const targetUid = ord.payer_id != null ? Number(ord.payer_id) : ord.user_id != null ? Number(ord.user_id) : me.id;
+    const targetUser = targetUid ? userMap.get(targetUid) : null;
+    const todayIso = toLocalISODate(new Date());
+
+    // Idempotent in-place upsert of ONE pending transaction for this order
+    const existingPending = db.transactions.find(
+      (t) =>
+        t.type === 'income' &&
+        t.status === 'pending' &&
+        Number(t.order_id) === Number(ord.id)
+    );
+    let savedTx: Transaction;
+    if (existingPending) {
+      existingPending.amount = amount;
+      existingPending.payment_method = methodPm;
+      existingPending.payment_proof_image = proofImg;
+      existingPending.notes = noteText;
+      existingPending.date = todayIso;
+      existingPending.included_in_stall_closing = false;
+      existingPending.stall_closing_date = null;
+      savedTx = existingPending;
+    } else {
+      const txId = upsertTransactionSafe(
+        db,
+        {
+          uid: generateUniqueId('pay'),
+          date: todayIso,
+          friday_date: ord.friday_date || null,
+          type: 'income',
+          category: ord.order_type === 'supplier' ? 'תשלום הזמנת ספק' : 'תשלום הזמנת לקוח',
+          payment_method: methodPm,
+          amount,
+          user_id: targetUid,
+          ...(targetUser?.uid ? { customer_uid: targetUser.uid } : {}),
+          order_id: ord.id,
+          allocation_type: 'order',
+          notes: noteText,
+          payment_proof_image: proofImg,
+          status: 'pending',
+          is_paid: false,
+          included_in_stall_closing: false,
+          stall_closing_date: null,
+        },
+        `pending_proof_ord_${ord.id}`
+      );
+      savedTx = db.transactions.find((t) => t.id === txId) || db.transactions[db.transactions.length - 1];
+    }
+    ord.payment_proof_image = proofImg;
+    ord.updated_at = new Date().toISOString();
+
+    appendActivityLog({
+      actorId: me.id,
+      actorName: me.name,
+      actorRole: me.role,
+      action: 'העלאת אסמכתא לתשלום (ממתין לאישור)',
+      targetLabel: `הזמנה #${ord.id} — ${ord.recipient_name}`,
+      details: `₪${amount.toFixed(2)}`,
+    }, false);
+    saveDb(db, false);
+    await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+    return { ok: true, transaction: savedTx } as T;
+  }
+
+  // --- ADMIN APPROVE / REJECT PENDING TRANSACTION IN-PLACE ---
+  const txApproveRejectMatch = path.match(/^\/api\/transactions\/([^/]+)\/(approve|reject)$/);
+  if (txApproveRejectMatch && method === 'POST') {
+    requireAdmin();
+    const txIdRaw = decodeURIComponent(txApproveRejectMatch[1]);
+    const txAct = txApproveRejectMatch[2];
+    const tx = db.transactions.find((t) => String(t.id) === txIdRaw);
+    if (!tx) throwErr('רשומת התשלום לא נמצאה', 404);
+    const linkedOid = extractLinkedOrderIdFromTx(tx);
+
+    if (txAct === 'approve') {
+      tx.status = 'paid';
+      tx.is_paid = true;
+      tx.paid_at = new Date().toISOString();
+      tx.included_in_stall_closing = false;
+      tx.stall_closing_date = null;
+      if (linkedOid) {
+        recalculateOrderPaymentFromTransactions(db, linkedOid);
+      }
+      if (tx.user_id != null) {
+        recalculateUserBalance(Number(tx.user_id));
+      }
+      appendActivityLog({
+        actorId: me.id,
+        actorName: me.name,
+        actorRole: me.role,
+        action: 'אישור תשלום לקוח (אסמכתא)',
+        targetLabel: linkedOid ? `הזמנה #${linkedOid}` : `תנועה #${tx.id}`,
+        details: `₪${Number(tx.amount || 0).toFixed(2)}`,
+      }, false);
+      saveDb(db, false);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+      return { ok: true, transaction: tx } as T;
+    } else {
+      if (!Array.isArray(db.deleted_transaction_ids)) db.deleted_transaction_ids = [];
+      if (!Array.isArray(db.deleted_uids)) db.deleted_uids = [];
+      const numTxId = Number(tx.id);
+      if (numTxId && !db.deleted_transaction_ids.includes(numTxId)) {
+        db.deleted_transaction_ids.push(numTxId);
+      }
+      if (tx.uid && !db.deleted_uids.includes(tx.uid)) {
+        db.deleted_uids.push(tx.uid);
+      }
+      db.transactions = db.transactions.filter((t) => String(t.id) !== txIdRaw);
+      if (linkedOid) {
+        recalculateOrderPaymentFromTransactions(db, linkedOid);
+      }
+      if (tx.user_id != null) {
+        recalculateUserBalance(Number(tx.user_id));
+      }
+      appendActivityLog({
+        actorId: me.id,
+        actorName: me.name,
+        actorRole: me.role,
+        action: 'דחיית דיווח תשלום (אסמכתא)',
+        targetLabel: linkedOid ? `הזמנה #${linkedOid}` : `תנועה #${tx.id}`,
+        details: `₪${Number(tx.amount || 0).toFixed(2)}`,
+      }, false);
+      saveDb(db, false);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+      return { ok: true, rejectedId: tx.id } as T;
+    }
+  }
+
   if (txActionMatch && method === 'DELETE') {
     requireAdmin();
     const txIdRaw = decodeURIComponent(txActionMatch[1]);
@@ -5956,10 +6154,16 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     };
 
     if (path === '/api/finance/transactions' && method === 'GET') {
-      if (materializeRecurringExpenses()) {
+      if (isOperator && materializeRecurringExpenses()) {
         saveDb(db);
       }
       let list = [...db.transactions];
+      if (!isOperator) {
+        list = list.filter((t) => Number(t.user_id) === Number(me.id));
+      } else if (q.get('user_id')) {
+        const filterUid = Number(q.get('user_id'));
+        list = list.filter((t) => Number(t.user_id) === filterUid);
+      }
       if (q.get('friday_date')) list = list.filter((t) => t.friday_date === q.get('friday_date'));
       if (q.get('from_date')) list = list.filter((t) => t.date >= q.get('from_date')!);
       if (q.get('to_date')) list = list.filter((t) => t.date <= q.get('to_date')!);
