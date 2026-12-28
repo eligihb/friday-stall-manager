@@ -7,6 +7,7 @@ import {
   CreditCard,
   Edit3,
   Eye,
+  History,
   Plus,
   Search,
   ShoppingBag,
@@ -39,6 +40,8 @@ import { filterUsersByNameOrPhone } from '../lib/whatsappParser';
 import { BottomSheet } from './BottomSheet';
 import { QuickAdminOrderModal } from './QuickAdminOrderModal';
 import { PaymentProofUpload, PaymentProofViewerButton, isDigitalPaymentMethod } from './PaymentProofUpload';
+import { DeletionAuditLogModal, LedgerDeleteConfirmModal } from './LedgerDeleteConfirmModal';
+import { appendDeletionAuditLog } from '../lib/deletionAuditLog';
 import { PayerRecurringPackagesPanel } from './PayerRecurringPackagesPanel';
 import { PRICING_MODE_LABELS } from '../lib/payerRecurring';
 import { isOrderBillableInLedger } from '../lib/orderLifecycle';
@@ -70,7 +73,8 @@ function round2(n: number): number {
 }
 
 export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: UsersDirectoryViewProps) {
-  const { isRealAdmin, startImpersonation } = useAuth();
+  const { user: currentUser, isRealAdmin, startImpersonation } = useAuth();
+  const [deletionLogOpen, setDeletionLogOpen] = useState(false);
   const [users, setUsers] = useState<User[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [products, setProducts] = useState<AdminProduct[]>([]);
@@ -638,12 +642,20 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
     }
   };
 
-  const handleConfirmDeleteTx = async () => {
+  const handleConfirmDeleteTx = async (reason: string) => {
     if (!deletingTx || !selectedUser) return;
     setDeletingTxBusy(true);
     setDeleteTxError('');
     try {
       await apiFetch(`/api/transactions/${deletingTx.id}`, { method: 'DELETE' });
+      appendDeletionAuditLog({
+        ledgerType: 'user',
+        targetLabel: deletingTx.notes || deletingTx.category || `תשלום #${deletingTx.id}`,
+        amount: deletingTx.amount,
+        deletedBy: currentUser?.name || 'מנהל',
+        reason,
+        entityName: selectedUser.name,
+      });
       setDeletingTx(null);
       showToast('✓ התשלום נמחק והיתרה עודכנה');
       await Promise.all([loadData(), loadSelectedProfile(selectedUser.id)]);
@@ -1533,6 +1545,16 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                   )}
 
                   <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => setDeletionLogOpen(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#FAF6F0] hover:bg-[#FFF7ED] border border-[#E8D5BE] text-xs font-extrabold text-slate-700"
+                      >
+                        <History className="w-3.5 h-3.5 text-[#C85A17]" />
+                        <span>יומן מחיקות</span>
+                      </button>
+                    </div>
                     <ReportExportBar
                       title={`כרטסת — ${selectedUser.name}`}
                       periodLabel="תקופה: כלל התנועות בכרטסת"
@@ -2715,45 +2737,27 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
           }}
         />
 
-        {/* מודאל אישור מחיקת תשלום היסטורי */}
-        <BottomSheet
+        {/* מודאל אישור מחיקת תשלום היסטורי עם סיבת מחיקה חובה ותיעוד ביומן */}
+        <LedgerDeleteConfirmModal
           open={Boolean(deletingTx)}
           onClose={() => {
             setDeletingTx(null);
             setDeleteTxError('');
           }}
-          title="מחיקת תשלום היסטורי"
-          subtitle={deletingTx ? `תשלום #${deletingTx.id} · ${formatILS(deletingTx.amount)}` : undefined}
-          maxWidthClass="md:max-w-sm"
-        >
-          <div className="space-y-3">
-            <div className="p-3 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-bold leading-relaxed">
-              ⚠️ מחיקת תנועה היסטורית תעדכן את היתרה — האם להמשיך?
-            </div>
-            {deleteTxError && (
-              <div className="px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold">
-                {deleteTxError}
-              </div>
-            )}
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setDeletingTx(null)}
-                className="px-4 py-2 rounded-xl border border-[#E8D5BE] text-xs font-bold text-slate-700"
-              >
-                ביטול
-              </button>
-              <button
-                type="button"
-                disabled={deletingTxBusy}
-                onClick={() => void handleConfirmDeleteTx()}
-                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-extrabold"
-              >
-                {deletingTxBusy ? 'מוחק...' : 'מחק ועדכן יתרה'}
-              </button>
-            </div>
-          </div>
-        </BottomSheet>
+          title="מחיקת תשלום היסטורי בכרטסת"
+          targetLabel={deletingTx ? `תשלום #${deletingTx.id} — ${deletingTx.notes || deletingTx.category}` : ''}
+          amount={deletingTx?.amount}
+          busy={deletingTxBusy}
+          error={deleteTxError}
+          onConfirm={handleConfirmDeleteTx}
+        />
+
+        <DeletionAuditLogModal
+          open={deletionLogOpen}
+          onClose={() => setDeletionLogOpen(false)}
+          ledgerType="user"
+          title={`יומן מחיקות — כרטסת ${selectedUser.name}`}
+        />
 
         {/* מודאל הזמנה חדשה */}
         <QuickAdminOrderModal

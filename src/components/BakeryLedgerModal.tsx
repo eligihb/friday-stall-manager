@@ -1,9 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ChefHat,
+  ChevronDown,
+  ChevronUp,
   CreditCard,
   Edit3,
   ExternalLink,
+  History,
   MessageCircle,
   Phone,
   Settings,
@@ -16,15 +19,22 @@ import {
   formatIsraeliWhatsAppPhone,
   type BakeryLedgerEntry,
 } from '../lib/accountingEngine';
-import { loadStallOpsState } from '../lib/stallOpsStore';
+import { loadStallOpsState, saveStallOpsState } from '../lib/stallOpsStore';
+import { pushLocalStateToCloud } from '../lib/supabaseSync';
+import { appendDeletionAuditLog } from '../lib/deletionAuditLog';
+import { useAuth } from '../context/AuthContext';
 import { useFriday } from '../context/FridayContext';
 import { BottomSheet } from './BottomSheet';
 import { ReportExportBar } from './ReportExportBar';
 import { IconTooltipButton } from './ui/IconTooltipButton';
+import { SaveButton } from './ui/SaveButton';
+import { PaymentProofUpload, PaymentProofViewerButton, isDigitalPaymentMethod } from './PaymentProofUpload';
+import { DeletionAuditLogModal, LedgerDeleteConfirmModal } from './LedgerDeleteConfirmModal';
 import type {
   AdminProduct,
   BakeryProfile,
   BusinessSettings,
+  Order,
   PaymentMethod,
   Transaction,
 } from '../types';
@@ -50,14 +60,21 @@ export function BakeryLedgerModal({
   onJumpToBakeryStep1,
   onDataChanged,
 }: BakeryLedgerModalProps) {
+  const { user: currentUser } = useAuth();
   const { fridayDate, setFridayDate } = useFriday();
   const [loading, setLoading] = useState(false);
   const [products, setProducts] = useState<AdminProduct[]>([]);
+  const [orders, setOrders] = useState<Order[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [profile, setProfile] = useState<BakeryProfile>(DEFAULT_PROFILE);
   const [opsByFriday, setOpsByFriday] = useState(() => loadStallOpsState().byFriday);
   const [toast, setToast] = useState('');
   const [error, setError] = useState('');
+  const [invoiceDrafts, setInvoiceDrafts] = useState<Record<string, string>>({});
+  const [savedInvoiceFri, setSavedInvoiceFri] = useState<string | null>(null);
+  const [deleteTargetTx, setDeleteTargetTx] = useState<Transaction | null>(null);
+  const [deletingBusy, setDeletingBusy] = useState(false);
+  const [auditLogOpen, setAuditLogOpen] = useState(false);
 
   // עריכת פרופיל מאפייה
   const [editProfileOpen, setEditProfileOpen] = useState(false);
@@ -78,6 +95,8 @@ export function BakeryLedgerModal({
   const [payAlloc, setPayAlloc] = useState<'general' | 'friday'>('general');
   const [payFriday, setPayFriday] = useState(fridayDate);
   const [payNotes, setPayNotes] = useState('');
+  const [payRef, setPayRef] = useState('');
+  const [payProofImage, setPayProofImage] = useState<string | null>(null);
   const [savingPay, setSavingPay] = useState(false);
 
   // פתיחת פירוט שורת הזמנת שישי
@@ -92,12 +111,14 @@ export function BakeryLedgerModal({
     setLoading(true);
     setError('');
     try {
-      const [prodRes, txRes, setRes] = await Promise.all([
+      const [prodRes, ordRes, txRes, setRes] = await Promise.all([
         apiFetch<{ products: AdminProduct[] }>('/api/products'),
+        apiFetch<{ orders: Order[] }>('/api/orders').catch(() => ({ orders: [] as Order[] })),
         apiFetch<{ transactions: Transaction[] }>('/api/finance/transactions'),
         apiFetch<{ settings: BusinessSettings }>('/api/settings'),
       ]);
       setProducts(prodRes.products || []);
+      setOrders(ordRes.orders || []);
       setTransactions(txRes.transactions || []);
       const bp = setRes.settings?.bakeryProfile;
       setProfile({
@@ -127,9 +148,43 @@ export function BakeryLedgerModal({
         opsByFriday,
         products,
         transactions,
+        orders,
       }),
-    [opsByFriday, products, transactions]
+    [opsByFriday, products, transactions, orders]
   );
+
+  const chargeOrders = useMemo(
+    () => ledger.entries.filter((e) => e.kind === 'charge' && e.fridayDate),
+    [ledger.entries]
+  );
+
+  const handleSaveInvoiceNumber = async (fri: string) => {
+    const val = (invoiceDrafts[fri] ?? opsByFriday[fri]?.bakeryInvoiceNumber ?? '').trim();
+    const st = loadStallOpsState();
+    const prev = st.byFriday[fri] || {
+      fridayDate: fri,
+      supplierOrderedQty: {},
+      plannedPreorderQty: {},
+      digitalBit: 0,
+      digitalPaybox: 0,
+      digitalTransfer: 0,
+      digitalOther: 0,
+      digitalOtherNote: '',
+      leftoverQty: {},
+      oneTimeExpenses: [],
+      updatedAt: new Date().toISOString(),
+    };
+    st.byFriday[fri] = {
+      ...prev,
+      bakeryInvoiceNumber: val,
+      updatedAt: new Date().toISOString(),
+    };
+    saveStallOpsState(st, true);
+    setOpsByFriday({ ...st.byFriday });
+    setSavedInvoiceFri(fri);
+    await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+    showToast(`✓ מס׳ חשבונית עסקה נשמר לשישי ${fri.slice(8, 10)}/${fri.slice(5, 7)}`);
+  };
 
   const waPhone972 = formatIsraeliWhatsAppPhone(profile.phone);
 
@@ -153,15 +208,17 @@ export function BakeryLedgerModal({
     }
   };
 
-  const openNewPayment = () => {
+  const openNewPayment = (presetFriday?: string, presetInvoice?: string) => {
     setEditingTx(null);
     setPayAmount('');
     setPayDate(localToday);
     setPayMethod('transfer');
     setPayKind('תשלום למאפייה');
-    setPayAlloc('general');
-    setPayFriday(fridayDate);
-    setPayNotes('');
+    setPayAlloc(presetFriday ? 'friday' : 'general');
+    setPayFriday(presetFriday || fridayDate);
+    setPayRef(presetInvoice || '');
+    setPayProofImage(null);
+    setPayNotes(presetInvoice ? `תשלום עבור חשבונית ${presetInvoice}` : '');
     setPayFormOpen(true);
   };
 
@@ -173,6 +230,8 @@ export function BakeryLedgerModal({
     setPayKind(tx.category.includes('זיכוי') ? 'זיכוי מאפייה' : 'תשלום למאפייה');
     setPayAlloc(tx.friday_date ? 'friday' : 'general');
     setPayFriday(tx.friday_date || fridayDate);
+    setPayRef(tx.reference || '');
+    setPayProofImage(tx.payment_proof_image || null);
     setPayNotes(tx.notes || '');
     setPayFormOpen(true);
   };
@@ -195,6 +254,8 @@ export function BakeryLedgerModal({
             date: payDate,
             payment_method: payMethod,
             friday_date: payAlloc === 'friday' ? payFriday : null,
+            reference: payRef.trim() || undefined,
+            payment_proof_image: payProofImage || undefined,
             notes: payNotes.trim() || payKind,
           }),
         });
@@ -209,6 +270,8 @@ export function BakeryLedgerModal({
             date: payDate,
             friday_date: payAlloc === 'friday' ? payFriday : null,
             payment_method: payMethod,
+            reference: payRef.trim() || undefined,
+            payment_proof_image: payProofImage || undefined,
             notes: payNotes.trim() || `${payKind}${profile.bakeryName ? ` — ${profile.bakeryName}` : ''}`,
           }),
         });
@@ -225,17 +288,27 @@ export function BakeryLedgerModal({
     }
   };
 
-  const handleDeletePayment = async (tx: Transaction) => {
-    if (!window.confirm(`למחוק את התנועה "${tx.notes || tx.category}" בסך ${formatILS(tx.amount)}?`)) {
-      return;
-    }
+  const handleConfirmDeletePayment = async (reason: string) => {
+    if (!deleteTargetTx) return;
+    setDeletingBusy(true);
     try {
-      await apiFetch(`/api/transactions/${tx.id}`, { method: 'DELETE' });
-      showToast('✓ התנועה נמחקה והיתרה עודכנה');
+      await apiFetch(`/api/transactions/${deleteTargetTx.id}`, { method: 'DELETE' });
+      appendDeletionAuditLog({
+        ledgerType: 'bakery',
+        targetLabel: deleteTargetTx.notes || deleteTargetTx.category || `תשלום #${deleteTargetTx.id}`,
+        amount: deleteTargetTx.amount,
+        deletedBy: currentUser?.name || 'מנהל',
+        reason,
+        entityName: profile.bakeryName,
+      });
+      setDeleteTargetTx(null);
+      showToast('✓ התנועה נמחקה, היתרה עודכנה והפעולה תועדה ביומן');
       await loadLedgerData();
       onDataChanged?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה במחיקת התנועה');
+    } finally {
+      setDeletingBusy(false);
     }
   };
 
@@ -453,7 +526,7 @@ export function BakeryLedgerModal({
           />
           <button
             type="button"
-            onClick={openNewPayment}
+            onClick={() => openNewPayment()}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white text-xs font-extrabold"
           >
             <CreditCard className="w-3.5 h-3.5" />
@@ -520,32 +593,49 @@ export function BakeryLedgerModal({
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <select
-                value={payAlloc}
-                onChange={(e) => setPayAlloc(e.target.value as 'general' | 'friday')}
-                className="px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-white text-xs font-bold"
+                value={payAlloc === 'friday' ? payFriday : 'general'}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === 'general') {
+                    setPayAlloc('general');
+                  } else {
+                    setPayAlloc('friday');
+                    setPayFriday(val);
+                    const matched = chargeOrders.find((c) => c.fridayDate === val);
+                    if (matched?.invoiceNumber && !payRef) setPayRef(matched.invoiceNumber);
+                  }
+                }}
+                className="px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-white text-xs font-bold sm:col-span-2"
               >
                 <option value="general">שיוך: כללי (סגירת יתרה)</option>
-                <option value="friday">שיוך: לשישי ספציפי</option>
+                {chargeOrders.map((c) => {
+                  const f = c.fridayDate || '';
+                  const ddmm = f.length >= 10 ? `${f.slice(8, 10)}/${f.slice(5, 7)}` : f;
+                  return (
+                    <option key={c.id} value={f}>
+                      שישי {ddmm}
+                      {c.invoiceNumber ? ` · חשבונית #${c.invoiceNumber}` : ''} ({formatILS(c.amount)})
+                    </option>
+                  );
+                })}
               </select>
-              {payAlloc === 'friday' && (
-                <input
-                  type="date"
-                  dir="ltr"
-                  value={payFriday}
-                  onChange={(e) => setPayFriday(e.target.value)}
-                  className="px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-white text-left text-xs tabular-nums"
-                />
-              )}
               <input
                 type="text"
-                placeholder="הערה / אסמכתא"
+                placeholder="הערה"
                 value={payNotes}
                 onChange={(e) => setPayNotes(e.target.value)}
-                className={`px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-white text-xs ${
-                  payAlloc === 'friday' ? '' : 'sm:col-span-2'
-                }`}
+                className="px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-white text-xs"
               />
             </div>
+            {isDigitalPaymentMethod(payMethod) && (
+              <PaymentProofUpload
+                compact
+                proofImage={payProofImage}
+                onChangeProofImage={setPayProofImage}
+                reference={payRef}
+                onChangeReference={setPayRef}
+              />
+            )}
             <button
               type="submit"
               disabled={savingPay}
@@ -556,22 +646,41 @@ export function BakeryLedgerModal({
           </form>
         )}
 
-        {/* 4. רשימת כל התנועות וההזמנות */}
+        {/* 4. רשימת כל התנועות וההזמנות (שורות קומפקטיות נפתחות כמו כרטסת לקוח) */}
         <div className="rounded-2xl border border-[#E8D5BE] bg-white overflow-hidden">
-          <div className="px-3.5 py-2 bg-[#FAF6F0] border-b border-[#E8D5BE] text-xs font-extrabold text-slate-700 flex items-center justify-between">
+          <div className="px-3.5 py-2 bg-[#FAF6F0] border-b border-[#E8D5BE] text-xs font-extrabold text-slate-700 flex items-center justify-between gap-2">
             <span>תנועות והזמנות ({ledger.entries.length})</span>
-            <span className="text-[10px] text-slate-500">לחץ על הזמנה לפירוט מלא</span>
+            <button
+              type="button"
+              onClick={() => setAuditLogOpen(true)}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-[#E8D5BE] hover:bg-[#FFF7ED] text-[10px] font-extrabold text-slate-700"
+            >
+              <History className="w-3 h-3 text-[#C85A17]" />
+              <span>יומן מחיקות</span>
+            </button>
           </div>
           {loading ? (
             <div className="p-8 text-center text-xs text-slate-400">טוען כרטסת...</div>
           ) : ledger.entries.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-400">
-              אין עדיין הזמנות שסומנו כ״נמשך מהמאפייה״ או תשלומים רשומים.
+              אין עדיין הזמנות מאפייה או תשלומים רשומים.
             </div>
           ) : (
             <div className="divide-y divide-[#F1E6D8] max-h-[50vh] overflow-y-auto text-xs tabular-nums">
               {ledger.entries.map((entry: BakeryLedgerEntry) => {
                 const isExpanded = expandedChargeId === entry.id;
+                const fri = entry.fridayDate || entry.date || '';
+                const ddmm = fri.length >= 10 ? `${fri.slice(8, 10)}/${fri.slice(5, 7)}` : fri;
+                const linkedPaid = entry.linkedPaidAmount || 0;
+                const payStatusBadge =
+                  entry.kind === 'charge'
+                    ? linkedPaid >= entry.amount - 0.5 && entry.amount > 0
+                      ? { text: `✅ שולם ${formatILS(linkedPaid)}`, cls: 'bg-emerald-50 text-emerald-800 border-emerald-200' }
+                      : linkedPaid > 0
+                      ? { text: `שולם חלקית ${formatILS(linkedPaid)}`, cls: 'bg-amber-50 text-amber-800 border-amber-200' }
+                      : { text: 'לא שולם', cls: 'bg-red-50 text-red-700 border-red-200' }
+                    : null;
+
                 return (
                   <div key={entry.id} className="px-3.5 py-2.5 space-y-2 hover:bg-[#FDFBF7]">
                     <div
@@ -584,12 +693,38 @@ export function BakeryLedgerModal({
                         entry.kind === 'charge' ? 'cursor-pointer' : ''
                       }`}
                     >
-                      <div className="min-w-0">
-                        <div className="font-extrabold text-slate-900">
-                          {entry.date} · {entry.label}
+                      <div className="min-w-0 flex-1">
+                        <div className="font-extrabold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                          {entry.kind === 'charge' &&
+                            (isExpanded ? (
+                              <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            ))}
+                          <span>
+                            {entry.kind === 'charge' ? `שישי ${ddmm}` : `${entry.date} · ${entry.label}`}
+                          </span>
+                          {entry.kind === 'charge' && entry.invoiceNumber && (
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-800 text-[10px] font-extrabold">
+                              חשבונית #{entry.invoiceNumber}
+                            </span>
+                          )}
+                          {payStatusBadge && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded-full border text-[10px] font-extrabold ${payStatusBadge.cls}`}
+                            >
+                              {payStatusBadge.text}
+                            </span>
+                          )}
+                          {entry.kind === 'payment' && entry.tx && (
+                            <PaymentProofViewerButton
+                              proofImage={entry.tx.payment_proof_image}
+                              reference={entry.tx.reference}
+                            />
+                          )}
                         </div>
                         {entry.sublabel && (
-                          <div className="text-[11px] text-slate-500">{entry.sublabel}</div>
+                          <div className="text-[11px] text-slate-500 mt-0.5">{entry.sublabel}</div>
                         )}
                       </div>
                       <div className="text-left shrink-0">
@@ -607,18 +742,90 @@ export function BakeryLedgerModal({
                       </div>
                     </div>
 
-                    {entry.kind === 'charge' && isExpanded && entry.items && (
-                      <div className="rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] p-2.5 space-y-1.5">
-                        {entry.items.map((it) => (
-                          <div key={it.productId} className="flex items-center justify-between text-[11px]">
-                            <span className="font-bold text-slate-800">
-                              {it.productName} ({it.quantity} × {formatILS(it.unitCost)})
-                            </span>
-                            <span className="font-extrabold text-slate-900">{formatILS(it.lineTotal)}</span>
-                          </div>
-                        ))}
+                    {entry.kind === 'charge' && isExpanded && (
+                      <div className="rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] p-2.5 space-y-2">
+                        {/* עריכת מס' חשבונית עסקה */}
                         {entry.fridayDate && (
-                          <div className="pt-1.5 border-t border-[#E8D5BE] flex justify-end">
+                          <div className="flex items-center gap-1.5 flex-wrap pb-2 border-b border-[#E8D5BE]">
+                            <span className="text-[11px] font-extrabold text-slate-700">מס׳ חשבונית עסקה:</span>
+                            <input
+                              type="text"
+                              dir="ltr"
+                              placeholder="הזן מס׳ חשבונית"
+                              value={
+                                invoiceDrafts[entry.fridayDate] !== undefined
+                                  ? invoiceDrafts[entry.fridayDate]
+                                  : entry.invoiceNumber || ''
+                              }
+                              onChange={(e) => {
+                                setInvoiceDrafts((prev) => ({
+                                  ...prev,
+                                  [entry.fridayDate!]: e.target.value,
+                                }));
+                                if (savedInvoiceFri === entry.fridayDate) setSavedInvoiceFri(null);
+                              }}
+                              className="w-32 px-2 py-1 rounded-lg border border-[#E8D5BE] bg-white text-left text-xs font-bold tabular-nums"
+                            />
+                            <SaveButton
+                              type="button"
+                              saved={savedInvoiceFri === entry.fridayDate}
+                              onClick={() => void handleSaveInvoiceNumber(entry.fridayDate!)}
+                              label="שמור"
+                              className="!py-1 !px-2.5 !text-[11px]"
+                            />
+                          </div>
+                        )}
+
+                        {/* פירוט מוצרים וכמויות */}
+                        {entry.items && entry.items.length > 0 && (
+                          <div className="space-y-1">
+                            {entry.items.map((it) => (
+                              <div key={`${it.productId}-${it.productName}`} className="flex items-center justify-between text-[11px]">
+                                <span className="font-bold text-slate-800">
+                                  {it.productName} ({it.quantity} × {formatILS(it.unitCost)})
+                                </span>
+                                <span className="font-extrabold text-slate-900">{formatILS(it.lineTotal)}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* תשלומים משויכים להזמנה זו */}
+                        {entry.linkedPayments && entry.linkedPayments.length > 0 && (
+                          <div className="pt-1.5 border-t border-[#E8D5BE] space-y-1">
+                            <div className="text-[10px] font-extrabold text-emerald-900">תשלומים משויכים להזמנה זו:</div>
+                            {entry.linkedPayments.map((lp) => (
+                              <div
+                                key={lp.id}
+                                className="flex items-center justify-between gap-2 text-[11px] bg-emerald-50/70 border border-emerald-200 rounded-lg px-2 py-1"
+                              >
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="font-bold text-emerald-900 truncate">
+                                    {lp.date} · {PAYMENT_METHOD_LABELS[lp.payment_method] || lp.payment_method}
+                                  </span>
+                                  <PaymentProofViewerButton
+                                    proofImage={lp.payment_proof_image}
+                                    reference={lp.reference}
+                                  />
+                                </div>
+                                <span className="font-extrabold text-emerald-700 shrink-0">
+                                  {formatILS(lp.amount)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {entry.fridayDate && (
+                          <div className="pt-1.5 border-t border-[#E8D5BE] flex items-center justify-between gap-2 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => openNewPayment(entry.fridayDate!, entry.invoiceNumber)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-extrabold"
+                            >
+                              <CreditCard className="w-3 h-3" />
+                              <span>תעד תשלום להזמנה זו</span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => handleGoToStep1(entry.fridayDate!)}
@@ -643,7 +850,7 @@ export function BakeryLedgerModal({
                           icon={<Trash2 className="w-3.5 h-3.5" />}
                           tooltip="מחק תשלום למאפייה"
                           variant="danger"
-                          onClick={() => void handleDeletePayment(entry.tx!)}
+                          onClick={() => setDeleteTargetTx(entry.tx!)}
                         />
                       </div>
                     )}
@@ -654,6 +861,23 @@ export function BakeryLedgerModal({
           )}
         </div>
       </div>
+
+      <LedgerDeleteConfirmModal
+        open={Boolean(deleteTargetTx)}
+        onClose={() => setDeleteTargetTx(null)}
+        title="מחיקת תשלום בכרטסת מאפייה"
+        targetLabel={deleteTargetTx ? deleteTargetTx.notes || deleteTargetTx.category : ''}
+        amount={deleteTargetTx?.amount}
+        busy={deletingBusy}
+        onConfirm={handleConfirmDeletePayment}
+      />
+
+      <DeletionAuditLogModal
+        open={auditLogOpen}
+        onClose={() => setAuditLogOpen(false)}
+        ledgerType="bakery"
+        title="יומן מחיקות — כרטסת מאפייה"
+      />
     </BottomSheet>
   );
 }

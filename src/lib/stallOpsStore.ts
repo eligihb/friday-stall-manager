@@ -55,6 +55,8 @@ export interface FridayStallOpsRecord {
   bakerySentAt?: string | null;
   bakeryPickedUpAt?: string | null;
   bakeryWhatsappSentAt?: string | null;
+  /** מס' חשבונית עסקה של המאפייה ליום שישי זה */
+  bakeryInvoiceNumber?: string;
   /** שלב 5: הוצאות חד-פעמיות לאותו יום שישי */
   oneTimeExpenses: OneTimeExpenseItem[];
   /** דריסה נקודתית של סכום הוצאה קבועה ליום שישי ספציפי בלבד (מבלי לשנות את ברירת המחדל) */

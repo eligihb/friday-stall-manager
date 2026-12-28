@@ -669,6 +669,7 @@ export interface BakeryOpsInput {
   fridayDate: string;
   bakeryOrderStatus?: 'draft' | 'sent' | 'picked_up';
   bakeryPickedUpAt?: string | null;
+  bakeryInvoiceNumber?: string;
   supplierOrderedQty: Record<number, number>;
   manualBakeryItems?: Array<{ id: string; name: string; qty: number; costPrice: number }>;
 }
@@ -688,11 +689,14 @@ export interface BakeryLedgerEntry {
   kind: 'charge' | 'payment';
   label: string;
   sublabel?: string;
+  invoiceNumber?: string;
   amount: number;
   /** יתרה מצטברת: חיובי = אנחנו חייבים למאפייה, שלילי = זכות מול המאפייה */
   runningBalance: number;
   items?: BakeryLedgerItemBreakdown[];
   tx?: Transaction;
+  linkedPayments?: Transaction[];
+  linkedPaidAmount?: number;
 }
 
 export interface BakeryLedgerResult {
@@ -714,17 +718,19 @@ export function computeBakeryLedger(params: {
     Pick<AdminProduct, 'id' | 'name' | 'cost_price' | 'supplier_price' | 'preorder_price' | 'customer_price'>
   >;
   transactions: Transaction[];
+  orders?: Order[];
   priceHistory?: ProductPriceHistoryEntry[];
 }): BakeryLedgerResult {
-  const { opsByFriday, products, transactions, priceHistory } = params;
+  const { opsByFriday, products, transactions, orders, priceHistory } = params;
   const prodMap = new Map(products.map((p) => [Number(p.id), p]));
 
   type RawEntry = Omit<BakeryLedgerEntry, 'runningBalance'> & { sortKey: string };
   const rawEntries: RawEntry[] = [];
+  const coveredFridays = new Set<string>();
 
-  // 1. חיובים: כל הזמנת מאפייה שנמשכה (`picked_up`)
+  // 1. חיובים: כל הזמנות/משיכות המאפייה (פעילות והיסטוריות — גם לפני שדה bakeryOrderStatus='picked_up')
   for (const [friKey, ops] of Object.entries(opsByFriday || {})) {
-    if (!ops || ops.bakeryOrderStatus !== 'picked_up') continue;
+    if (!ops) continue;
     const fri = ops.fridayDate || friKey;
     const items: BakeryLedgerItemBreakdown[] = [];
     let chargeSum = 0;
@@ -765,6 +771,7 @@ export function computeBakeryLedger(params: {
 
     chargeSum = round2(chargeSum);
     if (chargeSum <= 0 && items.length === 0) continue;
+    coveredFridays.add(fri);
     const totalUnits = items.reduce((s, it) => s + it.quantity, 0);
 
     rawEntries.push({
@@ -773,11 +780,85 @@ export function computeBakeryLedger(params: {
       fridayDate: fri,
       sortKey: `${fri}|1|00000000`,
       kind: 'charge',
-      label: `משיכת מאפייה — שישי ${fri}`,
+      label: `הזמנת מאפייה — שישי ${fri}`,
       sublabel: `${totalUnits} יח׳ (${items.length} מוצרים)`,
+      invoiceNumber: ops.bakeryInvoiceNumber || '',
       amount: chargeSum,
       items,
     });
+  }
+
+  // 1ב. השלמה אוטומטית לשישיים היסטוריים שבהם היו הזמנות פעילות/נמסרו אך אין רשומת opsByFriday
+  if (Array.isArray(orders) && orders.length > 0) {
+    const _now = new Date();
+    const todayIso = `${_now.getFullYear()}-${String(_now.getMonth() + 1).padStart(2, '0')}-${String(_now.getDate()).padStart(2, '0')}`;
+    const byFri = new Map<string, Order[]>();
+    for (const o of orders) {
+      if (
+        o.is_test_order ||
+        o.status === 'cancelled' ||
+        o.status === 'deleted_by_vendor' ||
+        o.status === 'awaiting_approval'
+      ) {
+        continue;
+      }
+      const fri = o.friday_date || (o.delivery_date ? resolveAccountingFriday(o.delivery_date) : '');
+      if (!fri || fri > todayIso || coveredFridays.has(fri)) continue;
+      const list = byFri.get(fri) || [];
+      list.push(o);
+      byFri.set(fri, list);
+    }
+
+    for (const [fri, friOrders] of byFri.entries()) {
+      const qtyByProd = new Map<number, { name: string; qty: number; unitCost: number }>();
+      for (const o of friOrders) {
+        for (const it of o.items || []) {
+          const qty = Math.max(0, Number(it.quantity) || 0);
+          if (qty <= 0) continue;
+          const pid = Number(it.product_id);
+          const prod = prodMap.get(pid);
+          const eff = prod ? getEffectiveProductSnapshot(prod, fri, priceHistory) : null;
+          const unitCost =
+            it.cost_price_snapshot != null && Number(it.cost_price_snapshot) > 0
+              ? round2(Number(it.cost_price_snapshot))
+              : round2(Number(eff?.cost_price) || 0);
+          const prev = qtyByProd.get(pid);
+          qtyByProd.set(pid, {
+            name: prod?.name || it.product_name || `מוצר #${pid}`,
+            qty: (prev?.qty || 0) + qty,
+            unitCost: prev?.unitCost || unitCost,
+          });
+        }
+      }
+      const items: BakeryLedgerItemBreakdown[] = [];
+      let chargeSum = 0;
+      for (const [pid, info] of qtyByProd.entries()) {
+        const lineTotal = round2(info.qty * info.unitCost);
+        chargeSum += lineTotal;
+        items.push({
+          productId: pid,
+          productName: info.name,
+          quantity: info.qty,
+          unitCost: info.unitCost,
+          lineTotal,
+        });
+      }
+      chargeSum = round2(chargeSum);
+      if (chargeSum <= 0 && items.length === 0) continue;
+      const totalUnits = items.reduce((s, it) => s + it.quantity, 0);
+      rawEntries.push({
+        id: `bakery-order-${fri}`,
+        date: fri,
+        fridayDate: fri,
+        sortKey: `${fri}|1|00000000`,
+        kind: 'charge',
+        label: `הזמנת מאפייה (היסטורי) — שישי ${fri}`,
+        sublabel: `${totalUnits} יח׳ (${items.length} מוצרים)`,
+        invoiceNumber: opsByFriday?.[fri]?.bakeryInvoiceNumber || '',
+        amount: chargeSum,
+        items,
+      });
+    }
   }
 
   // 2. תשלומים / זיכויים / התאמות חיוב למאפייה מתוך transactions
@@ -838,6 +919,22 @@ export function computeBakeryLedger(params: {
   }
 
   rawEntries.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+
+  // חישוב תשלומים משויכים לכל הזמנת מאפייה (לפי friday_date או מס' חשבונית עסקה)
+  const paymentEntries = rawEntries.filter((e) => e.kind === 'payment' && e.tx);
+  for (const e of rawEntries) {
+    if (e.kind !== 'charge' || !e.fridayDate) continue;
+    const inv = String(e.invoiceNumber || '').trim();
+    const matched = paymentEntries
+      .map((pe) => pe.tx!)
+      .filter((tx) => {
+        if (tx.friday_date && tx.friday_date === e.fridayDate) return true;
+        if (inv && tx.reference && tx.reference.trim() === inv) return true;
+        return false;
+      });
+    e.linkedPayments = matched;
+    e.linkedPaidAmount = round2(matched.reduce((s, t) => s + (Number(t.amount) || 0), 0));
+  }
 
   let running = 0;
   let totalCharges = 0;

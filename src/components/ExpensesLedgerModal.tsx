@@ -1,8 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Trash2, Filter } from 'lucide-react';
+import { Plus, Trash2, Filter, History } from 'lucide-react';
 import { BottomSheet } from './BottomSheet';
 import { PaymentProofUpload, PaymentProofViewerButton } from './PaymentProofUpload';
 import { SaveButton } from './ui/SaveButton';
+import { DeletionAuditLogModal, LedgerDeleteConfirmModal } from './LedgerDeleteConfirmModal';
+import { appendDeletionAuditLog } from '../lib/deletionAuditLog';
+import { useAuth } from '../context/AuthContext';
 import { apiFetch } from '../lib/api';
 import { formatILS, PAYMENT_METHOD_LABELS, toLocalISODate } from '../lib/format';
 import type { PaymentMethod, Transaction } from '../types';
@@ -24,10 +27,13 @@ export function ExpensesLedgerModal({
   defaultFridayDate,
   onChanged,
 }: ExpensesLedgerModalProps) {
+  const { user: currentUser } = useAuth();
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [methodFilter, setMethodFilter] = useState<string>('all');
   const [showAddForm, setShowAddForm] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<Transaction | null>(null);
+  const [auditLogOpen, setAuditLogOpen] = useState(false);
 
   const [date, setDate] = useState(() => toLocalISODate(new Date()));
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('transfer');
@@ -104,10 +110,19 @@ export function ExpensesLedgerModal({
     }
   };
 
-  const handleDelete = async (id: number) => {
-    setDeletingId(id);
+  const handleConfirmDelete = async (reason: string) => {
+    if (!deleteTarget) return;
+    setDeletingId(deleteTarget.id);
     try {
-      await apiFetch(`/api/transactions/${id}`, { method: 'DELETE' });
+      await apiFetch(`/api/transactions/${deleteTarget.id}`, { method: 'DELETE' });
+      appendDeletionAuditLog({
+        ledgerType: 'expenses',
+        targetLabel: deleteTarget.category || deleteTarget.notes || `הוצאה #${deleteTarget.id}`,
+        amount: deleteTarget.amount,
+        deletedBy: currentUser?.name || 'מנהל',
+        reason,
+      });
+      setDeleteTarget(null);
       await onChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה במחיקת ההוצאה');
@@ -137,17 +152,27 @@ export function ExpensesLedgerModal({
             <div className="text-[11px] font-bold text-red-800">סה״כ הוצאות מסוננות ({expenses.length})</div>
             <div className="text-xl font-extrabold text-red-700">{formatILS(totalSum)}</div>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setShowAddForm((v) => !v);
-              setSaved(false);
-            }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white font-extrabold"
-          >
-            <Plus className="w-4 h-4" />
-            <span>{showAddForm ? 'סגור טופס' : 'תעד הוצאה חדשה'}</span>
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setAuditLogOpen(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-white hover:bg-[#FAF6F0] border border-red-200 text-slate-700 font-extrabold"
+            >
+              <History className="w-3.5 h-3.5 text-[#C85A17]" />
+              <span>יומן מחיקות</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowAddForm((v) => !v);
+                setSaved(false);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white font-extrabold"
+            >
+              <Plus className="w-4 h-4" />
+              <span>{showAddForm ? 'סגור טופס' : 'תעד הוצאה חדשה'}</span>
+            </button>
+          </div>
         </div>
 
         {/* טופס הוספת הוצאה חדשה */}
@@ -328,7 +353,7 @@ export function ExpensesLedgerModal({
                   <button
                     type="button"
                     disabled={deletingId === t.id}
-                    onClick={() => void handleDelete(t.id)}
+                    onClick={() => setDeleteTarget(t)}
                     className="p-1.5 rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600"
                     title="מחק הוצאה"
                   >
@@ -340,6 +365,23 @@ export function ExpensesLedgerModal({
           </div>
         )}
       </div>
+
+      <LedgerDeleteConfirmModal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title="מחיקת הוצאה מהכרטסת"
+        targetLabel={deleteTarget ? deleteTarget.category || deleteTarget.notes || `הוצאה #${deleteTarget.id}` : ''}
+        amount={deleteTarget?.amount}
+        busy={deletingId !== null}
+        onConfirm={handleConfirmDelete}
+      />
+
+      <DeletionAuditLogModal
+        open={auditLogOpen}
+        onClose={() => setAuditLogOpen(false)}
+        ledgerType="expenses"
+        title="יומן מחיקות — כרטסת הוצאות"
+      />
     </BottomSheet>
   );
 }
