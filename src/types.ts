@@ -192,6 +192,10 @@ export interface Order {
   /** מי ביטל את ההזמנה (המוכר או הלקוח) */
   cancelled_by?: 'vendor' | 'customer' | null;
   cancelled_at?: string | null;
+  /** סיבת ביטול ההזמנה (מוצגת בכרטיס המנהל וב"ההזמנות שלי" ללקוחה) */
+  cancellation_reason?: string | null;
+  /** אופן הטיפול בתשלום בעת ביטול ההזמנה */
+  cancellation_payment_resolution?: 'credit_kept' | 'refund_manual' | 'pending_rejected' | 'unpaid' | null;
   /** ערכים לפני הביטול — לצורך שחזור הזמנה שבוטלה בטעות */
   pre_cancel_total?: number | null;
   pre_cancel_paid?: number | null;

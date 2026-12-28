@@ -31,6 +31,7 @@ import { SensitiveEditConfirmModal } from './SensitiveEditConfirmModal';
 import { FridaySelector } from './FridaySelector';
 import { SaveButton } from './ui/SaveButton';
 import { PaymentProofUpload, isDigitalPaymentMethod } from './PaymentProofUpload';
+import { UnifiedProductPicker } from './UnifiedProductPicker';
 import type { AdminProduct, DefaultPricingMode, Order, OrderType, PaymentMethod, SpecialSaleHistorySuggestion, User } from '../types';
 
 type QuickOrderTab = 'products' | 'date_status' | 'pricing' | 'recurring' | 'payment';
@@ -653,24 +654,24 @@ export function QuickAdminOrderModal({
                   <button
                     type="button"
                     onClick={() => setOrderFridayDate(prev1)}
-                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 ${
+                    className={`px-2 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 ${
                       orderFridayDate === prev1
                         ? 'bg-amber-400 text-slate-950'
                         : 'bg-white/10 text-stone-200 hover:bg-white/20'
                     }`}
                   >
-                    שישי קודם ({formatShortFriday(prev1)})
+                    ‹ שישי קודם ({prev1.slice(8, 10)}/{prev1.slice(5, 7)})
                   </button>
                   <button
                     type="button"
                     onClick={() => setOrderFridayDate(prev2)}
-                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 ${
+                    className={`px-2 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 ${
                       orderFridayDate === prev2
                         ? 'bg-amber-400 text-slate-950'
                         : 'bg-white/10 text-stone-200 hover:bg-white/20'
                     }`}
                   >
-                    לפני שבועיים ({formatShortFriday(prev2)})
+                    לפני שבועיים ({prev2.slice(8, 10)}/{prev2.slice(5, 7)})
                   </button>
                 </>
               );
@@ -1046,193 +1047,136 @@ export function QuickAdminOrderModal({
                 טוען מוצרים...
               </div>
             ) : (
-              <div className="bg-white rounded-2xl border border-[#E8D5BE] divide-y divide-[#F3E9DC] max-h-60 overflow-y-auto">
-                {products.map((p) => {
-                  const q = quantities[p.id] || 0;
-                  const listPrice = getListPrice(p);
-                  const unitPrice = getUnitPrice(p);
-                  const hasOv =
-                    itemPriceOverrides[p.id] !== undefined &&
-                    itemPriceOverrides[p.id].trim() !== '' &&
-                    Math.abs(unitPrice - listPrice) > 0.005;
-                  const spHist = orderType === 'special' && q > 0 ? specialHistoryByProduct[p.id] : undefined;
-                  return (
-                    <div
-                      key={p.id}
-                      className={`px-3 py-2 space-y-1.5 ${
-                        q > 0 ? 'bg-[#FFF7ED]/70' : ''
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          <div className="font-bold text-sm text-slate-900 truncate">{p.name}</div>
-                          <div className="text-[11px] text-slate-500 tabular-nums flex items-center gap-1.5">
-                            {orderType === 'charity' ? (
-                              <span>עלות {formatILS(p.cost_price)}</span>
-                            ) : (
-                              <>
-                                <span className={hasOv ? 'line-through text-slate-400' : ''}>
-                                  {formatILS(listPrice)}
-                                </span>
-                                {hasOv && (
-                                  <span className="font-extrabold text-[#C85A17]">
-                                    {formatILS(unitPrice)}
-                                  </span>
-                                )}
-                              </>
-                            )}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setQuantities((prev) => ({
-                                ...prev,
-                                [p.id]: Math.max(0, (prev[p.id] || 0) - 1),
-                              }))
-                            }
-                            className="w-8 h-8 rounded-lg bg-[#FAF6F0] border border-[#E8D5BE] flex items-center justify-center active:scale-95"
-                          >
-                            <Minus className="w-3.5 h-3.5" />
-                          </button>
-                          <input
-                            type="number"
-                            min="0"
-                            inputMode="numeric"
-                            dir="ltr"
-                            value={q === 0 ? '' : q}
-                            placeholder="0"
-                            onChange={(e) => {
-                              const val = Math.max(0, Math.floor(Number(e.target.value) || 0));
-                              setQuantities((prev) => ({ ...prev, [p.id]: val }));
-                            }}
-                            className="w-12 h-8 rounded-lg border border-[#E8D5BE] bg-white text-center font-extrabold text-sm tabular-nums focus:border-[#C85A17] focus:outline-none"
-                          />
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setQuantities((prev) => ({
-                                ...prev,
-                                [p.id]: (prev[p.id] || 0) + 1,
-                              }))
-                            }
-                            className="w-8 h-8 rounded-lg bg-[#C85A17] text-white flex items-center justify-center active:scale-95"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
+              <div className="space-y-2.5">
+                <UnifiedProductPicker
+                  products={products}
+                  quantities={quantities}
+                  onSetQty={(pid, val) => setQuantities((prev) => ({ ...prev, [pid]: val }))}
+                  getPrice={(p) =>
+                    orderType === 'charity'
+                      ? Number((p as AdminProduct).cost_price || 0)
+                      : getUnitPrice(p as AdminProduct)
+                  }
+                  defaultView="carousel"
+                  compact
+                />
 
-                      {/* סבסוד דינמי ברמת ההזמנה בלבד — מוצג רק כשהזמנה מסומנת כמסובסדת */}
-                      {q > 0 && orderType === 'charity' && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-purple-200 bg-purple-50/60 -mx-3 px-3 py-1.5 text-[11px]">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-extrabold text-purple-900">גובה סבסוד ליח׳ (₪):</span>
-                            <input
-                              type="number"
-                              min="0"
-                              step="0.5"
-                              dir="ltr"
-                              value={itemSubsidyOverrides[p.id] ?? String(p.cost_price)}
-                              onChange={(e) =>
-                                setItemSubsidyOverrides((prev) => ({ ...prev, [p.id]: e.target.value }))
-                              }
-                              className="w-16 px-1.5 py-0.5 rounded-lg border border-purple-300 bg-white text-left font-extrabold tabular-nums text-purple-950"
-                            />
-                          </div>
-                          <span className="font-extrabold text-purple-900 tabular-nums">
-                            סבסוד שורה: {formatILS(q * getItemSubsidyPerUnit(p))}
-                          </span>
-                        </div>
-                      )}
-
-                      {q > 0 && orderType !== 'charity' && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#E8D5BE]/60 text-[11px]">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-bold text-slate-600">מחיר ליח׳ (₪):</span>
-                            <input
-                              type="number"
-                              min="0"
-                              step="0.5"
-                              dir="ltr"
-                              value={itemPriceOverrides[p.id] ?? String(listPrice)}
-                              onChange={(e) =>
-                                setItemPriceOverrides((prev) => ({ ...prev, [p.id]: e.target.value }))
-                              }
-                              className="w-16 px-1.5 py-0.5 rounded-lg border border-[#E8D5BE] bg-white text-left font-extrabold tabular-nums"
-                            />
-                            {hasOv && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setItemPriceOverrides((prev) => {
-                                    const next = { ...prev };
-                                    delete next[p.id];
-                                    return next;
-                                  })
-                                }
-                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold"
-                                title="החזר למחיר מחירון"
-                              >
-                                <RotateCcw className="w-2.5 h-2.5" />
-                                <span>למחירון</span>
-                              </button>
-                            )}
-                          </div>
-                          <span className="font-extrabold text-slate-700 tabular-nums">
-                            {formatILS(q * unitPrice)}
-                          </span>
-                        </div>
-                      )}
-
-                      {spHist && spHist.matches.length > 0 && (() => {
-                        const recPrice = spHist.recommended_unit_price;
-                        const isApplied =
-                          recPrice !== null && Math.abs(unitPrice - recPrice) <= 0.005;
+                {/* התאמות מחיר / סבסוד ממוקדות רק למוצרים שנבחרו (q > 0) */}
+                {products.some((p) => (quantities[p.id] || 0) > 0) && (
+                  <div className="bg-white rounded-2xl border border-[#E8D5BE] divide-y divide-[#F3E9DC]">
+                    {products
+                      .filter((p) => (quantities[p.id] || 0) > 0)
+                      .map((p) => {
+                        const q = quantities[p.id] || 0;
+                        const listPrice = getListPrice(p);
+                        const unitPrice = getUnitPrice(p);
+                        const hasOv =
+                          itemPriceOverrides[p.id] !== undefined &&
+                          itemPriceOverrides[p.id].trim() !== '' &&
+                          Math.abs(unitPrice - listPrice) > 0.005;
+                        const spHist = orderType === 'special' ? specialHistoryByProduct[p.id] : undefined;
                         return (
-                        <div className="p-2 rounded-xl bg-indigo-50 border border-indigo-200 text-[11px] space-y-1">
-                          <div className="flex items-center justify-between gap-1.5">
-                            <span className="inline-flex items-center gap-1 font-extrabold text-indigo-950">
-                              <History className="w-3 h-3 text-indigo-700" />
-                              <span>
-                                הצעה מהיסטוריית מכירות מיוחדות:{' '}
-                                {recPrice !== null ? `${formatILS(recPrice)}/יח׳` : ''}
+                          <div key={p.id} className="px-3 py-2 space-y-1.5 text-[11px]">
+                            <div className="flex items-center justify-between gap-2 font-bold text-slate-800">
+                              <span className="truncate">
+                                {q}× {p.name}
                               </span>
-                            </span>
-                            {recPrice !== null && (
-                              <button
-                                type="button"
-                                disabled={isApplied}
-                                onClick={() =>
-                                  setItemPriceOverrides((prev) => ({
-                                    ...prev,
-                                    [p.id]: String(recPrice),
-                                  }))
-                                }
-                                className={`px-2.5 py-0.5 rounded-lg font-extrabold transition-colors ${
-                                  isApplied
-                                    ? 'bg-emerald-600 text-white cursor-default'
-                                    : 'bg-indigo-700 hover:bg-indigo-800 text-white'
-                                }`}
-                              >
-                                {isApplied ? 'מוחל ✓' : 'החל'}
-                              </button>
-                            )}
-                          </div>
-                          {spHist.matches[0] && (
-                            <div className="text-[10px] text-indigo-900/80 tabular-nums">
-                              לדוגמה: {spHist.matches[0].event_label} · {spHist.matches[0].recipient_name} (
-                              {formatHebrewDate(spHist.matches[0].friday_date)}) — {spHist.matches[0].quantity} יח׳ ב-
-                              {formatILS(spHist.matches[0].unit_price)}/יח׳
+                              <span className="tabular-nums text-[#C85A17]">
+                                {formatILS(orderType === 'charity' ? q * getItemSubsidyPerUnit(p) : q * unitPrice)}
+                              </span>
                             </div>
-                          )}
-                        </div>
+
+                            {orderType === 'charity' ? (
+                              <div className="flex flex-wrap items-center justify-between gap-2 bg-purple-50/70 -mx-3 px-3 py-1">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-extrabold text-purple-900">סבסוד ליח׳ (₪):</span>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="0.5"
+                                    dir="ltr"
+                                    value={itemSubsidyOverrides[p.id] ?? String(p.cost_price)}
+                                    onChange={(e) =>
+                                      setItemSubsidyOverrides((prev) => ({ ...prev, [p.id]: e.target.value }))
+                                    }
+                                    className="w-16 px-1.5 py-0.5 rounded-lg border border-purple-300 bg-white text-left font-extrabold tabular-nums text-purple-950"
+                                  />
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-bold text-slate-500">מחיר ליח׳ (₪):</span>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="0.5"
+                                    dir="ltr"
+                                    value={itemPriceOverrides[p.id] ?? String(listPrice)}
+                                    onChange={(e) =>
+                                      setItemPriceOverrides((prev) => ({ ...prev, [p.id]: e.target.value }))
+                                    }
+                                    className="w-16 px-1.5 py-0.5 rounded-lg border border-[#E8D5BE] bg-white text-left font-extrabold tabular-nums"
+                                  />
+                                  {hasOv && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setItemPriceOverrides((prev) => {
+                                          const next = { ...prev };
+                                          delete next[p.id];
+                                          return next;
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold"
+                                      title="החזר למחיר מחירון"
+                                    >
+                                      <RotateCcw className="w-2.5 h-2.5" />
+                                      <span>למחירון</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+
+                            {spHist && spHist.matches.length > 0 && (() => {
+                              const recPrice = spHist.recommended_unit_price;
+                              const isApplied = recPrice !== null && Math.abs(unitPrice - recPrice) <= 0.005;
+                              return (
+                                <div className="p-2 rounded-xl bg-indigo-50 border border-indigo-200 space-y-1">
+                                  <div className="flex items-center justify-between gap-1.5">
+                                    <span className="inline-flex items-center gap-1 font-extrabold text-indigo-950">
+                                      <History className="w-3 h-3 text-indigo-700" />
+                                      <span>
+                                        הצעה ממכירות מיוחדות:{' '}
+                                        {recPrice !== null ? `${formatILS(recPrice)}/יח׳` : ''}
+                                      </span>
+                                    </span>
+                                    {recPrice !== null && (
+                                      <button
+                                        type="button"
+                                        disabled={isApplied}
+                                        onClick={() =>
+                                          setItemPriceOverrides((prev) => ({ ...prev, [p.id]: String(recPrice) }))
+                                        }
+                                        className={`px-2 py-0.5 rounded-lg font-extrabold ${
+                                          isApplied
+                                            ? 'bg-emerald-600 text-white'
+                                            : 'bg-indigo-700 hover:bg-indigo-800 text-white'
+                                        }`}
+                                      >
+                                        {isApplied ? 'מוחל ✓' : 'החל'}
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })()}
+                          </div>
                         );
-                      })()}
-                    </div>
-                  );
-                })}
+                      })}
+                  </div>
+                )}
               </div>
             )}
           </div>

@@ -416,11 +416,33 @@ function mergeRemoteAndLocalMainDb(
           continue;
         }
 
-        // מיזוג לפי חותמת זמן עדכנית יותר (Last-Write-Wins ברמת הזמנה) — מונע דריסת סטטוס/עריכה חדשים בגרסה ישנה
+        // מיזוג לפי חותמת זמן עדכנית יותר (Last-Write-Wins ברמת הזמנה) — תוך שימור שדות ביטול, וואטסאפ ואסמכתא
         const secTs = getOrderTs(ord);
         const baseTs = getOrderTs(baseOrd);
+        const winner = secTs > baseTs ? ord : baseOrd;
+        const loser = secTs > baseTs ? baseOrd : ord;
+        const mergedOrd: Record<string, unknown> & { id: number } = {
+          ...winner,
+          ...(winner.whatsapp_sent_at || loser.whatsapp_sent_at
+            ? { whatsapp_sent_at: winner.whatsapp_sent_at || loser.whatsapp_sent_at }
+            : {}),
+          ...(winner.payment_reference || loser.payment_reference
+            ? { payment_reference: winner.payment_reference || loser.payment_reference }
+            : {}),
+          ...(winner.payment_proof_image || loser.payment_proof_image
+            ? { payment_proof_image: winner.payment_proof_image || loser.payment_proof_image }
+            : {}),
+          ...(winner.status === 'cancelled'
+            ? {
+                cancellation_reason: winner.cancellation_reason || loser.cancellation_reason || null,
+                cancelled_at: winner.cancelled_at || loser.cancelled_at || null,
+                cancellation_payment_resolution:
+                  winner.cancellation_payment_resolution || loser.cancellation_payment_resolution || null,
+              }
+            : {}),
+        };
+        baseOrders[existingIdx] = mergedOrd;
         if (secTs > baseTs) {
-          baseOrders[existingIdx] = ord;
           const replacementItems = secItems.filter((it) => String(it.order_id) === idStr);
           if (replacementItems.length > 0) {
             baseItems = baseItems.filter((it) => String(it.order_id) !== idStr);
@@ -554,6 +576,9 @@ function mergeRemoteAndLocalMainDb(
             }
           : {}),
         ...(resolvedProofImage !== undefined ? { payment_proof_image: resolvedProofImage } : {}),
+        ...(incoming.payment_reference && !existing.payment_reference
+          ? { payment_reference: incoming.payment_reference }
+          : {}),
         ...(incoming.reference && !existing.reference ? { reference: incoming.reference } : {}),
       };
     };

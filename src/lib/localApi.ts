@@ -4927,6 +4927,76 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     return { ok: true, user: pubUser } as T;
   }
 
+  // --- ADMIN CANCEL ORDER WITH REASON & PAYMENT RESOLUTION (SEPARATE FROM PERMANENT DELETE) ---
+  const orderCancelMatch = path.match(/^\/api\/orders\/(\d+)\/cancel$/);
+  if (orderCancelMatch && method === 'POST') {
+    requireAdmin();
+    const orderId = Number(orderCancelMatch[1]);
+    const ord = db.orders.find((o) => Number(o.id) === orderId);
+    if (!ord) throwErr('ההזמנה לא נמצאה', 404);
+    const reason = String(body.reason || '').trim() || 'בוטלה ע"י המוכר';
+    const rejectPending = body.reject_pending_tx !== false;
+    const paidResRaw = String(body.paid_resolution || '');
+    const nowIso = new Date().toISOString();
+
+    if (ord.status !== 'cancelled') {
+      ord.pre_cancel_total = ord.total_amount;
+      ord.pre_cancel_paid = ord.paid_amount;
+      ord.pre_cancel_status = ord.status;
+    }
+
+    const linkedTxs = db.transactions.filter(
+      (t) => t.type === 'income' && (Number(t.order_id) === orderId || extractLinkedOrderIdFromTx(t) === orderId)
+    );
+    const pendingTxs = linkedTxs.filter((t) => t.status === 'pending');
+    const approvedTxs = linkedTxs.filter((t) => t.status !== 'pending');
+
+    if (rejectPending && pendingTxs.length > 0) {
+      if (!Array.isArray(db.deleted_transaction_ids)) db.deleted_transaction_ids = [];
+      if (!Array.isArray(db.deleted_uids)) db.deleted_uids = [];
+      const rejectIds = new Set<number>();
+      for (const pt of pendingTxs) {
+        rejectIds.add(Number(pt.id));
+        if (!db.deleted_transaction_ids.includes(Number(pt.id))) {
+          db.deleted_transaction_ids.push(Number(pt.id));
+        }
+        if (pt.uid && !db.deleted_uids.includes(pt.uid)) {
+          db.deleted_uids.push(pt.uid);
+        }
+      }
+      db.transactions = db.transactions.filter((t) => !rejectIds.has(Number(t.id)));
+    }
+
+    let resolution: 'credit_kept' | 'refund_manual' | 'pending_rejected' | 'unpaid' = 'unpaid';
+    if (approvedTxs.length > 0) {
+      resolution = paidResRaw === 'refund_manual' ? 'refund_manual' : 'credit_kept';
+    } else if (pendingTxs.length > 0 && rejectPending) {
+      resolution = 'pending_rejected';
+    }
+
+    ord.status = 'cancelled';
+    ord.cancelled_by = 'vendor';
+    ord.cancelled_at = nowIso;
+    ord.cancellation_reason = reason;
+    ord.cancellation_payment_resolution = resolution;
+    ord.updated_at = nowIso;
+
+    if (ord.user_id != null) recalculateUserBalance(Number(ord.user_id));
+    if (ord.payer_id != null) recalculateUserBalance(Number(ord.payer_id));
+
+    appendActivityLog({
+      actorId: me.id,
+      actorName: me.name,
+      actorRole: me.role,
+      action: 'ביטול הזמנה',
+      targetLabel: `הזמנה #${ord.id} — ${ord.recipient_name}`,
+      details: `${reason}${resolution === 'credit_kept' ? ' (נשמר בזכות בכרטסת)' : resolution === 'refund_manual' ? ' (החזר בטיפול)' : ''}`,
+    }, false);
+    saveDb(db, false);
+    await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+    return { ok: true, order: ord } as T;
+  }
+
   // --- CUSTOMER / IMPERSONATION MARK ORDER AS SENT TO SELLER ON WHATSAPP ---
   const orderWaSentMatch = path.match(/^\/api\/orders\/(\d+)\/whatsapp-sent$/);
   if (orderWaSentMatch && method === 'POST') {
