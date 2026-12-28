@@ -79,6 +79,7 @@ export function QuickAdminOrderModal({
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(false);
   const [entryMode, setEntryMode] = useState<'form' | 'whatsapp'>('form');
+  const [modalStep, setModalStep] = useState<1 | 2>(1);
   const [activeTab, setActiveTab] = useState<QuickOrderTab>('products');
   const [justSaved, setJustSaved] = useState(false);
   const [paymentProofImage, setPaymentProofImage] = useState<string | null>(null);
@@ -599,6 +600,8 @@ export function QuickAdminOrderModal({
 
       if (!editOrder && keepOpenForNext) {
         resetFormForNext();
+        setModalStep(1);
+        setActiveTab('products');
       } else {
         onClose();
       }
@@ -621,122 +624,111 @@ export function QuickAdminOrderModal({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
-      <div className="w-full max-w-2xl bg-[#FAF6F0] rounded-3xl border border-[#E8D5BE] shadow-lg overflow-hidden my-auto max-h-[94vh] flex flex-col">
-        {/* כותרת עליונה קומפקטית ב-2 שורות נקיות (✕ למעלה, שמירה למטה — ללא חפיפות במובייל) */}
-        <div className="bg-[#231A14] text-white px-4 py-3 space-y-2.5 shrink-0">
-          {/* שורה 1: כותרת + מונה + כפתור ✕ בלבד */}
+    <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-0 sm:p-4 overflow-hidden">
+      <div className="w-full max-w-2xl bg-[#FAF6F0] rounded-none sm:rounded-3xl border-0 sm:border sm:border-[#E8D5BE] shadow-lg overflow-hidden flex flex-col h-[100dvh] sm:h-auto sm:max-h-[90vh]">
+        {/* כותרת עליונה מקובעת (shrink-0, לא נגללת): × + כותרת + כפתור פענוח וואטסאפ + בחירת שלב 1/2 */}
+        <div className="bg-[#231A14] text-white px-3.5 py-2.5 space-y-2 shrink-0">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <div className="w-7 h-7 rounded-xl bg-[#C85A17] flex items-center justify-center shrink-0">
                 <Zap className="w-4 h-4 text-white" />
               </div>
-              <h2 className="font-serif text-base sm:text-lg font-bold leading-tight truncate">
+              <h2 className="font-serif text-base font-bold leading-tight truncate">
                 {editOrder ? `עריכת הזמנה #${editOrder.id}` : 'הזמנה חדשה'}
               </h2>
               {!editOrder && sessionCount > 0 && (
                 <span className="px-2 py-0.5 rounded-full bg-white/15 text-amber-200 text-[11px] font-extrabold tabular-nums whitespace-nowrap shrink-0">
-                  הוזנו: {sessionCount}
+                  {sessionCount}
                 </span>
               )}
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="סגור"
-              className="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center shrink-0"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          {/* שורה 2: בורר שישי + קיצורי תאריך חד-שורתיים ללא שבירה */}
-          <div className="flex items-center gap-1.5 overflow-x-auto flex-nowrap pb-0.5">
-            <div className="text-slate-900 shrink-0">
-              <FridaySelector
-                value={orderFridayDate}
-                onChange={setOrderFridayDate}
-                label="שישי:"
-              />
+            <div className="flex items-center gap-1.5 shrink-0">
+              {!editOrder && (
+                <button
+                  type="button"
+                  onClick={() => setEntryMode((m) => (m === 'whatsapp' ? 'form' : 'whatsapp'))}
+                  className={`h-8 px-2.5 rounded-full text-[11px] font-extrabold inline-flex items-center gap-1 transition-colors ${
+                    entryMode === 'whatsapp'
+                      ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                      : 'bg-[#25D366] hover:bg-[#1ebe5d] text-white'
+                  }`}
+                >
+                  {entryMode === 'whatsapp' ? (
+                    <span>חזרה</span>
+                  ) : (
+                    <>
+                      <MessageSquareText className="w-3.5 h-3.5 shrink-0" />
+                      <Sparkles className="w-3 h-3 shrink-0" />
+                      <span>פענוח</span>
+                    </>
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="סגור"
+                className="w-8 h-8 rounded-xl bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
-            {(() => {
-              const baseFri = getActiveWeekRange().fridayDate;
-              const prev1 = addDaysToIso(baseFri, -7);
-              const prev2 = addDaysToIso(baseFri, -14);
-              return (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setOrderFridayDate(prev1)}
-                    className={`px-2 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 ${
-                      orderFridayDate === prev1
-                        ? 'bg-amber-400 text-slate-950'
-                        : 'bg-white/10 text-stone-200 hover:bg-white/20'
-                    }`}
-                  >
-                    ‹ שישי קודם ({prev1.slice(8, 10)}/{prev1.slice(5, 7)})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setOrderFridayDate(prev2)}
-                    className={`px-2 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 ${
-                      orderFridayDate === prev2
-                        ? 'bg-amber-400 text-slate-950'
-                        : 'bg-white/10 text-stone-200 hover:bg-white/20'
-                    }`}
-                  >
-                    לפני שבועיים ({prev2.slice(8, 10)}/{prev2.slice(5, 7)})
-                  </button>
-                </>
-              );
-            })()}
           </div>
-        </div>
 
-        {/* גוף הטופס */}
-        <div className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1">
-          {savedToast && (
-            <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-extrabold flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>{savedToast}</span>
+          {/* שורת שלבים אחידה (1. לקוח | 2. מוצרים) ברוחב שווה */}
+          {entryMode === 'form' && (
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setModalStep(1)}
+                className={`w-full min-w-0 h-9 px-2 rounded-xl text-xs font-extrabold whitespace-nowrap truncate transition-colors ${
+                  modalStep === 1
+                    ? 'bg-[#C85A17] text-white shadow-sm'
+                    : 'bg-white/10 text-stone-200 hover:bg-white/20'
+                }`}
+              >
+                1. פרטי לקוח
+              </button>
+              <button
+                type="button"
+                onClick={() => setModalStep(2)}
+                className={`w-full min-w-0 h-9 px-2 rounded-xl text-xs font-extrabold whitespace-nowrap truncate transition-colors ${
+                  modalStep === 2
+                    ? 'bg-[#C85A17] text-white shadow-sm'
+                    : 'bg-white/10 text-stone-200 hover:bg-white/20'
+                }`}
+              >
+                2. מוצרים ({totals.units})
+              </button>
             </div>
           )}
+        </div>
 
+        {/* אזור תוכן אמצעי נגלל בלבד (flex-1 min-h-0 overflow-y-auto) */}
+        <div className="p-3 sm:p-4 flex-1 min-h-0 overflow-y-auto space-y-3">
           {error && (
             <div className="px-3.5 py-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold">
               {error}
             </div>
           )}
 
-          {/* בורר מצב: טופס הזמנה מאוחד / פענוח וואטסאפ */}
-          {!editOrder && (
-            <div className="grid grid-cols-2 gap-1.5 bg-white p-1 rounded-2xl border border-[#E8D5BE]">
-              <button
-                type="button"
-                onClick={() => setEntryMode('form')}
-                className={`py-2 px-3 rounded-xl text-xs font-extrabold transition-colors ${
-                  entryMode === 'form' ? 'bg-[#C85A17] text-white' : 'text-slate-600 hover:bg-[#FAF6F0]'
-                }`}
-              >
-                טופס הזמנה מלא
-              </button>
-              <button
-                type="button"
-                onClick={() => setEntryMode('whatsapp')}
-                className={`py-2 px-3 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors ${
-                  entryMode === 'whatsapp' ? 'bg-[#25D366] text-white' : 'text-slate-700 hover:bg-[#FAF6F0]'
-                }`}
-              >
-                <MessageSquareText className="w-3.5 h-3.5" />
-                <span>פענוח הודעת וואטסאפ</span>
-              </button>
-            </div>
-          )}
-
           {entryMode === 'whatsapp' && !editOrder ? (
-            <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3">
+            <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#F3E9DC]">
+                <span className="text-xs font-black text-slate-800 inline-flex items-center gap-1.5">
+                  <MessageSquareText className="w-4 h-4 text-[#25D366]" />
+                  <span>פענוח הודעת וואטסאפ</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setEntryMode('form')}
+                  className="px-2.5 py-1 rounded-lg bg-[#FAF6F0] border border-[#E8D5BE] text-slate-700 text-[11px] font-extrabold"
+                >
+                  חזרה לטופס
+                </button>
+              </div>
               <WhatsAppOrderParser
-                fridayDate={fridayDate}
+                fridayDate={orderFridayDate || fridayDate}
                 products={products}
                 users={users}
                 compact
@@ -745,40 +737,102 @@ export function QuickAdminOrderModal({
                   triggerRefresh();
                   onOrderSaved?.();
                   setSessionCount((c) => c + 1);
-                  setSavedToast('✓ ההזמנה מוואטסאפ נשמרה בהצלחה');
                 }}
               />
             </div>
           ) : (
           <>
-          {/* סרגל טאבים מודולרי (ללא גלילה ארוכה) */}
-          <div className="flex items-center gap-1 bg-white p-1 rounded-2xl border border-[#E8D5BE] flex-nowrap overflow-x-auto">
-            {(
-              [
-                ['products', 'מוצרים'],
-                ['date_status', 'תאריך וסטטוס'],
-                ['pricing', 'תמחור וסבסוד'],
-                ['recurring', 'מתחדשת / אגד'],
-                ['payment', 'תשלום'],
-              ] as const
-            ).map(([tabKey, tabLabel]) => (
+          {/* שלב 1 — שורת תאריך שישי נקייה + גריד 3 עמודות שוות להגדרות נוספות */}
+          {modalStep === 1 && (
+            <div className="space-y-2.5">
+              {/* בורר שישי נקי בשורה אחת ללא פס גלילה */}
+              {(() => {
+                const baseFri = getActiveWeekRange().fridayDate;
+                const prev1 = addDaysToIso(baseFri, -7);
+                return (
+                  <div className="flex items-center justify-between gap-1.5 bg-white p-2 rounded-2xl border border-[#E8D5BE]">
+                    <div className="text-slate-900 min-w-0 flex-1">
+                      <FridaySelector
+                        value={orderFridayDate}
+                        onChange={setOrderFridayDate}
+                        label="שישי:"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setOrderFridayDate(prev1)}
+                      className={`h-8 px-2.5 rounded-xl text-[11px] font-extrabold whitespace-nowrap shrink-0 border transition-colors ${
+                        orderFridayDate === prev1
+                          ? 'bg-amber-400 text-slate-950 border-amber-500'
+                          : 'bg-[#FAF6F0] text-slate-700 border-[#E8D5BE] hover:bg-amber-50'
+                      }`}
+                    >
+                      ‹ שישי קודם
+                    </button>
+                  </div>
+                );
+              })()}
+
+              {/* גריד 3 עמודות שוות רוחב להגדרות נוספות (טוגל פתיחה/סגירה) */}
+              <div className="grid grid-cols-3 gap-1.5 bg-white p-1 rounded-2xl border border-[#E8D5BE]">
+                {(
+                  [
+                    ['date_status', 'סטטוס'],
+                    ['pricing', 'תמחור וסבסוד'],
+                    ['recurring', 'מתחדשת / אגד'],
+                  ] as const
+                ).map(([tabKey, tabLabel]) => {
+                  const isOpen = activeTab === tabKey;
+                  return (
+                    <button
+                      key={tabKey}
+                      type="button"
+                      onClick={() => setActiveTab(isOpen ? 'products' : tabKey)}
+                      className={`w-full min-w-0 h-9 px-1.5 rounded-xl text-[11px] font-extrabold whitespace-nowrap truncate transition-colors ${
+                        isOpen
+                          ? 'bg-[#1E242B] text-white shadow-sm'
+                          : 'text-slate-600 hover:bg-[#FAF6F0]'
+                      }`}
+                    >
+                      {tabLabel}
+                    </button>
+                  );
+                })}
+              </div>
               <button
-                key={tabKey}
                 type="button"
-                onClick={() => setActiveTab(tabKey)}
-                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold whitespace-nowrap shrink-0 transition-colors ${
-                  activeTab === tabKey
-                    ? 'bg-[#1E242B] text-white shadow-sm'
-                    : 'text-slate-600 hover:bg-[#FAF6F0]'
+                onClick={() => setActiveTab(activeTab === 'payment' ? 'products' : 'payment')}
+                className={`w-full h-9 px-3 rounded-xl text-xs font-extrabold border transition-colors flex items-center justify-between ${
+                  activeTab === 'payment'
+                    ? 'bg-[#1E242B] text-white border-[#1E242B]'
+                    : 'bg-white text-slate-700 border-[#E8D5BE] hover:bg-[#FAF6F0]'
                 }`}
               >
-                {tabLabel}
+                <span>תשלום מראש / עדכון תשלום</span>
+                <span className="text-[11px] opacity-80">{activeTab === 'payment' ? 'סגור ▲' : 'פתח ▼'}</span>
               </button>
-            ))}
-          </div>
+            </div>
+          )}
 
-          {/* 1. סוג הזמנה + תאריך/תמחור */}
-          <div className={`space-y-2 ${activeTab === 'pricing' || activeTab === 'date_status' || activeTab === 'recurring' ? '' : 'hidden'}`}>
+          {/* שלב 2 — שורת כותרת קומפקטית אחת בלבד מעל הקרוסלה */}
+          {modalStep === 2 && (
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-white border border-[#E8D5BE] text-xs">
+              <div className="font-extrabold text-slate-900 truncate">
+                {customerInput.trim() || selectedUser?.name || 'לקוח חדש'} · שישי{' '}
+                {orderFridayDate.length >= 10 ? `${orderFridayDate.slice(8, 10)}/${orderFridayDate.slice(5, 7)}` : orderFridayDate}
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalStep(1)}
+                className="px-2.5 py-1 rounded-lg bg-[#FAF6F0] hover:bg-amber-50 border border-[#E8D5BE] text-[#9A3412] text-[11px] font-extrabold whitespace-nowrap shrink-0"
+              >
+                ערוך פרטים
+              </button>
+            </div>
+          )}
+
+          {/* 1. סוג הזמנה + תאריך/תמחור (בשלב 1 בלבד כשטאב פתוח) */}
+          <div className={`space-y-2 ${modalStep === 1 && (activeTab === 'pricing' || activeTab === 'date_status' || activeTab === 'recurring') ? '' : 'hidden'}`}>
             <div className={`grid grid-cols-3 gap-1.5 bg-white p-1.5 rounded-2xl border border-[#E8D5BE] ${activeTab === 'pricing' ? '' : 'hidden'}`}>
               {(
                 [
@@ -944,8 +998,8 @@ export function QuickAdminOrderModal({
             )}
           </div>
 
-          {/* 2. בחירת לקוח / שם וטלפון עם Auto-complete */}
-          <div className={`grid grid-cols-1 sm:grid-cols-2 gap-2.5 ${activeTab === 'products' ? '' : 'hidden'}`}>
+          {/* 2. בחירת לקוח / שם וטלפון (בשלב 1 בלבד) */}
+          <div className={`grid grid-cols-1 sm:grid-cols-2 gap-2.5 ${modalStep === 1 ? '' : 'hidden'}`}>
             <div className="relative">
               <label className="block text-xs font-bold text-slate-700 mb-1">
                 שם לקוח / חיפוש מהיר *
@@ -1047,8 +1101,8 @@ export function QuickAdminOrderModal({
             </div>
           </div>
 
-          {/* 3. רשימת מוצרי המחירון עם + / - והקלדת כמות ישירה */}
-          <div className={activeTab === 'products' ? '' : 'hidden'}>
+          {/* 3. רשימת מוצרי המחירון (בשלב 2 בלבד — כל הגובה פנוי לקרוסלה!) */}
+          <div className={modalStep === 2 ? '' : 'hidden'}>
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-xs font-extrabold text-slate-700">מוצרים וכמויות</label>
               <span className="text-xs font-bold text-slate-500 tabular-nums">
@@ -1196,7 +1250,7 @@ export function QuickAdminOrderModal({
           </div>
 
           {/* 3.5 הנחת מנהל (מחוץ למחירון הכללי) */}
-          {orderType !== 'charity' && activeTab === 'pricing' && (
+          {modalStep === 1 && orderType !== 'charity' && activeTab === 'pricing' && (
             <div className="bg-amber-50/70 rounded-2xl border border-amber-200 p-3 space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-extrabold text-amber-950">הנחת מנהל (מחוץ למחירון הכללי)</span>
@@ -1237,7 +1291,7 @@ export function QuickAdminOrderModal({
           )}
 
           {/* 4. סטטוס תשלום + כפתור "לא שולם" שנועל אוטומטית את שדות התשלום */}
-          {orderType !== 'charity' && activeTab === 'payment' && (
+          {modalStep === 1 && orderType !== 'charity' && activeTab === 'payment' && (
             <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-extrabold text-slate-700">סטטוס תשלום</span>
@@ -1310,7 +1364,7 @@ export function QuickAdminOrderModal({
             </div>
           )}
 
-            {activeTab === 'payment' && isDigitalPaymentMethod(payOption) && (
+            {modalStep === 1 && activeTab === 'payment' && isDigitalPaymentMethod(payOption) && (
               <PaymentProofUpload
                 compact
                 proofImage={paymentProofImage}
@@ -1327,7 +1381,7 @@ export function QuickAdminOrderModal({
             )}
 
           {/* תובנות שולי רווח במכירות מיוחדות */}
-          {orderType === 'special' && activeTab === 'pricing' && totals.units > 0 && (
+          {modalStep === 1 && orderType === 'special' && activeTab === 'pricing' && totals.units > 0 && (
             <div className="p-3 rounded-2xl bg-indigo-50/80 border border-indigo-200 space-y-1.5 text-xs tabular-nums">
               <div className="flex items-center gap-1.5 font-extrabold text-indigo-950">
                 <TrendingUp className="w-3.5 h-3.5 text-indigo-700" />
@@ -1356,7 +1410,7 @@ export function QuickAdminOrderModal({
             </div>
           )}
 
-          <div className={activeTab === 'date_status' || activeTab === 'products' ? '' : 'hidden'}>
+          <div className={modalStep === 1 ? '' : 'hidden'}>
             <input
               type="text"
               value={notes}
@@ -1372,51 +1426,75 @@ export function QuickAdminOrderModal({
           )}
         </div>
 
-        {/* פוטר פעולות קבוע */}
+        {/* פוטר פעולות קבוע (shrink-0, לא נגלל!) */}
         {entryMode === 'form' && (
-        <div className="bg-white border-t border-[#E8D5BE] px-4 sm:px-5 py-3.5 space-y-2.5 shrink-0">
-          <div className="flex items-center justify-between text-sm font-extrabold tabular-nums">
-            <span className="text-slate-600">
-              {orderType === 'charity' ? 'סה״כ גובה הסבסוד להזמנה:' : 'סה״כ לתשלום:'}
-            </span>
-            <span className={orderType === 'charity' ? 'text-xl text-purple-800' : 'text-xl text-[#C85A17]'}>
-              {orderType === 'charity' ? formatILS(totals.totalSubsidy) : formatILS(totals.amount)}
-            </span>
-          </div>
-
-          {editOrder ? (
-            <SaveButton
-              type="button"
-              saving={saving}
-              saved={justSaved}
-              disabled={totals.units === 0}
-              onClick={async () => {
-                await submitOrder(false);
-                setJustSaved(true);
-              }}
-              label="שמור"
-              className="w-full min-h-[46px]"
-            />
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+        <div className="bg-white border-t border-[#E8D5BE] px-3.5 sm:px-5 py-3 space-y-2 shrink-0">
+          {modalStep === 1 ? (
+            <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                disabled={saving || totals.units === 0}
-                onClick={() => void submitOrder(true)}
-                className="sm:col-span-8 min-h-[46px] px-4 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-50 text-white font-extrabold text-sm flex items-center justify-center gap-2 transition-colors"
+                onClick={onClose}
+                className="w-full min-w-0 h-11 px-3 rounded-xl bg-[#FAF6F0] hover:bg-slate-100 border border-[#E8D5BE] text-slate-700 font-extrabold text-xs sm:text-sm whitespace-nowrap truncate"
               >
-                <span>{saving ? 'שומר...' : 'שמור ועבור להזמנה הבאה'}</span>
+                ביטול
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setError('');
+                  setModalStep(2);
+                }}
+                className="w-full min-w-0 h-11 px-3 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white font-extrabold text-xs sm:text-sm whitespace-nowrap truncate flex items-center justify-center gap-1.5"
+              >
+                <span>המשך למוצרים</span>
                 <ArrowLeft className="w-4 h-4 shrink-0" />
               </button>
-              <button
-                type="button"
-                disabled={saving || totals.units === 0}
-                onClick={() => void submitOrder(false)}
-                className="sm:col-span-4 min-h-[46px] px-4 rounded-xl bg-[#2B1B12] hover:bg-[#3e291d] disabled:opacity-50 text-amber-50 font-extrabold text-xs transition-colors"
-              >
-                שמור וסיים
-              </button>
             </div>
+          ) : (
+            <>
+              <div className="flex items-center justify-between text-xs sm:text-sm font-extrabold tabular-nums">
+                <span className="text-slate-600">
+                  {orderType === 'charity' ? 'סה״כ סבסוד:' : `סה״כ לתשלום (${totals.units} יח׳):`}
+                </span>
+                <span className={orderType === 'charity' ? 'text-lg text-purple-800' : 'text-lg text-[#C85A17]'}>
+                  {orderType === 'charity' ? formatILS(totals.totalSubsidy) : formatILS(totals.amount)}
+                </span>
+              </div>
+
+              {editOrder ? (
+                <SaveButton
+                  type="button"
+                  saving={saving}
+                  saved={justSaved}
+                  disabled={totals.units === 0}
+                  onClick={async () => {
+                    await submitOrder(false);
+                    setJustSaved(true);
+                  }}
+                  label="שמור"
+                  className="w-full h-11"
+                />
+              ) : (
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={saving || totals.units === 0}
+                    onClick={() => void submitOrder(true)}
+                    className="w-full min-w-0 h-11 px-2.5 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-50 text-white font-extrabold text-xs sm:text-sm whitespace-nowrap truncate flex items-center justify-center gap-1 transition-colors"
+                  >
+                    <span>{saving ? 'שומר...' : 'שמור ועבור לבאה'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving || totals.units === 0}
+                    onClick={() => void submitOrder(false)}
+                    className="w-full min-w-0 h-11 px-2.5 rounded-xl bg-[#2B1B12] hover:bg-[#3e291d] disabled:opacity-50 text-amber-50 font-extrabold text-xs sm:text-sm whitespace-nowrap truncate transition-colors"
+                  >
+                    שמור וסיים
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
         )}
