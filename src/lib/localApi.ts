@@ -1,4 +1,5 @@
 import { resolveListPrice } from './pricing';
+import { toLocalISODate } from './format';
 import { ORDERS_WHATSAPP_LOCAL_PHONE } from './constants';
 import { isBakeryOrderProduct, isFalafelPitaPack } from './productUtils';
 import type {
@@ -4748,6 +4749,17 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     if (tx.uid && !db.deleted_uids.includes(tx.uid)) {
       db.deleted_uids.push(tx.uid);
     }
+    // אם זו שורה שנוצרה מתבנית הוצאה מתחדשת — סמן את התאריך כמדולג כדי שלא ייווצר שוב
+    if (tx.recurring_expense_template_id) {
+      const tpl = db.fixed_expenses.find((f) => f.id === tx.recurring_expense_template_id);
+      if (tpl) {
+        if (!Array.isArray(tpl.skipped_dates)) tpl.skipped_dates = [];
+        const skipDt = String(tx.date || tx.friday_date || '').slice(0, 10);
+        if (skipDt && !tpl.skipped_dates.includes(skipDt)) {
+          tpl.skipped_dates.push(skipDt);
+        }
+      }
+    }
     db.transactions = db.transactions.filter((t) => String(t.id) !== txIdRaw);
     // חישוב מחדש עקבי של היתרה מתוך ההזמנות והתנועות שנותרו (מונע סטיות)
     if (tx.user_id != null) {
@@ -4772,7 +4784,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     const txIdRaw = decodeURIComponent(txActionMatch[1]);
     const tx = db.transactions.find((t) => String(t.id) === txIdRaw);
     if (!tx) throwErr('רשומת התשלום לא נמצאה', 404);
-    const nextAmount = Number(body.amount);
+    const nextAmount = body.amount !== undefined ? Number(body.amount) : tx.amount;
     if (!Number.isFinite(nextAmount) || nextAmount <= 0) {
       throwErr('יש להזין סכום תשלום חיובי', 400);
     }
@@ -4810,6 +4822,15 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       tx.stall_closing_date = body.included_in_stall_closing
         ? String(body.stall_closing_date || tx.friday_date || tx.date || '').slice(0, 10) || null
         : null;
+    }
+    if (body.expense_scope === 'friday_direct' || body.expense_scope === 'period_overhead') {
+      tx.expense_scope = body.expense_scope;
+    }
+    if (body.is_paid !== undefined) {
+      tx.is_paid = Boolean(body.is_paid);
+    }
+    if (body.category !== undefined && String(body.category).trim()) {
+      tx.category = String(body.category).trim();
     }
     tx.edit_history = history;
 
@@ -5674,7 +5695,88 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       return { ok: true } as T;
     }
 
+    const materializeRecurringExpenses = (): boolean => {
+      let changed = false;
+      const todayIso = toLocalISODate(new Date());
+      const nextFriIso = getNextFridayISO();
+      const horizonIso = nextFriIso > todayIso ? nextFriIso : todayIso;
+      const existingKeys = new Set<string>();
+      for (const t of db.transactions) {
+        if (t.recurring_key) existingKeys.add(t.recurring_key);
+        if (t.uid && t.uid.startsWith('exp_rec_')) existingKeys.add(t.uid);
+      }
+      const deletedUids = new Set(db.deleted_uids || []);
+
+      for (const fx of db.fixed_expenses) {
+        if (!fx.is_active || !fx.start_date) continue;
+        const startIso = String(fx.start_date).slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(startIso) || startIso > horizonIso) continue;
+        const interval = Math.max(1, Math.floor(Number(fx.interval_count) || 1));
+        const scope = fx.scope === 'period_overhead' || fx.scope === 'friday_direct'
+          ? fx.scope
+          : fx.frequency === 'monthly'
+          ? 'period_overhead'
+          : 'friday_direct';
+        const skipped = new Set((fx.skipped_dates || []).map((d) => String(d).slice(0, 10)));
+
+        const occurrences: string[] = [];
+        if (fx.frequency === 'weekly') {
+          let cur = resolveAccountingFriday(startIso);
+          let guard = 0;
+          while (cur <= horizonIso && guard < 260) {
+            if (cur >= startIso) occurrences.push(cur);
+            const dt = new Date(`${cur}T12:00:00`);
+            dt.setDate(dt.getDate() + interval * 7);
+            cur = toLocalISODate(dt);
+            guard++;
+          }
+        } else {
+          const [sy, sm, sd] = startIso.split('-').map(Number);
+          let step = 0;
+          while (step < 120) {
+            const targetMonthIdx = sm - 1 + step * interval;
+            const ty = sy + Math.floor(targetMonthIdx / 12);
+            const tm = (targetMonthIdx % 12) + 1;
+            const maxDay = new Date(ty, tm, 0).getDate();
+            const td = Math.min(sd, maxDay);
+            const cur = `${ty}-${String(tm).padStart(2, '0')}-${String(td).padStart(2, '0')}`;
+            if (cur > horizonIso) break;
+            if (cur >= startIso) occurrences.push(cur);
+            step++;
+          }
+        }
+
+        for (const occDate of occurrences) {
+          if (skipped.has(occDate)) continue;
+          const recKey = `exp_rec_${fx.id}_${occDate}`;
+          if (existingKeys.has(recKey) || deletedUids.has(recKey)) continue;
+          existingKeys.add(recKey);
+          db.transactions.push({
+            id: db.nextIds.transactions++,
+            uid: recKey,
+            date: occDate,
+            friday_date: scope === 'friday_direct' ? resolveAccountingFriday(occDate) : null,
+            type: 'expense',
+            category: fx.name,
+            payment_method: fx.payment_method,
+            amount: round2(Number(fx.amount) || 0),
+            user_id: null,
+            notes: `🔄 הוצאה מתחדשת אוטומטית`,
+            expense_scope: scope,
+            recurring_expense_template_id: fx.id,
+            recurring_key: recKey,
+            is_paid: false,
+          });
+          changed = true;
+        }
+      }
+      return changed;
+    };
+
     if (path === '/api/finance/transactions' && method === 'GET') {
+      if (materializeRecurringExpenses()) {
+        saveDb(db);
+      }
       let list = [...db.transactions];
       if (q.get('friday_date')) list = list.filter((t) => t.friday_date === q.get('friday_date'));
       if (q.get('from_date')) list = list.filter((t) => t.date >= q.get('from_date')!);
@@ -5739,6 +5841,19 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         notes: String(body.notes || '').trim(),
         ...(body.reference ? { reference: String(body.reference).trim() } : {}),
         ...(body.payment_proof_image ? { payment_proof_image: String(body.payment_proof_image) } : {}),
+        ...(txType === 'expense'
+          ? {
+              expense_scope:
+                body.expense_scope === 'period_overhead'
+                  ? 'period_overhead'
+                  : body.expense_scope === 'friday_direct'
+                  ? 'friday_direct'
+                  : body.friday_date
+                  ? 'friday_direct'
+                  : 'period_overhead',
+              is_paid: body.is_paid !== undefined ? Boolean(body.is_paid) : true,
+            }
+          : {}),
       });
       saveDb(db, false);
       await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
@@ -5754,19 +5869,36 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     }
 
     if (path === '/api/finance/fixed-expenses' && method === 'GET') {
+      if (materializeRecurringExpenses()) {
+        saveDb(db);
+      }
       return { fixed_expenses: db.fixed_expenses } as T;
     }
     if (path === '/api/finance/fixed-expenses' && method === 'POST') {
       const id = db.nextIds.fixed_expenses++;
+      const freq = body.frequency === 'monthly' ? 'monthly' : 'weekly';
+      const scope =
+        body.scope === 'period_overhead' || body.scope === 'friday_direct'
+          ? body.scope
+          : freq === 'monthly'
+          ? 'period_overhead'
+          : 'friday_direct';
       db.fixed_expenses.push({
         id,
+        uid: generateUniqueId('exp'),
         name: String(body.name || '').trim(),
         amount: round2(Number(body.amount || 0)),
-        frequency: body.frequency === 'monthly' ? 'monthly' : 'weekly',
+        frequency: freq,
+        interval_count: Math.max(1, Math.floor(Number(body.interval_count) || 1)),
+        start_date: body.start_date ? String(body.start_date).slice(0, 10) : toLocalISODate(new Date()),
+        scope,
         payment_method: normalizePM(body.payment_method, 'transfer'),
         is_active: true,
+        skipped_dates: [],
       });
-      saveDb(db);
+      materializeRecurringExpenses();
+      saveDb(db, false);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
       return { id } as T;
     }
     if (path === '/api/finance/fixed-expenses/apply' && method === 'POST') {
@@ -5804,8 +5936,19 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         fx.name = String(body.name || fx.name).trim();
         fx.amount = round2(Number(body.amount || fx.amount));
         fx.frequency = body.frequency === 'monthly' ? 'monthly' : 'weekly';
-        fx.payment_method = normalizePM(body.payment_method, 'transfer');
-        saveDb(db);
+        if (body.interval_count !== undefined) {
+          fx.interval_count = Math.max(1, Math.floor(Number(body.interval_count) || 1));
+        }
+        if (body.start_date !== undefined) {
+          fx.start_date = body.start_date ? String(body.start_date).slice(0, 10) : fx.start_date;
+        }
+        if (body.scope === 'friday_direct' || body.scope === 'period_overhead') {
+          fx.scope = body.scope;
+        }
+        fx.payment_method = normalizePM(body.payment_method, fx.payment_method || 'transfer');
+        materializeRecurringExpenses();
+        saveDb(db, false);
+        await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
         return { ok: true } as T;
       }
       if (method === 'DELETE') {

@@ -246,6 +246,8 @@ export interface TransactionEditHistoryEntry {
   previous_notes: string;
 }
 
+export type ExpenseScope = 'friday_direct' | 'period_overhead';
+
 export interface Transaction {
   id: number;
   /** מזהה UUID ייחודי קבוע (pay_<uuid> או exp_<uuid>) */
@@ -279,6 +281,14 @@ export interface Transaction {
   included_in_stall_closing?: boolean;
   /** תאריך סגירת הדוכן שבה התשלום נספר (YYYY-MM-DD) */
   stall_closing_date?: string | null;
+  /** סיווג שכבת הוצאה: ישירה לשישי (מאפייה/עובד/דלק) או כללית/תקופתית/גדולה */
+  expense_scope?: ExpenseScope;
+  /** מזהה תבנית הוצאה מתחדשת אם השורה נוצרה אוטומטית */
+  recurring_expense_template_id?: number | null;
+  /** מפתח אידמפוטנטי למניעת כפילויות: exp_rec_<templateId>_<date> */
+  recurring_key?: string | null;
+  /** האם ההוצאה שולמה בפועל (לכפתור מהיר ✓ סמן שולם בשורות מתחדשות) */
+  is_paid?: boolean;
 }
 
 export interface FixedExpense {
@@ -288,8 +298,16 @@ export interface FixedExpense {
   name: string;
   amount: number;
   frequency: 'weekly' | 'monthly';
+  /** כל כמה שבועות / חודשים (ברירת מחדל 1) */
+  interval_count?: number;
+  /** תאריך התחלה — אסור לייצר תנועות לפני תאריך זה */
+  start_date?: string;
+  /** שכבת הוצאה: ישירה לשישי או כללית/תקופתית */
+  scope?: ExpenseScope;
   payment_method: PaymentMethod;
   is_active: boolean;
+  /** תאריכים שנמחקו/דולגו ידנית כדי שלא ייווצרו שוב */
+  skipped_dates?: string[];
 }
 
 export interface FridayInventoryItem {

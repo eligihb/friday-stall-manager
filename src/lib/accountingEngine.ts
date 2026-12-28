@@ -1,6 +1,7 @@
 import type {
   AdminProduct,
   DefaultPricingMode,
+  ExpenseScope,
   Order,
   OrderItem,
   OrderPriceTier,
@@ -651,6 +652,91 @@ export interface FridayPnLResult {
   cogsSource: 'inventory' | 'orders_fallback';
 }
 
+/** מסווג הוצאה לשכבה: ישירה לשישי (friday_direct) מול כללית/תקופתית/גדולה (period_overhead) */
+export function resolveExpenseScope(t: Pick<Transaction, 'expense_scope' | 'friday_date' | 'category' | 'notes'>): ExpenseScope {
+  if (t.expense_scope === 'friday_direct' || t.expense_scope === 'period_overhead') {
+    return t.expense_scope;
+  }
+  const text = `${t.category || ''} ${t.notes || ''}`;
+  if (t.friday_date && !/חודשי|שכירות|ציוד|פרסום|אריזות חודש/.test(text)) {
+    return 'friday_direct';
+  }
+  if (!t.friday_date || /חודשי|שכירות|ציוד|פרסום|קנייה מרוכזת/.test(text)) {
+    return 'period_overhead';
+  }
+  return 'friday_direct';
+}
+
+export function isBakeryPaymentTransaction(t: Pick<Transaction, 'type' | 'category' | 'notes'>): boolean {
+  if (t.type !== 'expense') return false;
+  const cat = String(t.category || '');
+  const notes = String(t.notes || '');
+  return cat.includes('מאפייה') || cat.includes('מאפיה') || notes.includes('[מאפייה]');
+}
+
+export interface MonthOverheadInsight {
+  monthPrefix: string;
+  fridaysInMonth: number;
+  transactions: Transaction[];
+  monthTotal: number;
+  perFridayShare: number;
+  estimatedFridayNetAfterOverhead: number;
+  spread3Months: number;
+  spread6Months: number;
+  hasLargeExpense: boolean;
+}
+
+/**
+ * חישוב תובנת הוצאות כלליות/תקופתיות (period_overhead) לחודש של יום שישי נתון:
+ * אינו שובר את רווח השישי, אלא מספק שורה נפתחת אינפורמטיבית + פריסה ל-3/6 חודשים.
+ */
+export function computeMonthOverheadInsight(params: {
+  fridayDate: string;
+  transactions: Transaction[];
+  fridayOperatingProfit: number;
+}): MonthOverheadInsight {
+  const { fridayDate, transactions, fridayOperatingProfit } = params;
+  const monthPrefix = String(fridayDate || '').slice(0, 7); // YYYY-MM
+  let fridaysInMonth = 4;
+  if (/^\d{4}-\d{2}$/.test(monthPrefix)) {
+    const [y, m] = monthPrefix.split('-').map(Number);
+    const daysInMonth = new Date(y, m, 0).getDate();
+    let count = 0;
+    for (let d = 1; d <= daysInMonth; d++) {
+      if (new Date(y, m - 1, d).getDay() === 5) count++;
+    }
+    fridaysInMonth = Math.max(1, count);
+  }
+
+  const overheadTxs = transactions
+    .filter((t) => {
+      if (t.type !== 'expense' || isBakeryPaymentTransaction(t)) return false;
+      if (resolveExpenseScope(t) !== 'period_overhead') return false;
+      const eff = String(t.date || t.friday_date || '').slice(0, 7);
+      return eff === monthPrefix;
+    })
+    .sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.id - a.id);
+
+  const monthTotal = round2(overheadTxs.reduce((s, t) => s + (Number(t.amount) || 0), 0));
+  const perFridayShare = round2(monthTotal / fridaysInMonth);
+  const estimatedFridayNetAfterOverhead = round2(fridayOperatingProfit - perFridayShare);
+  const spread3Months = round2(monthTotal / 3);
+  const spread6Months = round2(monthTotal / 6);
+  const hasLargeExpense = overheadTxs.some((t) => (Number(t.amount) || 0) >= 300) || monthTotal >= 500;
+
+  return {
+    monthPrefix,
+    fridaysInMonth,
+    transactions: overheadTxs,
+    monthTotal,
+    perFridayShare,
+    estimatedFridayNetAfterOverhead,
+    spread3Months,
+    spread6Months,
+    hasLargeExpense,
+  };
+}
+
 /**
  * 4. מנוע רווח והפסד (P&L) יחיד ליום שישי — עבור "5 סיכום" ו-"כספים".
  */
@@ -865,19 +951,14 @@ export function computeFridayPnL(params: {
 
   const totalRevenue = round2(privateOrdersRevenue + walkInNetRevenue + wholesaleOrdersRevenue);
 
-  // הוצאות תפעול ישירות שתועדו לתאריך שישי זה (ללא תשלומי העברה למאפייה — עלות המאפייה נמדדת לפי המשיכה של שישי זה)
+  // הוצאות תפעול ישירות לשישי זה בלבד מהכרטסת (friday_direct — ללא תשלומי מאפייה וללא הוצאות כלליות/תקופתיות)
   const directOperatingTxExpenses = round2(
     transactions
       .filter((t) => {
-        if (t.type !== 'expense') return false;
+        if (t.type !== 'expense' || isBakeryPaymentTransaction(t)) return false;
+        if (resolveExpenseScope(t) !== 'friday_direct') return false;
         const effDate = t.friday_date || t.date;
-        if (effDate !== fridayDate) return false;
-        const cat = String(t.category || '');
-        const notes = String(t.notes || '');
-        if (cat.includes('מאפייה') || cat.includes('מאפיה') || notes.includes('[מאפייה]')) {
-          return false;
-        }
-        return true;
+        return effDate === fridayDate;
       })
       .reduce((s, t) => s + (Number(t.amount) || 0), 0)
   );

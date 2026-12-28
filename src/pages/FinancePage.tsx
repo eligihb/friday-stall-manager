@@ -47,8 +47,13 @@ import {
   loadRecurringWeeklyExpenses,
   loadStallOpsState,
 } from '../lib/stallOpsStore';
-import { computeFridayPnL } from '../lib/accountingEngine';
-import type { AdminProduct, FixedExpense, Order, PaymentMethod, Transaction, User, WasteLogResponse } from '../types';
+import {
+  computeFridayPnL,
+  computeMonthOverheadInsight,
+  isBakeryPaymentTransaction,
+  resolveExpenseScope,
+} from '../lib/accountingEngine';
+import type { AdminProduct, ExpenseScope, FixedExpense, Order, PaymentMethod, Transaction, User, WasteLogResponse } from '../types';
 
 type FinancePeriodKey = 'this_friday' | 'this_month' | 'prev_month' | 'yearly';
 
@@ -161,8 +166,10 @@ export function FinancePage() {
   const [bakeryLedgerOpen, setBakeryLedgerOpen] = useState(false);
   const [expensesLedgerOpen, setExpensesLedgerOpen] = useState(false);
   const [expensesLedgerFriday, setExpensesLedgerFriday] = useState<string | undefined>(undefined);
+  const [expensesLedgerScope, setExpensesLedgerScope] = useState<'all' | ExpenseScope>('all');
   const [pnlDrilldownTrack, setPnlDrilldownTrack] = useState<PnLDrilldownTrack | null>(null);
   const [drilldownFriday, setDrilldownFriday] = useState<string>(globalFriday || getNextFridayISO());
+  const [fridayOverheadOpen, setFridayOverheadOpen] = useState(false);
 
   const activeFridayDate =
     periodSel.mode === 'friday' ? periodSel.fridayDate : globalFriday || getNextFridayISO();
@@ -172,8 +179,9 @@ export function FinancePage() {
     setPnlDrilldownTrack(track);
   };
 
-  const openExpensesLedger = (targetFriday?: string) => {
+  const openExpensesLedger = (targetFriday?: string, scope: 'all' | ExpenseScope = 'all') => {
     setExpensesLedgerFriday(targetFriday);
+    setExpensesLedgerScope(scope);
     setExpensesLedgerOpen(true);
   };
 
@@ -295,9 +303,8 @@ export function FinancePage() {
       );
 
       const isSingleFriday = from === to;
-      const recurringWeeklyList = loadRecurringWeeklyExpenses();
 
-      // איחוד כל תאריכי השישי בטווח והרצת מנוע computeFridayPnL היחיד לכל שישי
+      // איחוד כל תאריכי השישי בטווח והרצת מנוע computeFridayPnL היחיד לכל שישי (מקור אמת יחיד: כרטסת ההוצאות בלבד, אפס נוסחאות באוויר)
       const fridaySet = new Set<string>();
       if (isSingleFriday && from) fridaySet.add(from);
       for (const o of validOrders) if (o.friday_date) fridaySet.add(o.friday_date);
@@ -328,19 +335,6 @@ export function FinancePage() {
           const wUnits = Math.round(leftover * (getDefaultWastePercentage(p.name) / 100) * 100) / 100;
           if (wUnits > 0) wasteByProduct[p.id] = wUnits;
         }
-        const activeRecurringForDay = Math.round(
-          recurringWeeklyList
-            .filter((e) => e.isActive)
-            .reduce((s, e) => {
-              const ov = ops.recurringExpenseOverrides?.[e.id];
-              const hasOv = ov !== undefined && ov !== null && !Number.isNaN(Number(ov));
-              return s + (hasOv ? Number(ov) : Number(e.amount) || 0);
-            }, 0) * 100
-        ) / 100;
-        const oneTimeForDay = (ops.oneTimeExpenses || []).reduce(
-          (s, e) => s + (Number(e.amount) || 0),
-          0
-        );
         const dayPnl = computeFridayPnL({
           fridayDate: fDate,
           orders,
@@ -352,18 +346,19 @@ export function FinancePage() {
           inventoryEnteredByProduct: invEntered,
           leftoverByProduct: ops.leftoverQty || {},
           wasteByProduct,
-          fixedExpenses: activeRecurringForDay,
-          oneTimeExpenses: oneTimeForDay,
+          fixedExpenses: 0,
+          oneTimeExpenses: 0,
         });
         revenueAcc += dayPnl.totalRevenue;
         fridayExpensesAcc += dayPnl.totalExpenses;
       }
 
-      // בשישי בודד: התאמה מוחלטת 1:1 למנוע computeFridayPnL ולמודאל ה-Drill-Down (ללא רווח מדומה וללא מקדמות)
+      const revenue = Math.round(revenueAcc * 100) / 100;
+      const operatingExpenses = Math.round(fridayExpensesAcc * 100) / 100;
+      const operatingProfitFromFridays = Math.round((revenue - operatingExpenses) * 100) / 100;
+
+      // בשישי בודד: הוצאות כלליות/תקופתיות (period_overhead) לא נכנסות לרווח השישי (מוצגות בשורה הנפתחת בלבד)
       if (isSingleFriday) {
-        const revenue = Math.round(revenueAcc * 100) / 100;
-        const expenses = Math.round(fridayExpensesAcc * 100) / 100;
-        const netProfit = Math.round((revenue - expenses) * 100) / 100;
         const unitsOrdered = validOrders.reduce(
           (s, o) => s + (o.items || []).reduce((isum, it) => isum + it.quantity, 0),
           0
@@ -373,46 +368,29 @@ export function FinancePage() {
         ).size;
         return {
           revenue,
-          expenses,
-          netProfit,
+          expenses: operatingExpenses,
+          netProfit: operatingProfitFromFridays,
+          operatingProfitFromFridays,
+          periodOverheadExpenses: 0,
           unitsOrdered,
           uniqueCustomers,
         };
       }
 
-      // בטווח רב-שבועי: מוסיפים רק הוצאות תפעוליות שאינן שייכות לשישי שכבר חושב (ולעולם לא תשלומי העברה למאפייה)
-      const extraRangeOperatingTx = rangeTx
-        .filter((t) => {
-          if (t.type !== 'expense') return false;
-          const cat = String(t.category || '');
-          const notes = String(t.notes || '');
-          if (cat.includes('מאפייה') || cat.includes('מאפיה') || notes.includes('[מאפייה]')) {
-            return false;
-          }
-          const effDate = t.friday_date || t.date;
-          return !fridaySet.has(effDate);
-        })
-        .reduce((s, t) => s + (Number(t.amount) || 0), 0);
-
-      const activeFixed = fixedExpenses.filter((f) => f.is_active);
-      const proratedMonthlyFixed = activeFixed
-        .filter((f) => f.frequency === 'monthly')
-        .reduce((s, f) => s + f.amount * monthsFactor, 0);
-      const existingFixedNames = new Set(
-        activeFixed.map((f) => f.name.trim().toLowerCase())
-      );
-      const recurringFallback =
-        fridaySet.size === 0
-          ? computeRecurringExpensesForRange(from, to, existingFixedNames).total
-          : 0;
-      const wasteExtra = Array.from(fridaySet).length === 0 ? (wasteByFriday[from] || 0) : 0;
-
-      const revenue = Math.round(revenueAcc * 100) / 100;
-      const expenses =
+      // בתצוגה תקופתית: סוכמים אך ורק תנועות הוצאה כלליות/תקופתיות אמיתיות מהכרטסת (period_overhead)
+      const periodOverheadExpenses =
         Math.round(
-          (fridayExpensesAcc + extraRangeOperatingTx + proratedMonthlyFixed + recurringFallback + wasteExtra) * 100
+          transactions
+            .filter((t) => {
+              if (t.type !== 'expense' || isBakeryPaymentTransaction(t)) return false;
+              if (resolveExpenseScope(t) !== 'period_overhead') return false;
+              return inRange(t.date || t.friday_date || '');
+            })
+            .reduce((s, t) => s + (Number(t.amount) || 0), 0) * 100
         ) / 100;
-      const netProfit = Math.round((revenue - expenses) * 100) / 100;
+
+      const expenses = Math.round((operatingExpenses + periodOverheadExpenses) * 100) / 100;
+      const netProfit = Math.round((operatingProfitFromFridays - periodOverheadExpenses) * 100) / 100;
 
       // 4. כמות מוצרים שהוזמנו
       const unitsOrdered = validOrders.reduce(
@@ -429,11 +407,13 @@ export function FinancePage() {
         revenue,
         expenses,
         netProfit,
+        operatingProfitFromFridays,
+        periodOverheadExpenses,
         unitsOrdered,
         uniqueCustomers,
       };
     },
-    [orders, products, users, transactions, fixedExpenses, wasteByFriday]
+    [orders, products, users, transactions]
   );
 
   const currentMetrics = useMemo(
@@ -446,6 +426,15 @@ export function FinancePage() {
       ),
     [computeRangeMetrics, periodBounds]
   );
+
+  const singleFridayOverheadInsight = useMemo(() => {
+    if (periodSel.mode !== 'friday') return null;
+    return computeMonthOverheadInsight({
+      fridayDate: periodSel.fridayDate,
+      transactions,
+      fridayOperatingProfit: currentMetrics.netProfit,
+    });
+  }, [periodSel.mode, periodSel.fridayDate, transactions, currentMetrics.netProfit]);
 
   const prevMetrics = useMemo(
     () =>
@@ -898,6 +887,78 @@ export function FinancePage() {
           </div>
         </div>
       </div>
+
+      {/* שכבת הוצאות 2: תובנה נפתחת לשישי בודד OR סיכום 3 שורות לתקופה */}
+      {periodSel.mode === 'friday' && singleFridayOverheadInsight && singleFridayOverheadInsight.monthTotal > 0 ? (
+        <div className="rounded-2xl border border-indigo-200 bg-indigo-50/40 overflow-hidden text-xs tabular-nums">
+          <button
+            type="button"
+            onClick={() => setFridayOverheadOpen((v) => !v)}
+            className="w-full px-4 py-2.5 flex items-center justify-between gap-2 font-extrabold text-indigo-950 hover:bg-indigo-50/80 transition-colors"
+          >
+            <span>
+              ⓘ הוצאות כלליות החודש: {formatILS(singleFridayOverheadInsight.monthTotal)} {fridayOverheadOpen ? '▴' : '▾'}
+            </span>
+            <span className="text-[11px] text-indigo-700">
+              {fridayOverheadOpen ? 'סגור' : 'לתובנה ופירוט מהכרטסת'}
+            </span>
+          </button>
+          {fridayOverheadOpen && (
+            <div className="px-4 pb-3.5 pt-2 border-t border-indigo-200/70 space-y-2.5 text-slate-700">
+              <div className="p-2.5 rounded-xl bg-white border border-indigo-100 space-y-1 font-bold">
+                <div>
+                  {formatILS(singleFridayOverheadInsight.monthTotal)} בחודש ÷ {singleFridayOverheadInsight.fridaysInMonth} ימי שישי ={' '}
+                  <strong className="text-indigo-900">{formatILS(singleFridayOverheadInsight.perFridayShare)} לשישי</strong> → נטו מוערך לשישי:{' '}
+                  <strong className={singleFridayOverheadInsight.estimatedFridayNetAfterOverhead >= 0 ? 'text-emerald-700' : 'text-red-600'}>
+                    {formatILS(singleFridayOverheadInsight.estimatedFridayNetAfterOverhead)}
+                  </strong>
+                </div>
+                {singleFridayOverheadInsight.hasLargeExpense && (
+                  <div className="text-[11px] text-slate-600">
+                    בפריסה ל-3 חודשים: <strong>{formatILS(singleFridayOverheadInsight.spread3Months)}</strong> לחודש | לחצי שנה:{' '}
+                    <strong>{formatILS(singleFridayOverheadInsight.spread6Months)}</strong> לחודש
+                  </div>
+                )}
+              </div>
+              <div className="space-y-1">
+                {singleFridayOverheadInsight.transactions.map((tx) => (
+                  <div key={tx.id} className="flex items-center justify-between gap-2 bg-white/90 px-3 py-1.5 rounded-xl border border-indigo-100">
+                    <span className="font-bold text-slate-800 truncate">
+                      {tx.recurring_expense_template_id ? '🔄 ' : ''}{tx.category}
+                      <span className="text-[11px] text-slate-400 font-normal"> · {tx.date}</span>
+                    </span>
+                    <span className="font-extrabold text-red-700 shrink-0">{formatILS(tx.amount)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : periodSel.mode !== 'friday' ? (
+        <div className="rounded-2xl border border-[#E8D5BE] bg-white shadow-soft divide-y divide-[#F1E6D8] text-xs tabular-nums overflow-hidden">
+          <div className="px-4 py-2.5 flex items-center justify-between">
+            <span className="font-bold text-slate-700">1. רווח תפעולי מימי שישי בתקופה</span>
+            <span className="font-extrabold text-slate-900">{formatILS(currentMetrics.operatingProfitFromFridays)}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => openExpensesLedger(undefined, 'period_overhead')}
+            className="w-full px-4 py-2.5 flex items-center justify-between hover:bg-indigo-50/40 transition-colors text-right"
+          >
+            <span className="font-bold text-indigo-900 flex items-center gap-1">
+              <span>2. פחות: הוצאות כלליות / גדולות בתקופה</span>
+              <ChevronLeft className="w-3.5 h-3.5 text-indigo-500" />
+            </span>
+            <span className="font-extrabold text-red-600">-{formatILS(currentMetrics.periodOverheadExpenses)}</span>
+          </button>
+          <div className="px-4 py-2.5 bg-[#FAF6F0] flex items-center justify-between">
+            <span className="font-extrabold text-slate-900">3. רווח נקי סופי לתקופה</span>
+            <span className={`font-black text-sm ${currentMetrics.netProfit >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>
+              {formatILS(currentMetrics.netProfit)}
+            </span>
+          </div>
+        </div>
+      ) : null}
 
       {/* גרף אינטראקטיבי של מכירות ורווחים לפי ימי שישי או חודשים */}
       <section className="bg-white rounded-3xl border border-[#E8D5BE] shadow-soft p-5 space-y-4">
@@ -1528,7 +1589,9 @@ export function FinancePage() {
         open={expensesLedgerOpen}
         onClose={() => setExpensesLedgerOpen(false)}
         transactions={transactions}
+        fixedExpenses={fixedExpenses}
         defaultFridayDate={expensesLedgerFriday}
+        initialScopeFilter={expensesLedgerScope}
         onChanged={() => void loadAll()}
       />
     </div>

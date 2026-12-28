@@ -14,9 +14,12 @@ import { BottomSheet } from './BottomSheet';
 import { apiFetch } from '../lib/api';
 import {
   computeFridayPnL,
+  computeMonthOverheadInsight,
   computeOrderFinancials,
   computeUserLedger,
+  isBakeryPaymentTransaction,
   resolveAccountingFriday,
+  resolveExpenseScope,
 } from '../lib/accountingEngine';
 import {
   loadFridayOps,
@@ -89,6 +92,7 @@ export function PnLDrilldownModal({
 }: PnLDrilldownModalProps) {
   const [subView, setSubView] = useState<SubView>(null);
   const [orderSegmentFilter, setOrderSegmentFilter] = useState<'all' | 'private' | 'wholesale'>('all');
+  const [overheadExpanded, setOverheadExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -257,8 +261,15 @@ export function PnLDrilldownModal({
       inventoryEnteredByProduct,
       leftoverByProduct: ops.leftoverQty || {},
       wasteByProduct,
-      fixedExpenses: activeRecurringTotal,
-      oneTimeExpenses: oneTimeTotal,
+      // מקור אמת יחיד: אפס נוסחאות "קבועות שבועיות" באוויר — רק תנועות אמיתיות מהכרטסת
+      fixedExpenses: 0,
+      oneTimeExpenses: 0,
+    });
+
+    const monthOverhead = computeMonthOverheadInsight({
+      fridayDate,
+      transactions,
+      fridayOperatingProfit: pnl.netProfit,
     });
 
     const weekOrders = orders.filter((o) => {
@@ -346,19 +357,17 @@ export function PnLDrilldownModal({
     const fridayExpenseTxs = transactions.filter(
       (t) =>
         t.type === 'expense' &&
-        (t.friday_date || t.date) === fridayDate &&
-        !String(t.category || '').includes('מאפייה') &&
-        !String(t.category || '').includes('מאפיה') &&
-        !String(t.notes || '').includes('[מאפייה]')
+        !isBakeryPaymentTransaction(t) &&
+        resolveExpenseScope(t) === 'friday_direct' &&
+        (t.friday_date || t.date) === fridayDate
     );
 
     const totalExpenses = pnl.totalExpenses;
-    const directOperatingTotal = round2(
-      pnl.directOperatingTxExpenses + pnl.oneTimeExpenses + pnl.fixedExpenses
-    );
+    const directOperatingTotal = pnl.directOperatingTxExpenses;
 
     return {
       pnl,
+      monthOverhead,
       digitalBit,
       digitalPaybox,
       digitalTransfer,
@@ -576,12 +585,21 @@ export function PnLDrilldownModal({
           }),
         });
       } else {
-        // הוספת הוצאה חדשה לשישי זה
-        const nextList = [
-          ...(ops.oneTimeExpenses || []),
-          { id: `ot-${Date.now()}`, title: `${title}${expCategory ? ` (${expCategory})` : ''}${expNotes ? ` — ${expNotes}` : ''}`, amount: amt },
-        ];
-        setOps(saveFridayOps({ ...ops, oneTimeExpenses: nextList }) as OpsWithEntries);
+        // הוספת הוצאה ישירה חדשה ישירות לכרטסת ההוצאות (מקור אמת יחיד)
+        await apiFetch('/api/finance/transactions', {
+          method: 'POST',
+          body: JSON.stringify({
+            date: fridayDate,
+            friday_date: fridayDate,
+            type: 'expense',
+            category: title,
+            payment_method: 'cash',
+            amount: amt,
+            notes: expNotes.trim() || expCategory.trim() || '',
+            expense_scope: 'friday_direct',
+            is_paid: true,
+          }),
+        });
       }
       setShowAddExpenseForm(false);
       setEditingExpenseTarget(null);
@@ -893,7 +911,7 @@ export function PnLDrilldownModal({
                 )}
               </div>
 
-              {/* 2. הוצאות תפעול ישירות של שישי זה */}
+              {/* 2. הוצאות תפעול ישירות של שישי זה (מהכרטסת בלבד) */}
               <div className="rounded-2xl bg-white border border-[#E8D5BE] p-3.5 space-y-2">
                 <button
                   type="button"
@@ -902,11 +920,10 @@ export function PnLDrilldownModal({
                 >
                   <div className="min-w-0">
                     <div className="font-extrabold text-sm text-slate-900">
-                      2. הוצאות תפעול ישירות של שישי זה
+                      2. הוצאות תפעול ישירות של שישי זה (מהכרטסת)
                     </div>
                     <div className="text-[11px] text-slate-500 mt-0.5">
-                      דלק, עובד, אריזות, שוטף ({computed.fridayExpenseTxs.length + (ops.oneTimeExpenses || []).length} רשומות)
-                      {computed.pnl.fixedExpenses > 0 && ` + קבועות שבועיות (${formatILS(computed.pnl.fixedExpenses)})`}
+                      עובד, דלק, תפעול שישי ({computed.fridayExpenseTxs.length} תנועות בכרטסת)
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -916,28 +933,62 @@ export function PnLDrilldownModal({
                     <ChevronLeft className="w-4 h-4 text-slate-400" />
                   </div>
                 </button>
-                {computed.pnl.fixedExpenses > 0 && (
-                  <div className="pt-1.5 border-t border-[#F3EAE0] flex items-center justify-between text-[11px]">
-                    <span className="text-slate-600">
-                      ישירות: <strong>{formatILS(round2(computed.pnl.directOperatingTxExpenses + computed.pnl.oneTimeExpenses))}</strong> · קבועות שבועיות: <strong>{formatILS(computed.pnl.fixedExpenses)}</strong>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setSubView('fixed_expenses')}
-                      className="text-[#C85A17] font-extrabold hover:underline"
-                    >
-                      ערוך קבועות ‹
-                    </button>
-                  </div>
-                )}
               </div>
 
               <div className="rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] px-3.5 py-2 flex items-center justify-between text-xs font-extrabold">
-                <span className="text-slate-700">רווח נקי לשישי (הכנסות − הוצאות)</span>
+                <span className="text-slate-700">רווח תפעולי לשישי (הכנסות − הוצאות ישירות)</span>
                 <span className={computed.pnl.netProfit >= 0 ? 'text-emerald-800' : 'text-red-700'}>
                   {formatILS(computed.pnl.netProfit)}
                 </span>
               </div>
+
+              {/* שורה נפתחת אינפורמטיבית להוצאות כלליות/תקופתיות החודש (סגורה כברירת מחדל) */}
+              {computed.monthOverhead.monthTotal > 0 && (
+                <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setOverheadExpanded((v) => !v)}
+                    className="w-full px-3 py-2 flex items-center justify-between gap-2 text-[11px] font-extrabold text-indigo-950 hover:bg-indigo-50/80 transition-colors"
+                  >
+                    <span>
+                      ⓘ הוצאות כלליות החודש: {formatILS(computed.monthOverhead.monthTotal)} {overheadExpanded ? '▴' : '▾'}
+                    </span>
+                    <span className="text-[10px] text-indigo-700">
+                      {overheadExpanded ? 'סגור' : 'לתובנה ופירוט'}
+                    </span>
+                  </button>
+                  {overheadExpanded && (
+                    <div className="px-3 pb-3 pt-1.5 border-t border-indigo-200/70 space-y-2 text-[11px] text-slate-700">
+                      <div className="p-2 rounded-lg bg-white border border-indigo-100 space-y-1 font-bold">
+                        <div>
+                          {formatILS(computed.monthOverhead.monthTotal)} בחודש ÷ {computed.monthOverhead.fridaysInMonth} ימי שישי ={' '}
+                          <strong className="text-indigo-900">{formatILS(computed.monthOverhead.perFridayShare)} לשישי</strong> → נטו מוערך לשישי:{' '}
+                          <strong className={computed.monthOverhead.estimatedFridayNetAfterOverhead >= 0 ? 'text-emerald-700' : 'text-red-600'}>
+                            {formatILS(computed.monthOverhead.estimatedFridayNetAfterOverhead)}
+                          </strong>
+                        </div>
+                        {computed.monthOverhead.hasLargeExpense && (
+                          <div className="text-[10px] text-slate-600">
+                            בפריסה ל-3 חודשים: <strong>{formatILS(computed.monthOverhead.spread3Months)}</strong> לחודש | לחצי שנה:{' '}
+                            <strong>{formatILS(computed.monthOverhead.spread6Months)}</strong> לחודש
+                          </div>
+                        )}
+                      </div>
+                      <div className="space-y-1 max-h-36 overflow-y-auto">
+                        {computed.monthOverhead.transactions.map((tx) => (
+                          <div key={tx.id} className="flex items-center justify-between gap-2 bg-white/80 px-2 py-1 rounded-lg border border-indigo-100">
+                            <span className="truncate font-bold text-slate-800">
+                              {tx.recurring_expense_template_id ? '🔄 ' : ''}{tx.category}
+                              <span className="text-[10px] text-slate-400 font-normal"> · {tx.date}</span>
+                            </span>
+                            <span className="font-extrabold text-red-700 shrink-0">{formatILS(tx.amount)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )
         ) : subView === 'cash' ? (

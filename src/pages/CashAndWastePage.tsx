@@ -1693,8 +1693,8 @@ export function CashAndWastePage() {
       inventoryEnteredByProduct,
       leftoverByProduct: ops.leftoverQty || {},
       wasteByProduct,
-      fixedExpenses: activeRecurringTotal,
-      oneTimeExpenses: oneTimeTotal,
+      fixedExpenses: 0,
+      oneTimeExpenses: 0,
     });
 
     return {
