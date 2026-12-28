@@ -3661,8 +3661,13 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       }
     }
     if (paid_amount > 0) {
+      const incClosing = Boolean(body.included_in_stall_closing);
+      const closingDt = incClosing
+        ? String(body.stall_closing_date || friday_date || '').slice(0, 10) || null
+        : null;
       db.transactions.push({
         id: db.nextIds.transactions++,
+        uid: generateUniqueId('pay'),
         date: new Date().toISOString().slice(0, 10),
         friday_date,
         type: 'income',
@@ -3675,7 +3680,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         payment_method,
         amount: paid_amount,
         user_id,
+        ...(user_id && userMap.get(user_id)?.uid ? { customer_uid: userMap.get(user_id)!.uid } : {}),
+        order_id: orderId,
         notes: `הזמנה #${orderId} — ${recipient_name}`,
+        ...(body.payment_reference ? { reference: String(body.payment_reference).trim() } : {}),
+        ...(body.payment_proof_image ? { payment_proof_image: String(body.payment_proof_image) } : {}),
+        ...(incClosing ? { included_in_stall_closing: true, stall_closing_date: closingDt } : {}),
       });
     }
 
@@ -3820,10 +3830,23 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         ord.payment_reference = body.payment_reference ? String(body.payment_reference).trim() : null;
       }
       if (body.included_in_stall_closing !== undefined) {
-        ord.included_in_stall_closing = Boolean(body.included_in_stall_closing);
-        ord.stall_closing_date = body.included_in_stall_closing
+        const nextInc = Boolean(body.included_in_stall_closing);
+        const nextCloseDt = nextInc
           ? String(body.stall_closing_date || ord.friday_date || '').slice(0, 10) || null
           : null;
+        ord.included_in_stall_closing = nextInc;
+        ord.stall_closing_date = nextCloseDt;
+        // סנכרון הדגל גם על תנועות תשלום קיימות המקושרות להזמנה זו (כולל בהזמנה שכבר שולמה)
+        for (const tx of db.transactions) {
+          if (
+            tx.type === 'income' &&
+            (tx.order_id === ord.id ||
+              (tx.user_id === ord.user_id && String(tx.notes || '').includes(`הזמנה #${oid}`)))
+          ) {
+            tx.included_in_stall_closing = nextInc;
+            tx.stall_closing_date = nextCloseDt;
+          }
+        }
       }
       if (body.paid_amount !== undefined) {
         const nextPaid = Math.max(0, Number(body.paid_amount));
@@ -3896,6 +3919,30 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       if (body.allow_late_override !== undefined) ord.allow_late_override = Boolean(body.allow_late_override);
       if (body.whatsapp_sent_at !== undefined) {
         ord.whatsapp_sent_at = body.whatsapp_sent_at ? String(body.whatsapp_sent_at) : null;
+      }
+      if (body.payment_proof_image !== undefined) {
+        ord.payment_proof_image = body.payment_proof_image ? String(body.payment_proof_image) : null;
+      }
+      if (body.payment_reference !== undefined) {
+        ord.payment_reference = body.payment_reference ? String(body.payment_reference).trim() : null;
+      }
+      if (body.included_in_stall_closing !== undefined) {
+        const nextInc = Boolean(body.included_in_stall_closing);
+        const nextCloseDt = nextInc
+          ? String(body.stall_closing_date || ord.friday_date || '').slice(0, 10) || null
+          : null;
+        ord.included_in_stall_closing = nextInc;
+        ord.stall_closing_date = nextCloseDt;
+        for (const tx of db.transactions) {
+          if (
+            tx.type === 'income' &&
+            (tx.order_id === ord.id ||
+              (tx.user_id === ord.user_id && String(tx.notes || '').includes(`הזמנה #${oid}`)))
+          ) {
+            tx.included_in_stall_closing = nextInc;
+            tx.stall_closing_date = nextCloseDt;
+          }
+        }
       }
       if (body.order_type === 'customer' || body.order_type === 'special') {
         ord.order_type = body.order_type;
@@ -4016,8 +4063,17 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
           }
           if (paidDiff > 0) {
             const pm: PaymentMethod = normalizePM(body.payment_method, 'cash');
+            const incClosing = Boolean(
+              body.included_in_stall_closing !== undefined
+                ? body.included_in_stall_closing
+                : ord.included_in_stall_closing
+            );
+            const closingDt = incClosing
+              ? String(body.stall_closing_date || ord.stall_closing_date || ord.friday_date || '').slice(0, 10) || null
+              : null;
             db.transactions.push({
               id: db.nextIds.transactions++,
+              uid: generateUniqueId('pay'),
               date: new Date().toISOString().slice(0, 10),
               friday_date: ord.friday_date,
               type: 'income',
@@ -4025,7 +4081,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
               payment_method: pm,
               amount: paidDiff,
               user_id: ord.user_id,
+              ...(ord.customer_uid ? { customer_uid: ord.customer_uid } : {}),
+              order_id: ord.id,
               notes: `עדכון תשלום להזמנה #${oid} — ${ord.recipient_name}`,
+              ...(body.payment_reference ? { reference: String(body.payment_reference).trim() } : {}),
+              ...(body.payment_proof_image ? { payment_proof_image: String(body.payment_proof_image) } : {}),
+              ...(incClosing ? { included_in_stall_closing: true, stall_closing_date: closingDt } : {}),
             });
           }
         }
@@ -4743,6 +4804,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     }
     if (body.payment_proof_image !== undefined) {
       tx.payment_proof_image = body.payment_proof_image ? String(body.payment_proof_image) : null;
+    }
+    if (body.included_in_stall_closing !== undefined) {
+      tx.included_in_stall_closing = Boolean(body.included_in_stall_closing);
+      tx.stall_closing_date = body.included_in_stall_closing
+        ? String(body.stall_closing_date || tx.friday_date || tx.date || '').slice(0, 10) || null
+        : null;
     }
     tx.edit_history = history;
 
