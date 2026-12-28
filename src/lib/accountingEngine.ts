@@ -623,11 +623,29 @@ export function resolveOrderLedgerCoverage(params: {
 export interface FridayPnLResult {
   totalRevenue: number;
   preOrdersRevenue: number;
+  /** הזמנות לקוחות פרטיים שסופקו באותו שישי (אחרי הנחות/סבסוד) */
+  privateOrdersRevenue: number;
+  privateOrdersPaid: number;
+  privateOrdersOpen: number;
+  /** קונים מזדמנים (דוכן חופשי): קופה גולמית, קיזוז כלול בסגירה, ונטו */
+  walkInGrossRevenue: number;
+  includedInClosingOffset: number;
+  walkInNetRevenue: number;
+  /** סיטונאים ומשלמים מרוכזים — שווי ההזמנות שסופקו בשישי זה בלבד */
+  wholesaleOrdersRevenue: number;
+  wholesaleOrdersPaid: number;
+  wholesaleOrdersOpen: number;
   ledgerNonCashPaymentsForFriday: number;
   soldCogs: number;
   wasteCogs: number;
+  /** עלות משיכת מאפייה כוללת לשישי זה (soldCogs + wasteCogs) */
+  bakeryPickupCost: number;
   fixedExpenses: number;
   oneTimeExpenses: number;
+  /** הוצאות תפעול ישירות שתועדו ביומן התנועות לשישי זה (ללא תשלומים למאפייה) */
+  directOperatingTxExpenses: number;
+  /** סך כל ההוצאות האמיתיות של אותו שישי */
+  totalExpenses: number;
   netProfit: number;
   openReceivables: number;
   cogsSource: 'inventory' | 'orders_fallback';
@@ -777,9 +795,23 @@ export function computeFridayPnL(params: {
       .reduce((s, t) => s + (Number(t.amount) || 0), 0)
   );
 
-  // הכנסות מהזמנות מראש (כלל ההזמנות הפעילות של אותו friday_date — פרטי + ספק + מיוחדות + מסובסדות)
-  // ויתרות פתוחות של כלל ההזמנות המחויבות (ללא ספירה כפולה של ביט שכבר שויך להזמנות מראש)
-  let preOrdersRevenue = 0;
+  // הכנסות מהזמנות מראש (כלל ההזמנות הפעילות של אותו friday_date — מפוצל לפרטי מול סיטונאים/משלמים מרוכזים)
+  // החרגה מחייבת: גביית חובות משבועות קודמים ומקדמות/יתרות זכות בכרטסת אינן נכנסות להכנסות השישי
+  const userById = new Map(users.map((u) => [Number(u.id), u]));
+  const isWholesaleOrder = (o: Order): boolean => {
+    if (o.order_type === 'supplier') return true;
+    if (o.payer_id != null) return true;
+    const u = o.user_id != null ? userById.get(Number(o.user_id)) : undefined;
+    if (!u) return false;
+    return u.role === 'supplier' || u.customer_type === 'supplier' || u.default_pricing_mode === 'cost';
+  };
+
+  let privateOrdersRevenue = 0;
+  let privateOrdersPaid = 0;
+  let privateOrdersOpen = 0;
+  let wholesaleOrdersRevenue = 0;
+  let wholesaleOrdersPaid = 0;
+  let wholesaleOrdersOpen = 0;
   let openReceivables = 0;
   for (const o of weekOrders) {
     const paidOverride =
@@ -793,15 +825,32 @@ export function computeFridayPnL(params: {
       paidOverride,
       now,
     });
-    preOrdersRevenue += fin.billedAmount;
+    const paidForOrder = round2(Math.min(fin.billedAmount, fin.paidAmount));
+    const openForOrder = round2(Math.max(0, fin.billedAmount - paidForOrder));
+    if (isWholesaleOrder(o)) {
+      wholesaleOrdersRevenue += fin.billedAmount;
+      wholesaleOrdersPaid += paidForOrder;
+      wholesaleOrdersOpen += openForOrder;
+    } else {
+      privateOrdersRevenue += fin.billedAmount;
+      privateOrdersPaid += paidForOrder;
+      privateOrdersOpen += openForOrder;
+    }
     if (fin.isCharged) {
       openReceivables += fin.openBalance;
     }
   }
-  preOrdersRevenue = round2(preOrdersRevenue);
+  privateOrdersRevenue = round2(privateOrdersRevenue);
+  privateOrdersPaid = round2(privateOrdersPaid);
+  privateOrdersOpen = round2(privateOrdersOpen);
+  wholesaleOrdersRevenue = round2(wholesaleOrdersRevenue);
+  wholesaleOrdersPaid = round2(wholesaleOrdersPaid);
+  wholesaleOrdersOpen = round2(wholesaleOrdersOpen);
+  const preOrdersRevenue = round2(privateOrdersRevenue + wholesaleOrdersRevenue);
   openReceivables = round2(openReceivables);
 
   // קיזוז תשלומי הזמנות המסומנים "כלול בסגירת דוכן" מתוך תקבולי הדוכן החופשי של אותו שישי (מונע כפל תקבולים ב-P&L)
+  const walkInGrossRevenue = round2((Number(registerNetCash) || 0) + (Number(walkInDigital) || 0));
   const includedInClosingOffset = round2(
     transactions
       .filter(
@@ -812,24 +861,53 @@ export function computeFridayPnL(params: {
       )
       .reduce((s, t) => s + (Number(t.amount) || 0), 0)
   );
-  const netStallWalkIn = round2(
-    Math.max(0, (Number(registerNetCash) || 0) + (Number(walkInDigital) || 0) - includedInClosingOffset)
-  );
+  const walkInNetRevenue = round2(Math.max(0, walkInGrossRevenue - includedInClosingOffset));
 
-  const totalRevenue = round2(netStallWalkIn + preOrdersRevenue);
+  const totalRevenue = round2(privateOrdersRevenue + walkInNetRevenue + wholesaleOrdersRevenue);
+
+  // הוצאות תפעול ישירות שתועדו לתאריך שישי זה (ללא תשלומי העברה למאפייה — עלות המאפייה נמדדת לפי המשיכה של שישי זה)
+  const directOperatingTxExpenses = round2(
+    transactions
+      .filter((t) => {
+        if (t.type !== 'expense') return false;
+        const effDate = t.friday_date || t.date;
+        if (effDate !== fridayDate) return false;
+        const cat = String(t.category || '');
+        const notes = String(t.notes || '');
+        if (cat.includes('מאפייה') || cat.includes('מאפיה') || notes.includes('[מאפייה]')) {
+          return false;
+        }
+        return true;
+      })
+      .reduce((s, t) => s + (Number(t.amount) || 0), 0)
+  );
 
   const safeFixed = round2(Math.max(0, Number(fixedExpenses) || 0));
   const safeOneTime = round2(Math.max(0, Number(oneTimeExpenses) || 0));
-  const netProfit = round2(totalRevenue - soldCogs - wasteCogs - safeFixed - safeOneTime);
+  const bakeryPickupCost = round2(soldCogs + wasteCogs);
+  const totalExpenses = round2(bakeryPickupCost + safeFixed + safeOneTime + directOperatingTxExpenses);
+  const netProfit = round2(totalRevenue - totalExpenses);
 
   return {
     totalRevenue,
     preOrdersRevenue,
+    privateOrdersRevenue,
+    privateOrdersPaid,
+    privateOrdersOpen,
+    walkInGrossRevenue,
+    includedInClosingOffset,
+    walkInNetRevenue,
+    wholesaleOrdersRevenue,
+    wholesaleOrdersPaid,
+    wholesaleOrdersOpen,
     ledgerNonCashPaymentsForFriday,
     soldCogs,
     wasteCogs,
+    bakeryPickupCost,
     fixedExpenses: safeFixed,
     oneTimeExpenses: safeOneTime,
+    directOperatingTxExpenses,
+    totalExpenses,
     netProfit,
     openReceivables,
     cogsSource,

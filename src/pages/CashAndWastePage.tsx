@@ -1705,7 +1705,7 @@ export function CashAndWastePage() {
       soldCogs: enginePnl.soldCogs,
       weightedWasteCost: enginePnl.wasteCogs,
       activeRecurringTotal: enginePnl.fixedExpenses,
-      oneTimeTotal: enginePnl.oneTimeExpenses,
+      oneTimeTotal: Math.round((enginePnl.oneTimeExpenses + enginePnl.directOperatingTxExpenses) * 100) / 100,
       netProfit: enginePnl.netProfit,
       openReceivables: enginePnl.openReceivables,
     };

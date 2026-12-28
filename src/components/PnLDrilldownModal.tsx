@@ -62,6 +62,7 @@ export interface PnLDrilldownModalProps {
   fridayDate: string;
   onNavigateStep?: (step: 1 | 2 | 3 | 4 | 5) => void;
   onOpenBakeryLedger?: () => void;
+  onShowAllExpenses?: () => void;
   onDataChanged?: () => void | Promise<void>;
 }
 
@@ -83,9 +84,11 @@ export function PnLDrilldownModal({
   fridayDate,
   onNavigateStep,
   onOpenBakeryLedger,
+  onShowAllExpenses,
   onDataChanged,
 }: PnLDrilldownModalProps) {
   const [subView, setSubView] = useState<SubView>(null);
+  const [orderSegmentFilter, setOrderSegmentFilter] = useState<'all' | 'private' | 'wholesale'>('all');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -288,6 +291,15 @@ export function PnLDrilldownModal({
       }
     }
 
+    const userById = new Map(users.map((u) => [Number(u.id), u]));
+    const isWholesaleOrder = (o: Order): boolean => {
+      if (o.order_type === 'supplier') return true;
+      if (o.payer_id != null) return true;
+      const u = o.user_id != null ? userById.get(Number(o.user_id)) : undefined;
+      if (!u) return false;
+      return u.role === 'supplier' || u.customer_type === 'supplier' || u.default_pricing_mode === 'cost';
+    };
+
     const weekOrderDetails = weekOrders.map((o) => {
       const fin = computeOrderFinancials({
         order: o,
@@ -295,7 +307,7 @@ export function PnLDrilldownModal({
         transactions,
         paidOverride: paidByOrder[o.id],
       });
-      return { order: o, fin };
+      return { order: o, fin, segment: isWholesaleOrder(o) ? ('wholesale' as const) : ('private' as const) };
     });
 
     // פירוט מוצר-מוצר של עלות סחורה (תואם 100% ל-pnl.cogsSource)
@@ -334,14 +346,15 @@ export function PnLDrilldownModal({
     const fridayExpenseTxs = transactions.filter(
       (t) =>
         t.type === 'expense' &&
-        (t.friday_date === fridayDate || t.date === fridayDate) &&
+        (t.friday_date || t.date) === fridayDate &&
         !String(t.category || '').includes('מאפייה') &&
         !String(t.category || '').includes('מאפיה') &&
         !String(t.notes || '').includes('[מאפייה]')
     );
 
-    const totalExpenses = round2(
-      pnl.soldCogs + pnl.wasteCogs + pnl.fixedExpenses + pnl.oneTimeExpenses
+    const totalExpenses = pnl.totalExpenses;
+    const directOperatingTotal = round2(
+      pnl.directOperatingTxExpenses + pnl.oneTimeExpenses + pnl.fixedExpenses
     );
 
     return {
@@ -356,6 +369,7 @@ export function PnLDrilldownModal({
       wasteRows,
       fridayExpenseTxs,
       totalExpenses,
+      directOperatingTotal,
     };
   }, [fridayDate, orders, products, users, transactions, ops, register, recurringExpenses]);
 
@@ -629,6 +643,27 @@ export function PnLDrilldownModal({
       maxWidthClass="md:max-w-2xl"
     >
       <div dir="rtl" className="space-y-3 text-xs">
+        {/* תגית תאריך שישי פעיל (ירושת תאריך אוטומטית) + כפתור הצג הכל */}
+        {!subView && (
+          <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-2">
+            <span className="font-extrabold text-amber-950">
+              📅 שישי{' '}
+              {fridayDate.length >= 10
+                ? `${fridayDate.slice(8, 10)}/${fridayDate.slice(5, 7)}/${fridayDate.slice(0, 4)}`
+                : fridayDate}
+            </span>
+            {track === 'expenses' && onShowAllExpenses && (
+              <button
+                type="button"
+                onClick={onShowAllExpenses}
+                className="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 font-extrabold text-[11px]"
+              >
+                הצג הכל
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Breadcrumb + כפתור חזרה ברמה 2 */}
         {subView && (
           <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#E8D5BE]">
@@ -668,120 +703,241 @@ export function PnLDrilldownModal({
         ) : !subView ? (
           /* ===================== רמה 1 ===================== */
           track === 'revenue' ? (
-            <div className="space-y-2 tabular-nums">
+            <div className="space-y-2.5 tabular-nums">
               <div className="rounded-2xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 flex items-center justify-between">
-                <span className="font-extrabold text-emerald-950">סה״כ תקבולים (פדיון כולל)</span>
+                <span className="font-extrabold text-emerald-950">סה״כ הכנסות השישי</span>
                 <span className="text-base font-black text-emerald-800">
                   {formatILS(computed.pnl.totalRevenue)}
                 </span>
               </div>
 
-              {(
-                [
-                  {
-                    key: 'cash' as RevenueSubView,
-                    title: 'מזומן נטו דוכן',
-                    sub: `פתיחה ${formatILS(register.openingTotal)} · סגירה ${formatILS(register.closingTotal)}`,
-                    amount: register.netCashRevenue,
-                  },
-                  {
-                    key: 'bit' as RevenueSubView,
-                    title: 'ביט דוכן חופשי (נטו)',
-                    sub: `${getDigitalEntries('digitalBit').length} שורות · לחץ לפירוט, עריכה או שיוך להזמנה`,
-                    amount: computed.digitalBit,
-                  },
-                  {
-                    key: 'other_digital' as RevenueSubView,
-                    title: 'פייבוקס / העברה בנקאית / אחר',
-                    sub: `פייבוקס ${formatILS(computed.digitalPaybox)} · העברה ${formatILS(computed.digitalTransfer)} · אחר ${formatILS(computed.digitalOther)}`,
-                    amount: computed.otherDigitalTotal,
-                  },
-                  {
-                    key: 'preorder_receipts' as RevenueSubView,
-                    title: 'תקבולים מהזמנות מראש',
-                    sub: `${computed.weekOrderDetails.length} הזמנות בשישי זה · פתוח לגבייה ${formatILS(computed.pnl.openReceivables)}`,
-                    amount: computed.pnl.preOrdersRevenue,
-                  },
-                ] as const
-              ).map((row) => (
-                <button
-                  key={row.key}
-                  type="button"
-                  onClick={() => {
-                    if (row.key === 'bit') setDigField('digitalBit');
-                    if (row.key === 'other_digital') setDigField('digitalPaybox');
-                    setSubView(row.key);
-                  }}
-                  className="w-full text-right px-3.5 py-3 rounded-2xl bg-white hover:bg-[#FFFBF5] border border-[#E8D5BE] flex items-center justify-between gap-2 transition-colors"
-                >
-                  <div className="min-w-0">
-                    <div className="font-extrabold text-sm text-slate-900">{row.title}</div>
-                    <div className="text-[11px] text-slate-500 mt-0.5 truncate">{row.sub}</div>
+              {/* 1. הזמנות לקוחות פרטיים */}
+              <button
+                type="button"
+                onClick={() => {
+                  setOrderSegmentFilter('private');
+                  setSubView('preorder_receipts');
+                }}
+                className="w-full text-right px-3.5 py-3 rounded-2xl bg-white hover:bg-[#FFFBF5] border border-[#E8D5BE] flex items-center justify-between gap-2 transition-colors"
+              >
+                <div className="min-w-0">
+                  <div className="font-extrabold text-sm text-slate-900">
+                    1. הזמנות לקוחות פרטיים (שסופקו בשישי זה)
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <span className="font-black text-sm text-emerald-700">
-                      {formatILS(row.amount)}
+                  <div className="text-[11px] text-slate-600 mt-1 flex items-center gap-2 flex-wrap">
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 font-bold">
+                      שולם: {formatILS(computed.pnl.privateOrdersPaid)}
                     </span>
-                    <ChevronLeft className="w-4 h-4 text-slate-400" />
+                    <span className="text-slate-300">|</span>
+                    <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-900 font-bold">
+                      לגבייה: {formatILS(computed.pnl.privateOrdersOpen)}
+                    </span>
                   </div>
-                </button>
-              ))}
-            </div>
-          ) : (
-            <div className="space-y-2 tabular-nums">
-              <div className="rounded-2xl bg-red-50 border border-red-200 px-3.5 py-2.5 flex items-center justify-between">
-                <span className="font-extrabold text-red-950">סה״כ הוצאות ליום השישי</span>
-                <span className="text-base font-black text-red-700">
-                  -{formatILS(computed.totalExpenses)}
-                </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="font-black text-sm text-emerald-700">
+                    {formatILS(computed.pnl.privateOrdersRevenue)}
+                  </span>
+                  <ChevronLeft className="w-4 h-4 text-slate-400" />
+                </div>
+              </button>
+
+              {/* 2. קונים מזדמנים (דוכן חופשי) */}
+              <div className="rounded-2xl bg-white border border-[#E8D5BE] p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-extrabold text-sm text-slate-900">
+                      2. קונים מזדמנים (דוכן חופשי)
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      סגירת דוכן: {formatILS(computed.pnl.walkInGrossRevenue)}
+                      {computed.pnl.includedInClosingOffset > 0 && (
+                        <span className="text-amber-800 font-bold">
+                          {' '}− קיזוז הזמנות שנספרו בקופה: {formatILS(computed.pnl.includedInClosingOffset)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <span className="font-black text-sm text-emerald-700 shrink-0">
+                    {formatILS(computed.pnl.walkInNetRevenue)}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-[#F3EAE0]">
+                  <button
+                    type="button"
+                    onClick={() => setSubView('cash')}
+                    className="px-2 py-1.5 rounded-xl bg-[#FAF6F0] hover:bg-amber-50 border border-[#E8D5BE] text-right"
+                  >
+                    <div className="text-[10px] font-bold text-slate-500">מזומן דוכן</div>
+                    <div className="font-extrabold text-slate-900">{formatILS(register.netCashRevenue)}</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDigField('digitalBit');
+                      setSubView('bit');
+                    }}
+                    className="px-2 py-1.5 rounded-xl bg-[#FAF6F0] hover:bg-amber-50 border border-[#E8D5BE] text-right"
+                  >
+                    <div className="text-[10px] font-bold text-slate-500">ביט דוכן</div>
+                    <div className="font-extrabold text-slate-900">{formatILS(computed.digitalBit)}</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDigField('digitalPaybox');
+                      setSubView('other_digital');
+                    }}
+                    className="px-2 py-1.5 rounded-xl bg-[#FAF6F0] hover:bg-amber-50 border border-[#E8D5BE] text-right"
+                  >
+                    <div className="text-[10px] font-bold text-slate-500">פייבוקס/העברה</div>
+                    <div className="font-extrabold text-slate-900">{formatILS(computed.otherDigitalTotal)}</div>
+                  </button>
+                </div>
               </div>
 
-              {(
-                [
-                  {
-                    key: 'bakery_cogs' as ExpenseSubView,
-                    title: 'רכש מאפייה (עלות סחורה)',
-                    sub: `${computed.cogsRows.length} מוצרים · מקור: ${computed.pnl.cogsSource === 'inventory' ? 'מלאי נכנס' : 'הזמנות השישי'}`,
-                    amount: computed.pnl.soldCogs,
-                  },
-                  {
-                    key: 'waste' as ExpenseSubView,
-                    title: 'פחת (עלות סחורה שנזרקה/נותרה)',
-                    sub: `${computed.wasteRows.length} מוצרים עם שארית/פחת`,
-                    amount: computed.pnl.wasteCogs,
-                  },
-                  {
-                    key: 'fixed_expenses' as ExpenseSubView,
-                    title: 'הוצאות קבועות ותפעוליות',
-                    sub: `${recurringExpenses.filter((e) => e.isActive).length} הוצאות פעילות לשישי`,
-                    amount: computed.pnl.fixedExpenses,
-                  },
-                  {
-                    key: 'other_expenses' as ExpenseSubView,
-                    title: 'הוצאות נוספות / אחרות',
-                    sub: `${(ops.oneTimeExpenses || []).length + computed.fridayExpenseTxs.length} שורות הוצאה`,
-                    amount: computed.pnl.oneTimeExpenses,
-                  },
-                ] as const
-              ).map((row) => (
+              {/* 3. סיטונאים ומשלמים מרוכזים */}
+              <button
+                type="button"
+                onClick={() => {
+                  setOrderSegmentFilter('wholesale');
+                  setSubView('preorder_receipts');
+                }}
+                className="w-full text-right px-3.5 py-3 rounded-2xl bg-white hover:bg-[#FFFBF5] border border-[#E8D5BE] flex items-center justify-between gap-2 transition-colors"
+              >
+                <div className="min-w-0">
+                  <div className="font-extrabold text-sm text-slate-900">
+                    3. סיטונאים ומשלמים מרוכזים
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    שווי הזמנות שסופקו בשישי זה בלבד · ללא מקדמות/העברות מרוכזות
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="font-black text-sm text-emerald-700">
+                    {formatILS(computed.pnl.wholesaleOrdersRevenue)}
+                  </span>
+                  <ChevronLeft className="w-4 h-4 text-slate-400" />
+                </div>
+              </button>
+
+              <div className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
+                גביית חובות משבועות קודמים ומקדמות/יתרות זכות בכרטסת אינן נכללות בהכנסות השישי (מופיעות בכרטסת ובתזרים בלבד).
+              </div>
+
+              <div className="rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] px-3.5 py-2 flex items-center justify-between text-xs font-extrabold">
+                <span className="text-slate-700">רווח נקי לשישי (הכנסות − הוצאות)</span>
+                <span className={computed.pnl.netProfit >= 0 ? 'text-emerald-800' : 'text-red-700'}>
+                  {formatILS(computed.pnl.netProfit)}
+                </span>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2.5 tabular-nums">
+              <div className="rounded-2xl bg-red-50 border border-red-200 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                <span className="font-extrabold text-red-950">סה״כ הוצאות השישי</span>
+                <div className="flex items-center gap-2">
+                  <span className="text-base font-black text-red-700">
+                    -{formatILS(computed.totalExpenses)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSubView('other_expenses');
+                      setShowAddExpenseForm(true);
+                      setEditingExpenseTarget(null);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white text-[11px] font-extrabold"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>+ תעד הוצאה חדשה</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* 1. עלות משיכת מאפייה של שישי זה */}
+              <div className="rounded-2xl bg-white border border-[#E8D5BE] p-3.5 space-y-2">
                 <button
-                  key={row.key}
                   type="button"
-                  onClick={() => setSubView(row.key)}
-                  className="w-full text-right px-3.5 py-3 rounded-2xl bg-white hover:bg-[#FFFBF5] border border-[#E8D5BE] flex items-center justify-between gap-2 transition-colors"
+                  onClick={() => setSubView('bakery_cogs')}
+                  className="w-full text-right flex items-center justify-between gap-2"
                 >
                   <div className="min-w-0">
-                    <div className="font-extrabold text-sm text-slate-900">{row.title}</div>
-                    <div className="text-[11px] text-slate-500 mt-0.5 truncate">{row.sub}</div>
+                    <div className="font-extrabold text-sm text-slate-900">
+                      1. עלות משיכת מאפייה של שישי זה
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      {computed.cogsRows.length} מוצרים · לפי משיכת השישי ({computed.pnl.cogsSource === 'inventory' ? 'מלאי נכנס' : 'הזמנות השישי'}) ולא לפי מועד התשלום
+                    </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <span className="font-black text-sm text-red-700">
-                      -{formatILS(row.amount)}
+                      -{formatILS(computed.pnl.bakeryPickupCost)}
                     </span>
                     <ChevronLeft className="w-4 h-4 text-slate-400" />
                   </div>
                 </button>
-              ))}
+                {computed.pnl.wasteCogs > 0 && (
+                  <div className="pt-1.5 border-t border-[#F3EAE0] flex items-center justify-between text-[11px]">
+                    <span className="text-slate-600">
+                      מתוכם סחורה שנמכרה: <strong>{formatILS(computed.pnl.soldCogs)}</strong> · פחת: <strong>{formatILS(computed.pnl.wasteCogs)}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSubView('waste')}
+                      className="text-[#C85A17] font-extrabold hover:underline"
+                    >
+                      פירוט פחת ‹
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* 2. הוצאות תפעול ישירות של שישי זה */}
+              <div className="rounded-2xl bg-white border border-[#E8D5BE] p-3.5 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setSubView('other_expenses')}
+                  className="w-full text-right flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="font-extrabold text-sm text-slate-900">
+                      2. הוצאות תפעול ישירות של שישי זה
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      דלק, עובד, אריזות, שוטף ({computed.fridayExpenseTxs.length + (ops.oneTimeExpenses || []).length} רשומות)
+                      {computed.pnl.fixedExpenses > 0 && ` + קבועות שבועיות (${formatILS(computed.pnl.fixedExpenses)})`}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="font-black text-sm text-red-700">
+                      -{formatILS(computed.directOperatingTotal)}
+                    </span>
+                    <ChevronLeft className="w-4 h-4 text-slate-400" />
+                  </div>
+                </button>
+                {computed.pnl.fixedExpenses > 0 && (
+                  <div className="pt-1.5 border-t border-[#F3EAE0] flex items-center justify-between text-[11px]">
+                    <span className="text-slate-600">
+                      ישירות: <strong>{formatILS(round2(computed.pnl.directOperatingTxExpenses + computed.pnl.oneTimeExpenses))}</strong> · קבועות שבועיות: <strong>{formatILS(computed.pnl.fixedExpenses)}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSubView('fixed_expenses')}
+                      className="text-[#C85A17] font-extrabold hover:underline"
+                    >
+                      ערוך קבועות ‹
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] px-3.5 py-2 flex items-center justify-between text-xs font-extrabold">
+                <span className="text-slate-700">רווח נקי לשישי (הכנסות − הוצאות)</span>
+                <span className={computed.pnl.netProfit >= 0 ? 'text-emerald-800' : 'text-red-700'}>
+                  {formatILS(computed.pnl.netProfit)}
+                </span>
+              </div>
             </div>
           )
         ) : subView === 'cash' ? (
@@ -1027,11 +1183,37 @@ export function PnLDrilldownModal({
         ) : subView === 'preorder_receipts' ? (
           /* ===================== רמה 2: תקבולים מהזמנות מראש ===================== */
           <div className="space-y-2.5 tabular-nums">
+            <div className="flex items-center gap-1.5">
+              {(
+                [
+                  { key: 'all', label: 'הכל' },
+                  { key: 'private', label: 'לקוחות פרטיים' },
+                  { key: 'wholesale', label: 'סיטונאים ומרוכזים' },
+                ] as const
+              ).map((seg) => (
+                <button
+                  key={seg.key}
+                  type="button"
+                  onClick={() => setOrderSegmentFilter(seg.key)}
+                  className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold border transition-colors ${
+                    orderSegmentFilter === seg.key
+                      ? 'bg-[#1E242B] text-white border-[#1E242B]'
+                      : 'bg-white text-slate-700 border-[#E8D5BE] hover:bg-[#FAF6F0]'
+                  }`}
+                >
+                  {seg.label}
+                </button>
+              ))}
+            </div>
             <div className="rounded-2xl border border-[#E8D5BE] bg-white divide-y divide-[#F1E6D8] max-h-[50vh] overflow-y-auto">
-              {computed.weekOrderDetails.length === 0 ? (
-                <div className="p-4 text-center text-slate-400">אין הזמנות לשישי זה.</div>
+              {computed.weekOrderDetails.filter(
+                (item) => orderSegmentFilter === 'all' || item.segment === orderSegmentFilter
+              ).length === 0 ? (
+                <div className="p-4 text-center text-slate-400">אין הזמנות בקטגוריה זו לשישי זה.</div>
               ) : (
-                computed.weekOrderDetails.map(({ order, fin }) => (
+                computed.weekOrderDetails
+                  .filter((item) => orderSegmentFilter === 'all' || item.segment === orderSegmentFilter)
+                  .map(({ order, fin }) => (
                   <div
                     key={order.id}
                     className="px-3.5 py-2.5 flex items-center justify-between gap-2 hover:bg-[#FFFBF5]"

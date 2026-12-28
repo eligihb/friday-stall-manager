@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, Trash2, Filter, History } from 'lucide-react';
 import { BottomSheet } from './BottomSheet';
 import { PaymentProofUpload, PaymentProofViewerButton } from './PaymentProofUpload';
@@ -28,14 +28,14 @@ export function ExpensesLedgerModal({
   onChanged,
 }: ExpensesLedgerModalProps) {
   const { user: currentUser } = useAuth();
-  const [fromDate, setFromDate] = useState('');
-  const [toDate, setToDate] = useState('');
+  const [fromDate, setFromDate] = useState(defaultFridayDate || '');
+  const [toDate, setToDate] = useState(defaultFridayDate || '');
   const [methodFilter, setMethodFilter] = useState<string>('all');
   const [showAddForm, setShowAddForm] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Transaction | null>(null);
   const [auditLogOpen, setAuditLogOpen] = useState(false);
 
-  const [date, setDate] = useState(() => toLocalISODate(new Date()));
+  const [date, setDate] = useState(() => defaultFridayDate || toLocalISODate(new Date()));
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('transfer');
   const [amount, setAmount] = useState('');
   const [category, setCategory] = useState('');
@@ -47,16 +47,37 @@ export function ExpensesLedgerModal({
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [error, setError] = useState('');
 
+  // ירושת תאריך אוטומטית (Active Friday Context) בכל פתיחה של המודאל
+  useEffect(() => {
+    if (!open) return;
+    if (defaultFridayDate) {
+      setFromDate(defaultFridayDate);
+      setToDate(defaultFridayDate);
+      setDate(defaultFridayDate);
+    } else {
+      setFromDate('');
+      setToDate('');
+      setDate(toLocalISODate(new Date()));
+    }
+  }, [open, defaultFridayDate]);
+
+  const isFilteredToSingleFriday = Boolean(fromDate && toDate && fromDate === toDate);
+  const activeFridayDisplay =
+    isFilteredToSingleFriday && fromDate.length >= 10
+      ? `${fromDate.slice(8, 10)}/${fromDate.slice(5, 7)}/${fromDate.slice(0, 4)}`
+      : '';
+
   const expenses = useMemo(() => {
     return transactions
       .filter((t) => t.type === 'expense')
       .filter((t) => {
-        if (fromDate && t.date < fromDate) return false;
-        if (toDate && t.date > toDate) return false;
+        const effDate = t.friday_date || t.date;
+        if (fromDate && effDate < fromDate) return false;
+        if (toDate && effDate > toDate) return false;
         if (methodFilter !== 'all' && t.payment_method !== methodFilter) return false;
         return true;
       })
-      .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
+      .sort((a, b) => (b.friday_date || b.date).localeCompare(a.friday_date || a.date) || b.id - a.id);
   }, [transactions, fromDate, toDate, methodFilter]);
 
   const totalSum = useMemo(
@@ -82,7 +103,7 @@ export function ExpensesLedgerModal({
         method: 'POST',
         body: JSON.stringify({
           date,
-          friday_date: defaultFridayDate || null,
+          friday_date: isFilteredToSingleFriday ? fromDate : defaultFridayDate || date || null,
           type: 'expense',
           category: category.trim(),
           payment_method: paymentMethod,
@@ -140,6 +161,25 @@ export function ExpensesLedgerModal({
       maxWidthClass="md:max-w-2xl"
     >
       <div dir="rtl" className="space-y-4 text-xs">
+        {/* תגית תאריך שישי פעיל + כפתור הצג הכל */}
+        {isFilteredToSingleFriday && (
+          <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-2">
+            <span className="font-extrabold text-amber-950">
+              📅 שישי {activeFridayDisplay}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setFromDate('');
+                setToDate('');
+              }}
+              className="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 font-extrabold text-[11px]"
+            >
+              הצג הכל
+            </button>
+          </div>
+        )}
+
         {error && (
           <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 font-bold">
             {error}
@@ -164,13 +204,19 @@ export function ExpensesLedgerModal({
             <button
               type="button"
               onClick={() => {
-                setShowAddForm((v) => !v);
+                setShowAddForm((v) => {
+                  const next = !v;
+                  if (next && (isFilteredToSingleFriday || defaultFridayDate)) {
+                    setDate(isFilteredToSingleFriday ? fromDate : (defaultFridayDate || toLocalISODate(new Date())));
+                  }
+                  return next;
+                });
                 setSaved(false);
               }}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white font-extrabold"
             >
               <Plus className="w-4 h-4" />
-              <span>{showAddForm ? 'סגור טופס' : 'תעד הוצאה חדשה'}</span>
+              <span>{showAddForm ? 'סגור טופס' : '+ תעד הוצאה חדשה'}</span>
             </button>
           </div>
         </div>

@@ -40,8 +40,13 @@ import {
 import { useFriday } from '../context/FridayContext';
 import { useContactDrawer } from '../context/ContactDrawerContext';
 import { loadAllCashRegisters } from '../lib/cashRegisterStore';
-import { loadStallOpsState } from '../lib/stallOpsStore';
-import { computeRecurringExpensesForRange, loadFridayOps } from '../lib/stallOpsStore';
+import {
+  computeRecurringExpensesForRange,
+  getDefaultWastePercentage,
+  loadFridayOps,
+  loadRecurringWeeklyExpenses,
+  loadStallOpsState,
+} from '../lib/stallOpsStore';
 import { computeFridayPnL } from '../lib/accountingEngine';
 import type { AdminProduct, FixedExpense, Order, PaymentMethod, Transaction, User, WasteLogResponse } from '../types';
 
@@ -155,7 +160,22 @@ export function FinancePage() {
   const [deleteFixedId, setDeleteFixedId] = useState<number | null>(null);
   const [bakeryLedgerOpen, setBakeryLedgerOpen] = useState(false);
   const [expensesLedgerOpen, setExpensesLedgerOpen] = useState(false);
+  const [expensesLedgerFriday, setExpensesLedgerFriday] = useState<string | undefined>(undefined);
   const [pnlDrilldownTrack, setPnlDrilldownTrack] = useState<PnLDrilldownTrack | null>(null);
+  const [drilldownFriday, setDrilldownFriday] = useState<string>(globalFriday || getNextFridayISO());
+
+  const activeFridayDate =
+    periodSel.mode === 'friday' ? periodSel.fridayDate : globalFriday || getNextFridayISO();
+
+  const openFridayDrilldown = (track: PnLDrilldownTrack, targetFriday?: string) => {
+    setDrilldownFriday(targetFriday || activeFridayDate);
+    setPnlDrilldownTrack(track);
+  };
+
+  const openExpensesLedger = (targetFriday?: string) => {
+    setExpensesLedgerFriday(targetFriday);
+    setExpensesLedgerOpen(true);
+  };
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -274,17 +294,19 @@ export function FinancePage() {
           o.status !== 'awaiting_approval'
       );
 
+      const isSingleFriday = from === to;
+      const recurringWeeklyList = loadRecurringWeeklyExpenses();
+
       // איחוד כל תאריכי השישי בטווח והרצת מנוע computeFridayPnL היחיד לכל שישי
       const fridaySet = new Set<string>();
+      if (isSingleFriday && from) fridaySet.add(from);
       for (const o of validOrders) if (o.friday_date) fridaySet.add(o.friday_date);
       for (const fDate of Object.keys(cashRegisters)) if (inRange(fDate)) fridaySet.add(fDate);
       const rangeTx = transactions.filter((t) => inRange(t.friday_date || t.date));
       for (const t of rangeTx) if (t.friday_date && inRange(t.friday_date)) fridaySet.add(t.friday_date);
 
       let revenueAcc = 0;
-      let soldCogsAcc = 0;
-      let wasteAcc = 0;
-      let oneTimeAcc = 0;
+      let fridayExpensesAcc = 0;
 
       for (const fDate of fridaySet) {
         const reg = cashRegisters[fDate];
@@ -299,6 +321,22 @@ export function FinancePage() {
           const n = Math.max(0, Number(qty) || 0);
           if (n > 0) invEntered[Number(pid)] = n;
         }
+        const wasteByProduct: Record<number, number> = {};
+        for (const p of products) {
+          const leftover = Math.max(0, Number(ops.leftoverQty?.[p.id]) || 0);
+          if (leftover <= 0) continue;
+          const wUnits = Math.round(leftover * (getDefaultWastePercentage(p.name) / 100) * 100) / 100;
+          if (wUnits > 0) wasteByProduct[p.id] = wUnits;
+        }
+        const activeRecurringForDay = Math.round(
+          recurringWeeklyList
+            .filter((e) => e.isActive)
+            .reduce((s, e) => {
+              const ov = ops.recurringExpenseOverrides?.[e.id];
+              const hasOv = ov !== undefined && ov !== null && !Number.isNaN(Number(ov));
+              return s + (hasOv ? Number(ov) : Number(e.amount) || 0);
+            }, 0) * 100
+        ) / 100;
         const oneTimeForDay = (ops.oneTimeExpenses || []).reduce(
           (s, e) => s + (Number(e.amount) || 0),
           0
@@ -313,49 +351,66 @@ export function FinancePage() {
           walkInDigital,
           inventoryEnteredByProduct: invEntered,
           leftoverByProduct: ops.leftoverQty || {},
-          wasteByProduct: {},
-          fixedExpenses: 0,
+          wasteByProduct,
+          fixedExpenses: activeRecurringForDay,
           oneTimeExpenses: oneTimeForDay,
         });
         revenueAcc += dayPnl.totalRevenue;
-        soldCogsAcc += dayPnl.soldCogs;
-        oneTimeAcc += dayPnl.oneTimeExpenses;
-        wasteAcc += wasteByFriday[fDate] || 0;
+        fridayExpensesAcc += dayPnl.totalExpenses;
       }
 
-      // הכנסות כלליות בטווח שאינן משויכות להזמנה/לקוח/שישי (מונע ספירה כפולה מעל preOrdersRevenue)
-      const generalNonFridayIncome = rangeTx
-        .filter((t) => t.type === 'income' && !t.friday_date && !t.order_id && !t.user_id)
-        .reduce((s, t) => s + (Number(t.amount) || 0), 0);
+      // בשישי בודד: התאמה מוחלטת 1:1 למנוע computeFridayPnL ולמודאל ה-Drill-Down (ללא רווח מדומה וללא מקדמות)
+      if (isSingleFriday) {
+        const revenue = Math.round(revenueAcc * 100) / 100;
+        const expenses = Math.round(fridayExpensesAcc * 100) / 100;
+        const netProfit = Math.round((revenue - expenses) * 100) / 100;
+        const unitsOrdered = validOrders.reduce(
+          (s, o) => s + (o.items || []).reduce((isum, it) => isum + it.quantity, 0),
+          0
+        );
+        const uniqueCustomers = new Set(
+          validOrders.map((o) => (o.user_id ? `u_${o.user_id}` : `n_${o.recipient_name.trim()}`))
+        ).size;
+        return {
+          revenue,
+          expenses,
+          netProfit,
+          unitsOrdered,
+          uniqueCustomers,
+        };
+      }
 
-      const revenue = Math.round((revenueAcc + generalNonFridayIncome) * 100) / 100;
-
-      const txExpenses = rangeTx
-        .filter((t) => t.type === 'expense')
+      // בטווח רב-שבועי: מוסיפים רק הוצאות תפעוליות שאינן שייכות לשישי שכבר חושב (ולעולם לא תשלומי העברה למאפייה)
+      const extraRangeOperatingTx = rangeTx
+        .filter((t) => {
+          if (t.type !== 'expense') return false;
+          const cat = String(t.category || '');
+          const notes = String(t.notes || '');
+          if (cat.includes('מאפייה') || cat.includes('מאפיה') || notes.includes('[מאפייה]')) {
+            return false;
+          }
+          const effDate = t.friday_date || t.date;
+          return !fridaySet.has(effDate);
+        })
         .reduce((s, t) => s + (Number(t.amount) || 0), 0);
 
       const activeFixed = fixedExpenses.filter((f) => f.is_active);
-      const proratedFixed = activeFixed.reduce(
-        (s, f) => s + f.amount * (f.frequency === 'weekly' ? weeksFactor : monthsFactor),
-        0
-      );
+      const proratedMonthlyFixed = activeFixed
+        .filter((f) => f.frequency === 'monthly')
+        .reduce((s, f) => s + f.amount * monthsFactor, 0);
       const existingFixedNames = new Set(
         activeFixed.map((f) => f.name.trim().toLowerCase())
       );
-      const recurringStallExpenses = computeRecurringExpensesForRange(
-        from,
-        to,
-        existingFixedNames
-      ).total;
+      const recurringFallback =
+        fridaySet.size === 0
+          ? computeRecurringExpensesForRange(from, to, existingFixedNames).total
+          : 0;
+      const wasteExtra = Array.from(fridaySet).length === 0 ? (wasteByFriday[from] || 0) : 0;
 
-      const hasBakeryTx = rangeTx.some(
-        (t) => t.type === 'expense' && t.category.includes('מאפייה')
-      );
-      const effectiveCogs = hasBakeryTx ? 0 : soldCogsAcc;
-
+      const revenue = Math.round(revenueAcc * 100) / 100;
       const expenses =
         Math.round(
-          (effectiveCogs + txExpenses + proratedFixed + recurringStallExpenses + oneTimeAcc + wasteAcc) * 100
+          (fridayExpensesAcc + extraRangeOperatingTx + proratedMonthlyFixed + recurringFallback + wasteExtra) * 100
         ) / 100;
       const netProfit = Math.round((revenue - expenses) * 100) / 100;
 
@@ -415,6 +470,7 @@ export function FinancePage() {
         return {
           label: mLabel,
           fullLabel: `${mLabel} ${y}`,
+          fridayIso: undefined as string | undefined,
           ...mMetrics,
         };
       });
@@ -437,6 +493,7 @@ export function FinancePage() {
       return {
         label: `${dd}/${mm}`,
         fullLabel: formatFridayLabel(fIso),
+        fridayIso: fIso,
         ...m,
       };
     });
@@ -709,7 +766,7 @@ export function FinancePage() {
         </div>
         <button
           type="button"
-          onClick={() => setExpensesLedgerOpen(true)}
+          onClick={() => openExpensesLedger(periodSel.mode === 'friday' ? periodSel.fridayDate : undefined)}
           className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-red-800 font-extrabold text-xs cursor-pointer transition-colors"
         >
           <Wallet className="w-3.5 h-3.5" />
@@ -745,7 +802,7 @@ export function FinancePage() {
         {/* 1. הכנסות (פדיון מכירות) — לחיץ לפירוט ועריכה */}
         <button
           type="button"
-          onClick={() => setPnlDrilldownTrack('revenue')}
+          onClick={() => openFridayDrilldown('revenue')}
           className="text-right bg-white rounded-2xl border border-[#E8D5BE] hover:border-emerald-400 hover:bg-emerald-50/30 p-4 shadow-soft space-y-2 transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between gap-1">
@@ -764,7 +821,7 @@ export function FinancePage() {
         {/* 2. הוצאות (כולל פחת אבוד) — לחיץ לפירוט ועריכה */}
         <button
           type="button"
-          onClick={() => setPnlDrilldownTrack('expenses')}
+          onClick={() => openFridayDrilldown('expenses')}
           className="text-right bg-white rounded-2xl border border-[#E8D5BE] hover:border-red-400 hover:bg-red-50/30 p-4 shadow-soft space-y-2 transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between gap-1">
@@ -780,12 +837,14 @@ export function FinancePage() {
           </div>
         </button>
 
-        {/* 3. רווח נקי בפועל */}
-        <div
-          className={`rounded-2xl border-2 p-4 shadow-soft space-y-2 ${
+        {/* 3. רווח נקי בפועל — לחיץ לפירוט */}
+        <button
+          type="button"
+          onClick={() => openFridayDrilldown('revenue')}
+          className={`text-right rounded-2xl border-2 p-4 shadow-soft space-y-2 cursor-pointer transition-colors ${
             currentMetrics.netProfit >= 0
-              ? 'bg-emerald-50/50 border-emerald-300'
-              : 'bg-red-50/50 border-red-300'
+              ? 'bg-emerald-50/50 border-emerald-300 hover:border-emerald-500'
+              : 'bg-red-50/50 border-red-300 hover:border-red-500'
           }`}
         >
           <div className="flex items-center justify-between gap-1">
@@ -799,10 +858,11 @@ export function FinancePage() {
           >
             {formatILS(currentMetrics.netProfit)}
           </div>
-          <div className="text-[11px] text-slate-500">
-            קודם: {formatILS(prevMetrics.netProfit)}
+          <div className="flex items-center justify-between text-[11px] text-slate-500">
+            <span>קודם: {formatILS(prevMetrics.netProfit)}</span>
+            <span className="font-bold text-slate-700">לפירוט ‹</span>
           </div>
-        </div>
+        </button>
 
         {/* 4. כמות מוצרים שהוזמנו */}
         <div className="bg-white rounded-2xl border border-[#E8D5BE] p-4 shadow-soft space-y-2">
@@ -872,7 +932,7 @@ export function FinancePage() {
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setPnlDrilldownTrack('revenue')}
+                onClick={() => openFridayDrilldown('revenue', activeChartPoint.fridayIso)}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white hover:bg-[#FFF7ED] border border-[#E8D5BE] cursor-pointer transition-colors"
               >
                 <span>הכנסות:</span>
@@ -881,7 +941,7 @@ export function FinancePage() {
               </button>
               <button
                 type="button"
-                onClick={() => setExpensesLedgerOpen(true)}
+                onClick={() => openFridayDrilldown('expenses', activeChartPoint.fridayIso)}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white hover:bg-red-50 border border-red-200 cursor-pointer transition-colors"
               >
                 <span>הוצאות:</span>
@@ -890,7 +950,7 @@ export function FinancePage() {
               </button>
               <button
                 type="button"
-                onClick={() => setPnlDrilldownTrack('revenue')}
+                onClick={() => openFridayDrilldown('revenue', activeChartPoint.fridayIso)}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white hover:bg-emerald-50 border border-emerald-200 cursor-pointer transition-colors"
               >
                 <span>רווח נקי:</span>
@@ -905,7 +965,7 @@ export function FinancePage() {
               </button>
               <button
                 type="button"
-                onClick={() => setPnlDrilldownTrack('revenue')}
+                onClick={() => openFridayDrilldown('revenue', activeChartPoint.fridayIso)}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white hover:bg-slate-50 border border-[#E8D5BE] cursor-pointer transition-colors"
               >
                 <span>מוצרים:</span>
@@ -1453,10 +1513,14 @@ export function FinancePage() {
         open={pnlDrilldownTrack !== null}
         onClose={() => setPnlDrilldownTrack(null)}
         track={pnlDrilldownTrack || 'revenue'}
-        fridayDate={globalFriday}
+        fridayDate={drilldownFriday}
         onOpenBakeryLedger={() => {
           setPnlDrilldownTrack(null);
           setBakeryLedgerOpen(true);
+        }}
+        onShowAllExpenses={() => {
+          setPnlDrilldownTrack(null);
+          openExpensesLedger(undefined);
         }}
         onDataChanged={() => void loadAll()}
       />
@@ -1464,7 +1528,7 @@ export function FinancePage() {
         open={expensesLedgerOpen}
         onClose={() => setExpensesLedgerOpen(false)}
         transactions={transactions}
-        defaultFridayDate={globalFriday}
+        defaultFridayDate={expensesLedgerFriday}
         onChanged={() => void loadAll()}
       />
     </div>
