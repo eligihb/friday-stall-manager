@@ -92,6 +92,12 @@ interface OrderCardProps {
   onPermanentDelete?: (orderId: number, order?: Order) => void | Promise<void>;
   onOpenLedger?: (userId: number) => void;
   accountCreditStatus?: 'paid' | 'debt';
+  /** סטטוס כיסוי מאוחד מול הכרטסת (Single Source of Truth) */
+  ledgerCoverage?: {
+    kind: 'in_ledger_payer' | 'covered_by_ledger' | 'paid' | 'partial' | 'unpaid';
+    label: string;
+    payerLabel?: string;
+  };
 }
 
 export function OrderCard({
@@ -107,6 +113,7 @@ export function OrderCard({
   onPermanentDelete,
   onOpenLedger,
   accountCreditStatus,
+  ledgerCoverage,
 }: OrderCardProps) {
   const { openContactById } = useContactDrawer();
   const { user: currentUser } = useAuth();
@@ -485,7 +492,34 @@ export function OrderCard({
             <div className="font-extrabold text-lg text-slate-900 leading-tight">
               {isCharity || isInactiveOrder ? '₪0.00' : formatILS(effectiveTotal)}
             </div>
-            {!isCharity && !isInactiveOrder ? (
+            {!isInactiveOrder && ledgerCoverage?.kind === 'in_ledger_payer' ? (
+              <div className="flex flex-col items-end gap-1">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const targetUid = order.payer_id || order.user_id;
+                    if (targetUid && onOpenLedger) onOpenLedger(targetUid);
+                  }}
+                  className="inline-block px-2 py-0.5 rounded-full text-[11px] font-extrabold border bg-indigo-50 text-indigo-900 border-indigo-200 hover:bg-indigo-100 transition-colors"
+                >
+                  {ledgerCoverage.label}
+                </button>
+              </div>
+            ) : !isCharity && !isInactiveOrder && ledgerCoverage?.kind === 'covered_by_ledger' ? (
+              <div className="flex flex-col items-end gap-1">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (order.user_id && onOpenLedger) onOpenLedger(order.user_id);
+                  }}
+                  className="inline-block px-2 py-0.5 rounded-full text-[11px] font-extrabold border bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100 transition-colors"
+                >
+                  מכוסה בכרטסת ✓
+                </button>
+              </div>
+            ) : !isCharity && !isInactiveOrder ? (
               <div className="flex flex-col items-end gap-1">
                 <button
                   type="button"

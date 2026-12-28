@@ -440,6 +440,39 @@ export function computeUserLedger(params: {
     openByOrderId[order.id] = round2(remainingByOrderId.get(order.id) ?? 0);
   }
 
+  // אם קיימת יתרת זכות בכרטסת (creditSurplus > 0), היא מכסה אוטומטית גם הזמנות עתידיות/פעילות של אותו לקוח/ספק
+  let surplusForUpcoming = round2(Math.max(0, balance));
+  if (surplusForUpcoming > 0) {
+    const chargedSet = new Set(chargedEntries.map((x) => x.order.id));
+    const upcomingOrders = userOrders
+      .filter(
+        (o) =>
+          !chargedSet.has(o.id) &&
+          !o.is_test_order &&
+          o.status !== 'cancelled' &&
+          o.status !== 'deleted_by_vendor' &&
+          o.status !== 'awaiting_approval'
+      )
+      .sort((a, b) => (a.friday_date || '').localeCompare(b.friday_date || '') || a.id - b.id);
+    for (const o of upcomingOrders) {
+      if (surplusForUpcoming <= 0) break;
+      const fin = computeOrderFinancials({
+        order: o,
+        items: o.items,
+        products,
+        user: targetUser,
+        transactions,
+        priceHistory,
+      });
+      if (fin.billedAmount <= 0) continue;
+      const take = round2(Math.min(surplusForUpcoming, fin.billedAmount));
+      paidByOrderId[o.id] = take;
+      billedByOrderId[o.id] = fin.billedAmount;
+      openByOrderId[o.id] = round2(Math.max(0, fin.billedAmount - take));
+      surplusForUpcoming = round2(Math.max(0, surplusForUpcoming - take));
+    }
+  }
+
   return {
     totalDebit,
     totalCredit,
@@ -448,6 +481,142 @@ export function computeUserLedger(params: {
     paidByOrderId,
     openByOrderId,
     billedByOrderId,
+  };
+}
+
+export type OrderLedgerCoverageKind =
+  | 'in_ledger_payer'
+  | 'covered_by_ledger'
+  | 'paid'
+  | 'partial'
+  | 'unpaid';
+
+export interface OrderLedgerCoverageResult {
+  kind: OrderLedgerCoverageKind;
+  label: string;
+  /** האם להציג בהזמנות "לא שולמו" / כרטיס "לגבייה" */
+  isCollectibleUnpaid: boolean;
+  /** סכום פתוח אמיתי לגבייה עבור ההזמנה */
+  openCollectibleAmount: number;
+  /** סכום משולם/מכוסה אפקטיבי */
+  effectivePaidAmount: number;
+  payerLabel?: string;
+}
+
+/**
+ * זיהוי האם הזמנה שייכת לחשבון כרטסת שוטפת (משלם מרוכז כגון יאיר שרפי — משפחות וכולל),
+ * שההתחשבנות מולו מתבצעת אך ורק בכרטסת ולא בסטטוס תשלום פרטני על כל הזמנה.
+ */
+export function isCentralizedPayerOrder(
+  order: Pick<Order, 'order_type' | 'payer_id' | 'payer_name' | 'recurring_template_id' | 'bundle_id'>,
+  ownerUser?: Pick<User, 'name' | 'customer_type' | 'default_pricing_mode'> | null
+): boolean {
+  if (order.order_type === 'charity') return true;
+  if (order.payer_id != null || Boolean(String(order.payer_name || '').trim())) return true;
+  if (ownerUser?.customer_type === 'vip_regular') return true;
+  if (ownerUser?.default_pricing_mode === 'cost') return true;
+  const nm = String(ownerUser?.name || '').trim();
+  if (/יאיר\s*שרפי|שרפי\s*יאיר/.test(nm)) return true;
+  return false;
+}
+
+/**
+ * מקור אמת יחיד לסטטוס הכיסוי והגבייה של הזמנה אל מול הכרטסת של הלקוח/ספק/משלם.
+ */
+export function resolveOrderLedgerCoverage(params: {
+  order: Pick<
+    Order,
+    | 'id'
+    | 'order_type'
+    | 'status'
+    | 'total_amount'
+    | 'paid_amount'
+    | 'payer_id'
+    | 'payer_name'
+    | 'recurring_template_id'
+    | 'bundle_id'
+    | 'is_test_order'
+  >;
+  ownerUser?: Pick<User, 'name' | 'role' | 'customer_type' | 'default_pricing_mode'> | null;
+  userLedger?: UserLedgerResult | null;
+  effectiveTotal: number;
+}): OrderLedgerCoverageResult {
+  const { order, ownerUser, userLedger, effectiveTotal } = params;
+  const total = round2(Math.max(0, effectiveTotal));
+  const isInactive =
+    Boolean(order.is_test_order) ||
+    order.status === 'cancelled' ||
+    order.status === 'deleted_by_vendor' ||
+    order.status === 'awaiting_approval';
+
+  // 1. משלם כרטסת שוטפת (יאיר שרפי — משפחות / כולל / משלם מרוכז)
+  if (isCentralizedPayerOrder(order, ownerUser)) {
+    const payerName = String(order.payer_name || ownerUser?.name || 'משלם מרוכז').trim();
+    return {
+      kind: 'in_ledger_payer',
+      label: `בכרטסת (${payerName})`,
+      isCollectibleUnpaid: false,
+      openCollectibleAmount: 0,
+      effectivePaidAmount: 0,
+      payerLabel: payerName,
+    };
+  }
+
+  if (isInactive || total <= 0) {
+    return {
+      kind: 'paid',
+      label: 'שולם',
+      isCollectibleUnpaid: false,
+      openCollectibleAmount: 0,
+      effectivePaidAmount: total,
+    };
+  }
+
+  const ledgerPaid = userLedger?.paidByOrderId?.[order.id];
+  const rawPaid = round2(Math.max(0, Number(order.paid_amount) || 0));
+  const effectivePaid = round2(
+    Math.min(total, ledgerPaid !== undefined ? Math.max(ledgerPaid, rawPaid) : rawPaid)
+  );
+
+  // 2. לקוח/ספק ביתרת זכות או מאוזן בכרטסת (למשל נחמה גיאת) — ההזמנה מכוסה אוטומטית מהכרטסת
+  if (userLedger && userLedger.balance >= -0.01) {
+    return {
+      kind: 'covered_by_ledger',
+      label: 'מכוסה בכרטסת ✓',
+      isCollectibleUnpaid: false,
+      openCollectibleAmount: 0,
+      effectivePaidAmount: total,
+    };
+  }
+
+  if (effectivePaid >= total - 0.01) {
+    const coveredViaGeneralTx = ledgerPaid !== undefined && ledgerPaid > rawPaid + 0.01;
+    return {
+      kind: coveredViaGeneralTx ? 'covered_by_ledger' : 'paid',
+      label: coveredViaGeneralTx ? 'מכוסה בכרטסת ✓' : 'שולם',
+      isCollectibleUnpaid: false,
+      openCollectibleAmount: 0,
+      effectivePaidAmount: total,
+    };
+  }
+
+  const openAmt = round2(Math.max(0, total - effectivePaid));
+  if (effectivePaid > 0.01) {
+    return {
+      kind: 'partial',
+      label: 'שולם חלקית',
+      isCollectibleUnpaid: true,
+      openCollectibleAmount: openAmt,
+      effectivePaidAmount: effectivePaid,
+    };
+  }
+
+  return {
+    kind: 'unpaid',
+    label: 'לא שולם',
+    isCollectibleUnpaid: true,
+    openCollectibleAmount: openAmt,
+    effectivePaidAmount: 0,
   };
 }
 

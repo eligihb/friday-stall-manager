@@ -32,7 +32,13 @@ import { QuickAdminOrderModal } from '../components/QuickAdminOrderModal';
 import { BundleOrdersModal, type OrderBundleGroup } from '../components/BundleOrdersModal';
 import { ReportExportBar } from '../components/ReportExportBar';
 import { IconTooltipButton } from '../components/ui/IconTooltipButton';
-import { computeOrderFinancials, computeUserLedger, formatDeliveryDayBadge } from '../lib/accountingEngine';
+import {
+  computeOrderFinancials,
+  computeUserLedger,
+  formatDeliveryDayBadge,
+  resolveOrderLedgerCoverage,
+  type UserLedgerResult,
+} from '../lib/accountingEngine';
 import type {
   AdminProduct,
   BusinessSettings,
@@ -296,6 +302,49 @@ export function CustomerOrdersPage() {
     setQuickAdminOpen(true);
   };
 
+  // מקור אמת יחיד: חישוב כרטסת FIFO וסטטוס כיסוי לכל משתמש/משלם לפני הסינון והסיכומים
+  const { paidByOrderFromLedger, ledgerByUserId, userByIdMap } = useMemo(() => {
+    const paidMap: Record<number, number> = {};
+    const ledgerMap: Record<number, UserLedgerResult> = {};
+    const uMap = new Map<number, User>(allNonAdminUsers.map((u) => [Number(u.id), u]));
+    const uids = new Set<number>();
+    for (const o of allTypesWeekOrders) {
+      const owner = o.payer_id != null ? Number(o.payer_id) : o.user_id != null ? Number(o.user_id) : null;
+      if (owner) uids.add(owner);
+    }
+    const baseOrders = allOrdersForLedger.length > 0 ? allOrdersForLedger : allTypesWeekOrders;
+    for (const uid of uids) {
+      const ledger = computeUserLedger({
+        userId: uid,
+        users: allNonAdminUsers,
+        orders: baseOrders,
+        products,
+        transactions: allTransactions,
+      });
+      ledgerMap[uid] = ledger;
+      for (const [oid, amt] of Object.entries(ledger.paidByOrderId)) {
+        paidMap[Number(oid)] = amt;
+      }
+    }
+    return { paidByOrderFromLedger: paidMap, ledgerByUserId: ledgerMap, userByIdMap: uMap };
+  }, [allTypesWeekOrders, allOrdersForLedger, allNonAdminUsers, products, allTransactions]);
+
+  const getOrderCoverage = useCallback(
+    (o: Order) => {
+      const ownerId = o.payer_id != null ? Number(o.payer_id) : o.user_id != null ? Number(o.user_id) : null;
+      const ownerUser = ownerId ? userByIdMap.get(ownerId) || null : null;
+      const userLedger = ownerId ? ledgerByUserId[ownerId] || null : null;
+      const effTotal = computeEffectiveOrderTotal(o);
+      return resolveOrderLedgerCoverage({
+        order: o,
+        ownerUser,
+        userLedger,
+        effectiveTotal: effTotal,
+      });
+    },
+    [userByIdMap, ledgerByUserId]
+  );
+
   const filteredOrders = useMemo(() => {
     let base =
       quickFilter === 'deleted' ? [...deletedOrders] : [...allTypesWeekOrders];
@@ -314,12 +363,7 @@ export function CustomerOrdersPage() {
       } else if (quickFilter === 'bundles') {
         base = base.filter((o) => Boolean(o.bundle_id || o.recurring_template_id));
       } else if (quickFilter === 'unpaid') {
-        base = base.filter(
-          (o) =>
-            o.status !== 'cancelled' &&
-            o.order_type !== 'charity' &&
-            computeEffectiveOrderTotal(o) > (Number(o.paid_amount) || 0)
-        );
+        base = base.filter((o) => getOrderCoverage(o).isCollectibleUnpaid);
       } else if (quickFilter === 'manual') {
         base = base.filter((o) => o.source !== 'auto' && !isRecurringOrder(o));
       } else if (quickFilter === 'auto') {
@@ -372,6 +416,7 @@ export function CustomerOrdersPage() {
     allTypesWeekOrders,
     statusFilter,
     quickCustSearch,
+    getOrderCoverage,
     allNonAdminUsers,
     sortBy,
   ]);
@@ -1007,33 +1052,9 @@ export function CustomerOrdersPage() {
     setLedgerData(res);
   };
 
-  // הקצאת תשלומי כרטסת (FIFO) לכל הזמנה דרך accountingEngine — משקף מיד תשלומים שנרשמו בכרטסת
-  const paidByOrderFromLedger = useMemo(() => {
-    const map: Record<number, number> = {};
-    const uids = new Set<number>();
-    for (const o of allTypesWeekOrders) {
-      const owner = o.payer_id != null ? Number(o.payer_id) : o.user_id != null ? Number(o.user_id) : null;
-      if (owner) uids.add(owner);
-    }
-    const baseOrders = allOrdersForLedger.length > 0 ? allOrdersForLedger : allTypesWeekOrders;
-    for (const uid of uids) {
-      const ledger = computeUserLedger({
-        userId: uid,
-        users: allNonAdminUsers,
-        orders: baseOrders,
-        products,
-        transactions: allTransactions,
-      });
-      for (const [oid, amt] of Object.entries(ledger.paidByOrderId)) {
-        map[Number(oid)] = amt;
-      }
-    }
-    return map;
-  }, [allTypesWeekOrders, allOrdersForLedger, allNonAdminUsers, products, allTransactions]);
-
   const consolidatedSummary = useMemo(() => {
     const activeVisible = filteredOrders.filter(
-      (o) => o.status !== 'cancelled' && o.status !== 'deleted_by_vendor'
+      (o) => !o.is_test_order && o.status !== 'cancelled' && o.status !== 'deleted_by_vendor'
     );
     const productTotals = new Map<string, number>();
     let totalUnits = 0;
@@ -1047,9 +1068,10 @@ export function CustomerOrdersPage() {
         transactions: allTransactions,
         paidOverride: paidByOrderFromLedger[o.id],
       });
+      const cov = getOrderCoverage(o);
       totalAmount += fin.billedAmount;
-      totalPaid += Math.min(fin.billedAmount, fin.paidAmount);
-      totalOpen += Math.max(0, fin.billedAmount - fin.paidAmount);
+      totalPaid += cov.kind === 'in_ledger_payer' ? 0 : cov.effectivePaidAmount;
+      totalOpen += cov.openCollectibleAmount;
       for (const it of o.items) {
         const qty = Number(it.quantity) || 0;
         totalUnits += qty;
@@ -1067,7 +1089,7 @@ export function CustomerOrdersPage() {
       unpaid: Math.round(totalOpen * 100) / 100,
       productBreakdown,
     };
-  }, [filteredOrders, products, allTransactions, paidByOrderFromLedger]);
+  }, [filteredOrders, products, allTransactions, paidByOrderFromLedger, getOrderCoverage]);
 
   const totals = {
     totalAmount: consolidatedSummary.totalAmount,
@@ -1451,6 +1473,7 @@ export function CustomerOrdersPage() {
                       order={o}
                       bizSettings={bizSettings}
                       showFridayDate={!fridayDate || quickFilter === 'deleted'}
+                      ledgerCoverage={getOrderCoverage(o)}
                       onCycleStatus={handleCycleStatus}
                       onQuickPay={(ord) => setPayOrder(ord)}
                       onEdit={openEditModal}
@@ -1645,8 +1668,9 @@ export function CustomerOrdersPage() {
                 const isChecked = selectedOrderIds.includes(o.id);
                 const effTotal = computeEffectiveOrderTotal(o);
                 const isInactive = o.status === 'cancelled' || o.status === 'deleted_by_vendor';
-                const paidAmt = paidByOrderFromLedger[o.id] ?? (Number(o.paid_amount) || 0);
-                const isFullyPaid = !isInactive && effTotal > 0 && paidAmt >= effTotal - 0.01;
+                const cov = getOrderCoverage(o);
+                const isFullyPaid =
+                  !isInactive && (cov.kind === 'paid' || cov.kind === 'covered_by_ledger');
                 const prog = getOrderProgressMeta(o.status);
                 const recurring = isRecurringOrder(o);
                 const entryTime = formatOrderEntryDateTime(o.created_at, o.updated_at);
@@ -1700,6 +1724,16 @@ export function CustomerOrdersPage() {
                         {o.is_test_order && (
                           <span className="px-1.5 py-0.5 rounded-full bg-fuchsia-100 border border-fuchsia-300 text-fuchsia-900 text-[10px] font-black whitespace-nowrap shrink-0">
                             🧪 בדיקה
+                          </span>
+                        )}
+                        {!isInactive && cov.kind === 'in_ledger_payer' && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-900 text-[10px] font-extrabold whitespace-nowrap shrink-0">
+                            {cov.label}
+                          </span>
+                        )}
+                        {!isInactive && cov.kind === 'covered_by_ledger' && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-300 text-emerald-800 text-[10px] font-extrabold whitespace-nowrap shrink-0">
+                            מכוסה בכרטסת ✓
                           </span>
                         )}
                         {o.delivery_date && o.delivery_date !== o.friday_date && (
@@ -1833,9 +1867,9 @@ export function CustomerOrdersPage() {
               transactions: allTransactions,
               paidOverride: paidByOrderFromLedger[o.id],
             });
-            const rem = Math.max(0, fin.billedAmount - fin.paidAmount);
-            if (summaryModalKind === 'unpaid') return rem > 0.01;
-            if (summaryModalKind === 'paid') return fin.paidAmount > 0.01;
+            const cov = getOrderCoverage(o);
+            if (summaryModalKind === 'unpaid') return cov.isCollectibleUnpaid;
+            if (summaryModalKind === 'paid') return cov.effectivePaidAmount > 0.01;
             return true;
           });
 
