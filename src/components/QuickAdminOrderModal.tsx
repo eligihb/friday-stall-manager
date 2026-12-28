@@ -13,6 +13,7 @@ import {
   RotateCcw,
   MessageSquareText,
   TrendingUp,
+  UserPlus,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatFridayLabel, formatHebrewDate, formatILS, formatShortFriday, getActiveWeekRange } from '../lib/format';
@@ -97,6 +98,8 @@ export function QuickAdminOrderModal({
   const [specialEventLabel, setSpecialEventLabel] = useState('בית כנסת');
   const [customerInput, setCustomerInput] = useState('');
   const [phoneInput, setPhoneInput] = useState('');
+  const [isPhoneFromSelectedCustomer, setIsPhoneFromSelectedCustomer] = useState(false);
+  const [explicitNewCustomer, setExplicitNewCustomer] = useState(false);
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [quantities, setQuantities] = useState<Record<number, number>>({});
@@ -600,6 +603,8 @@ export function QuickAdminOrderModal({
 
       if (!editOrder && keepOpenForNext) {
         resetFormForNext();
+        setIsPhoneFromSelectedCustomer(false);
+        setExplicitNewCustomer(false);
         setModalStep(1);
         setActiveTab('products');
       } else {
@@ -705,7 +710,10 @@ export function QuickAdminOrderModal({
         </div>
 
         {/* אזור תוכן אמצעי נגלל בלבד (flex-1 min-h-0 overflow-y-auto) */}
-        <div className="p-3 sm:p-4 flex-1 min-h-0 overflow-y-auto space-y-3">
+        <div
+          className="p-3 sm:p-4 flex-1 min-h-0 overflow-y-auto space-y-3"
+          style={{ paddingBottom: 'max(2.5rem, env(safe-area-inset-bottom))' }}
+        >
           {error && (
             <div className="px-3.5 py-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold">
               {error}
@@ -998,43 +1006,90 @@ export function QuickAdminOrderModal({
             )}
           </div>
 
-          {/* 2. בחירת לקוח / שם וטלפון (בשלב 1 בלבד) */}
+          {/* 2. בחירת לקוח חכמה + "+ לקוח חדש" (בשלב 1 בלבד — ללא השלמה אוטומטית אגרסיבית) */}
           <div className={`grid grid-cols-1 sm:grid-cols-2 gap-2.5 ${modalStep === 1 ? '' : 'hidden'}`}>
             <div className="relative">
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                שם לקוח / חיפוש מהיר *
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="block text-xs font-bold text-slate-700">
+                  שם לקוח / חיפוש מהיר *
+                </label>
+                {selectedUser ? (
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-900 text-[10px] font-extrabold">
+                    לקוח קיים
+                  </span>
+                ) : explicitNewCustomer && customerInput.trim() ? (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-950 text-[10px] font-extrabold">
+                    לקוח חדש
+                  </span>
+                ) : null}
+              </div>
               <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   ref={nameInputRef}
                   type="text"
+                  name="fsm_order_recipient_query"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck={false}
                   value={customerInput}
                   onChange={(e) => {
-                    setCustomerInput(e.target.value);
-                    setSelectedUser(null);
+                    const nextVal = e.target.value;
+                    setCustomerInput(nextVal);
+                    if (selectedUser) {
+                      setSelectedUser(null);
+                    }
+                    if (isPhoneFromSelectedCustomer) {
+                      setPhoneInput('');
+                      setIsPhoneFromSelectedCustomer(false);
+                    }
+                    setExplicitNewCustomer(false);
                     setShowSuggestions(true);
                   }}
                   onFocus={() => setShowSuggestions(true)}
                   placeholder="הקלד שם או 4 ספרות טלפון..."
-                  className="w-full pr-9 pl-3 py-2.5 rounded-xl border border-[#E8D5BE] bg-white text-sm font-bold focus:border-[#C85A17] focus:outline-none"
+                  className="w-full pr-9 pl-9 py-2.5 rounded-xl border border-[#E8D5BE] bg-white text-sm font-bold focus:border-[#C85A17] focus:outline-none"
                 />
+                {customerInput && (
+                  <button
+                    type="button"
+                    aria-label="נקה שם לקוח"
+                    onClick={() => {
+                      setCustomerInput('');
+                      setSelectedUser(null);
+                      setExplicitNewCustomer(false);
+                      if (isPhoneFromSelectedCustomer) {
+                        setPhoneInput('');
+                        setIsPhoneFromSelectedCustomer(false);
+                      }
+                      setShowSuggestions(false);
+                      nameInputRef.current?.focus();
+                    }}
+                    className="w-6 h-6 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-800 flex items-center justify-center absolute left-2 top-1/2 -translate-y-1/2"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
 
               {selectedUser && (
                 <div className="mt-1 flex items-center justify-between px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800">
-                  <span>נבחר: {selectedUser.name}</span>
+                  <span className="truncate">לקוח קיים: {selectedUser.name}</span>
                   <button
                     type="button"
                     onClick={() => {
                       setSelectedUser(null);
                       setCustomerInput('');
-                      setPhoneInput('');
+                      if (isPhoneFromSelectedCustomer) {
+                        setPhoneInput('');
+                        setIsPhoneFromSelectedCustomer(false);
+                      }
+                      setExplicitNewCustomer(false);
                       nameInputRef.current?.focus();
                     }}
-                    className="text-emerald-700 hover:underline"
+                    className="text-emerald-800 hover:underline whitespace-nowrap shrink-0 font-extrabold"
                   >
-                    שנה
+                    נקה / החלף ×
                   </button>
                 </div>
               )}
@@ -1050,14 +1105,33 @@ export function QuickAdminOrderModal({
                 </button>
               )}
 
-              {showSuggestions && suggestions.length > 0 && (
-                <div className="absolute z-20 mt-1 w-full bg-white rounded-xl border border-[#E8D5BE] shadow-md divide-y divide-[#F3E9DC] max-h-48 overflow-y-auto">
+              {showSuggestions && (customerInput.trim().length > 0 || suggestions.length > 0) && (
+                <div className="absolute z-20 mt-1 w-full bg-white rounded-xl border border-[#E8D5BE] shadow-md divide-y divide-[#F3E9DC] max-h-52 overflow-y-auto">
+                  {customerInput.trim().length > 0 && !selectedUser && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedUser(null);
+                        setExplicitNewCustomer(true);
+                        if (isPhoneFromSelectedCustomer) {
+                          setPhoneInput('');
+                          setIsPhoneFromSelectedCustomer(false);
+                        }
+                        setShowSuggestions(false);
+                      }}
+                      className="w-full px-3 py-2.5 text-right bg-amber-50 hover:bg-amber-100 flex items-center gap-2 text-xs font-black text-amber-950"
+                    >
+                      <UserPlus className="w-4 h-4 text-[#C85A17] shrink-0" />
+                      <span className="truncate">+ לקוח חדש: &quot;{customerInput.trim()}&quot;</span>
+                    </button>
+                  )}
                   {suggestions.map((u) => (
                     <button
                       key={u.id}
                       type="button"
                       onClick={() => {
                         setSelectedUser(u);
+                        setExplicitNewCustomer(false);
                         if (prevPayerIdRef.current !== u.id) {
                           prevPayerIdRef.current = u.id;
                           if (!pricingTouchedRef.current) {
@@ -1066,6 +1140,7 @@ export function QuickAdminOrderModal({
                         }
                         setCustomerInput(u.name);
                         setPhoneInput(u.phone || '');
+                        setIsPhoneFromSelectedCustomer(Boolean(u.phone));
                         setDiscountPercent(String(u.discount_percent ?? 0));
                         setFixedDiscount(String(u.fixed_discount ?? 0));
                         setShowSuggestions(false);
@@ -1087,16 +1162,36 @@ export function QuickAdminOrderModal({
                 טלפון (אופציונלי)
               </label>
               <div className="relative">
-                <Phone className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                <Phone className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="tel"
                   inputMode="tel"
+                  name="fsm_order_contact_digits"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck={false}
                   dir="ltr"
                   value={phoneInput}
-                  onChange={(e) => setPhoneInput(e.target.value)}
+                  onChange={(e) => {
+                    setPhoneInput(e.target.value);
+                    setIsPhoneFromSelectedCustomer(false);
+                  }}
                   placeholder="050-0000000"
-                  className="w-full pr-9 pl-3 py-2.5 rounded-xl border border-[#E8D5BE] bg-white text-sm font-bold text-left tabular-nums focus:border-[#C85A17] focus:outline-none"
+                  className="w-full pr-9 pl-9 py-2.5 rounded-xl border border-[#E8D5BE] bg-white text-sm font-bold text-left tabular-nums focus:border-[#C85A17] focus:outline-none"
                 />
+                {phoneInput && (
+                  <button
+                    type="button"
+                    aria-label="נקה טלפון"
+                    onClick={() => {
+                      setPhoneInput('');
+                      setIsPhoneFromSelectedCustomer(false);
+                    }}
+                    className="w-6 h-6 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-800 flex items-center justify-center absolute left-2 top-1/2 -translate-y-1/2"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -1410,7 +1505,7 @@ export function QuickAdminOrderModal({
             </div>
           )}
 
-          <div className={modalStep === 1 ? '' : 'hidden'}>
+          <div className={modalStep === 1 ? 'space-y-4' : 'hidden'}>
             <input
               type="text"
               value={notes}
@@ -1419,22 +1514,15 @@ export function QuickAdminOrderModal({
                 setJustSaved(false);
               }}
               placeholder="הערה להזמנה (אופציונלי)"
-              className="w-full px-3.5 py-2 rounded-xl border border-[#E8D5BE] bg-white text-xs font-semibold focus:border-[#C85A17] focus:outline-none"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8D5BE] bg-white text-xs font-semibold focus:border-[#C85A17] focus:outline-none"
             />
-          </div>
-          </>
-          )}
-        </div>
 
-        {/* פוטר פעולות קבוע (shrink-0, לא נגלל!) */}
-        {entryMode === 'form' && (
-        <div className="bg-white border-t border-[#E8D5BE] px-3.5 sm:px-5 py-3 space-y-2 shrink-0">
-          {modalStep === 1 ? (
-            <div className="grid grid-cols-2 gap-2">
+            {/* כפתורי שלב 1 בתוך זרימת הטופס מיד מתחת להערה (ללא רווח ריק ענק וללא הידבקות לסרגל הניווט) */}
+            <div className="grid grid-cols-2 gap-2 pt-1">
               <button
                 type="button"
                 onClick={onClose}
-                className="w-full min-w-0 h-11 px-3 rounded-xl bg-[#FAF6F0] hover:bg-slate-100 border border-[#E8D5BE] text-slate-700 font-extrabold text-xs sm:text-sm whitespace-nowrap truncate"
+                className="w-full min-w-0 h-11 px-3 rounded-xl bg-white hover:bg-slate-100 border border-[#E8D5BE] text-slate-700 font-extrabold text-xs sm:text-sm whitespace-nowrap truncate"
               >
                 ביטול
               </button>
@@ -1442,59 +1530,67 @@ export function QuickAdminOrderModal({
                 type="button"
                 onClick={() => {
                   setError('');
+                  setShowSuggestions(false);
                   setModalStep(2);
                 }}
-                className="w-full min-w-0 h-11 px-3 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white font-extrabold text-xs sm:text-sm whitespace-nowrap truncate flex items-center justify-center gap-1.5"
+                className="w-full min-w-0 h-11 px-3 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white font-extrabold text-xs sm:text-sm whitespace-nowrap truncate flex items-center justify-center gap-1.5 shadow-sm"
               >
                 <span>המשך למוצרים</span>
                 <ArrowLeft className="w-4 h-4 shrink-0" />
               </button>
             </div>
-          ) : (
-            <>
-              <div className="flex items-center justify-between text-xs sm:text-sm font-extrabold tabular-nums">
-                <span className="text-slate-600">
-                  {orderType === 'charity' ? 'סה״כ סבסוד:' : `סה״כ לתשלום (${totals.units} יח׳):`}
-                </span>
-                <span className={orderType === 'charity' ? 'text-lg text-purple-800' : 'text-lg text-[#C85A17]'}>
-                  {orderType === 'charity' ? formatILS(totals.totalSubsidy) : formatILS(totals.amount)}
-                </span>
-              </div>
+          </div>
+          </>
+          )}
+        </div>
 
-              {editOrder ? (
-                <SaveButton
-                  type="button"
-                  saving={saving}
-                  saved={justSaved}
-                  disabled={totals.units === 0}
-                  onClick={async () => {
-                    await submitOrder(false);
-                    setJustSaved(true);
-                  }}
-                  label="שמור"
-                  className="w-full h-11"
-                />
-              ) : (
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    disabled={saving || totals.units === 0}
-                    onClick={() => void submitOrder(true)}
-                    className="w-full min-w-0 h-11 px-2.5 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-50 text-white font-extrabold text-xs sm:text-sm whitespace-nowrap truncate flex items-center justify-center gap-1 transition-colors"
-                  >
-                    <span>{saving ? 'שומר...' : 'שמור ועבור לבאה'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={saving || totals.units === 0}
-                    onClick={() => void submitOrder(false)}
-                    className="w-full min-w-0 h-11 px-2.5 rounded-xl bg-[#2B1B12] hover:bg-[#3e291d] disabled:opacity-50 text-amber-50 font-extrabold text-xs sm:text-sm whitespace-nowrap truncate transition-colors"
-                  >
-                    שמור וסיים
-                  </button>
-                </div>
-              )}
-            </>
+        {/* פוטר פעולות קבוע בשלב 2 בלבד (עם safe-area תחתון נוח) */}
+        {entryMode === 'form' && modalStep === 2 && (
+        <div
+          className="bg-white border-t border-[#E8D5BE] px-3.5 sm:px-5 pt-3 space-y-2 shrink-0"
+          style={{ paddingBottom: 'max(1rem, env(safe-area-inset-bottom))' }}
+        >
+          <div className="flex items-center justify-between text-xs sm:text-sm font-extrabold tabular-nums">
+            <span className="text-slate-600">
+              {orderType === 'charity' ? 'סה״כ סבסוד:' : `סה״כ לתשלום (${totals.units} יח׳):`}
+            </span>
+            <span className={orderType === 'charity' ? 'text-lg text-purple-800' : 'text-lg text-[#C85A17]'}>
+              {orderType === 'charity' ? formatILS(totals.totalSubsidy) : formatILS(totals.amount)}
+            </span>
+          </div>
+
+          {editOrder ? (
+            <SaveButton
+              type="button"
+              saving={saving}
+              saved={justSaved}
+              disabled={totals.units === 0}
+              onClick={async () => {
+                await submitOrder(false);
+                setJustSaved(true);
+              }}
+              label="שמור"
+              className="w-full h-11"
+            />
+          ) : (
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={saving || totals.units === 0}
+                onClick={() => void submitOrder(true)}
+                className="w-full min-w-0 h-11 px-2.5 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-50 text-white font-extrabold text-xs sm:text-sm whitespace-nowrap truncate flex items-center justify-center gap-1 transition-colors"
+              >
+                <span>{saving ? 'שומר...' : 'שמור ועבור לבאה'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={saving || totals.units === 0}
+                onClick={() => void submitOrder(false)}
+                className="w-full min-w-0 h-11 px-2.5 rounded-xl bg-[#2B1B12] hover:bg-[#3e291d] disabled:opacity-50 text-amber-50 font-extrabold text-xs sm:text-sm whitespace-nowrap truncate transition-colors"
+              >
+                שמור וסיים
+              </button>
+            </div>
           )}
         </div>
         )}
