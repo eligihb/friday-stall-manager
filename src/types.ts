@@ -277,6 +277,8 @@ export interface Transaction {
   edit_history?: TransactionEditHistoryEntry[];
   /** צילום מסך אסמכתא/קבלה (דחוס, data URL) */
   payment_proof_image?: string | null;
+  /** מספר אסמכתא (שדה ייעודי לתאימות מלאה עם הזמנות וכרטסת) */
+  payment_reference?: string | null;
   /** האם התשלום כבר נספר בסגירת הקופה של הדוכן (למניעת כפל תקבולים ב-P&L) */
   included_in_stall_closing?: boolean;
   /** תאריך סגירת הדוכן שבה התשלום נספר (YYYY-MM-DD) */

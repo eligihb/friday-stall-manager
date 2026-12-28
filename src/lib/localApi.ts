@@ -4927,6 +4927,23 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     return { ok: true, user: pubUser } as T;
   }
 
+  // --- CUSTOMER / IMPERSONATION MARK ORDER AS SENT TO SELLER ON WHATSAPP ---
+  const orderWaSentMatch = path.match(/^\/api\/orders\/(\d+)\/whatsapp-sent$/);
+  if (orderWaSentMatch && method === 'POST') {
+    const orderId = Number(orderWaSentMatch[1]);
+    const ord = db.orders.find((o) => Number(o.id) === orderId);
+    if (!ord) throwErr('ההזמנה לא נמצאה', 404);
+    if (!isOperator && Number(ord.user_id) !== Number(me.id) && Number(ord.payer_id) !== Number(me.id)) {
+      throwErr('אין הרשאה לעדכן הזמנה זו', 403);
+    }
+    const nowIso = new Date().toISOString();
+    ord.whatsapp_sent_at = nowIso;
+    ord.updated_at = nowIso;
+    saveDb(db, false);
+    await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+    return { ok: true, whatsapp_sent_at: nowIso } as T;
+  }
+
   // --- CUSTOMER / IMPERSONATION BIT PAYMENT PROOF UPLOAD (PENDING APPROVAL IN db.transactions) ---
   const orderProofMatch = path.match(/^\/api\/orders\/(\d+)\/payment-proof$/);
   if (orderProofMatch && method === 'POST') {
@@ -4939,15 +4956,27 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     const proofImg = typeof body.payment_proof_image === 'string' && body.payment_proof_image.trim()
       ? body.payment_proof_image.trim()
       : null;
-    if (!proofImg) {
-      throwErr('יש לצרף צילום מסך אסמכתא לפני השליחה', 400);
+    const payRef = typeof body.payment_reference === 'string' && body.payment_reference.trim()
+      ? body.payment_reference.trim()
+      : null;
+    if (!proofImg && !payRef) {
+      throwErr('יש לצרף צילום מסך אסמכתא או להזין מספר אסמכתא לפני השליחה', 400);
     }
     const methodPm = normalizePM(body.payment_method, 'bit');
     const amountRaw = body.amount !== undefined ? Number(body.amount) : Number(ord.total_amount || 0);
     const amount = round2(Math.max(0.01, Number.isFinite(amountRaw) && amountRaw > 0 ? amountRaw : Number(ord.total_amount || 0)));
-    const noteText = String(
-      body.notes || `דיווח תשלום ${methodPm === 'bit' ? 'ביט' : methodPm === 'paybox' ? 'פייבוקס' : 'דיגיטלי'} מפורטל לקוח — הזמנה #${ord.id}`
+    const pmHe =
+      methodPm === 'bit'
+        ? 'ביט'
+        : methodPm === 'paybox'
+        ? 'פייבוקס'
+        : methodPm === 'transfer'
+        ? 'העברה בנקאית'
+        : 'אחר';
+    const baseNote = String(
+      body.notes || `דיווח תשלום ${pmHe} מפורטל לקוח — הזמנה #${ord.id}`
     ).trim();
+    const noteText = payRef && !baseNote.includes(payRef) ? `${baseNote} · אסמכתא: ${payRef}` : baseNote;
     const targetUid = ord.payer_id != null ? Number(ord.payer_id) : ord.user_id != null ? Number(ord.user_id) : me.id;
     const targetUser = targetUid ? userMap.get(targetUid) : null;
     const todayIso = toLocalISODate(new Date());
@@ -4963,7 +4992,11 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     if (existingPending) {
       existingPending.amount = amount;
       existingPending.payment_method = methodPm;
-      existingPending.payment_proof_image = proofImg;
+      if (proofImg) existingPending.payment_proof_image = proofImg;
+      if (payRef) {
+        existingPending.payment_reference = payRef;
+        existingPending.reference = payRef;
+      }
       existingPending.notes = noteText;
       existingPending.date = todayIso;
       existingPending.included_in_stall_closing = false;
@@ -4985,7 +5018,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
           order_id: ord.id,
           allocation_type: 'order',
           notes: noteText,
-          payment_proof_image: proofImg,
+          ...(payRef ? { reference: payRef, payment_reference: payRef } : {}),
+          ...(proofImg ? { payment_proof_image: proofImg } : {}),
           status: 'pending',
           is_paid: false,
           included_in_stall_closing: false,
@@ -4995,7 +5029,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       );
       savedTx = db.transactions.find((t) => t.id === txId) || db.transactions[db.transactions.length - 1];
     }
-    ord.payment_proof_image = proofImg;
+    if (proofImg) ord.payment_proof_image = proofImg;
+    if (payRef) ord.payment_reference = payRef;
     ord.updated_at = new Date().toISOString();
 
     appendActivityLog({
