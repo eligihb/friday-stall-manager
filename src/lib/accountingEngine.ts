@@ -494,7 +494,9 @@ export type OrderLedgerCoverageKind =
   | 'covered_by_ledger'
   | 'paid'
   | 'partial'
-  | 'unpaid';
+  | 'unpaid'
+  | 'future_unpaid'
+  | 'future_partial';
 
 export interface OrderLedgerCoverageResult {
   kind: OrderLedgerCoverageKind;
@@ -505,6 +507,8 @@ export interface OrderLedgerCoverageResult {
   openCollectibleAmount: number;
   /** סכום משולם/מכוסה אפקטיבי */
   effectivePaidAmount: number;
+  /** יתרה עתידית לתשלום בדוכן (עבור הזמנות עתידיות שטרם חויבו ב-totalDebit) */
+  futureDueAmount?: number;
   payerLabel?: string;
 }
 
@@ -541,12 +545,13 @@ export function resolveOrderLedgerCoverage(params: {
     | 'recurring_template_id'
     | 'bundle_id'
     | 'is_test_order'
-  >;
+  > & { friday_date?: string };
   ownerUser?: Pick<User, 'name' | 'role' | 'customer_type' | 'default_pricing_mode'> | null;
   userLedger?: UserLedgerResult | null;
   effectiveTotal: number;
+  now?: Date;
 }): OrderLedgerCoverageResult {
-  const { order, ownerUser, userLedger, effectiveTotal } = params;
+  const { order, ownerUser, userLedger, effectiveTotal, now = new Date() } = params;
   const total = round2(Math.max(0, effectiveTotal));
   const isInactive =
     Boolean(order.is_test_order) ||
@@ -569,6 +574,7 @@ export function resolveOrderLedgerCoverage(params: {
       isCollectibleUnpaid: false,
       openCollectibleAmount: 0,
       effectivePaidAmount: effectivePaid,
+      futureDueAmount: 0,
       payerLabel: payerName,
     };
   }
@@ -576,12 +582,20 @@ export function resolveOrderLedgerCoverage(params: {
   if (isInactive || total <= 0) {
     return {
       kind: 'paid',
-      label: 'שולם',
+      label: isInactive ? 'מבוטל' : 'שולם',
       isCollectibleUnpaid: false,
       openCollectibleAmount: 0,
-      effectivePaidAmount: total,
+      effectivePaidAmount: isInactive ? 0 : total,
+      futureDueAmount: 0,
     };
   }
+
+  // בדיקה האם ההזמנה כבר חויבה בכרטסת (נמסרה או עברה את שישי 06:00)
+  const isCharged = (() => {
+    if (order.status === 'delivered') return true;
+    const cutoff = order.friday_date ? getFridayBillingCutoff(order.friday_date) : null;
+    return cutoff ? now.getTime() >= cutoff.getTime() : true;
+  })();
 
   const ledgerPaid = userLedger?.paidByOrderId?.[order.id];
   const rawPaid = round2(Math.max(0, Number(order.paid_amount) || 0));
@@ -589,7 +603,41 @@ export function resolveOrderLedgerCoverage(params: {
     Math.min(total, ledgerPaid !== undefined ? Math.max(ledgerPaid, rawPaid) : rawPaid)
   );
 
-  // 2. לקוח/ספק ביתרת זכות או מאוזן בכרטסת (למשל נחמה גיאת) — ההזמנה מכוסה אוטומטית מהכרטסת
+  // 2. הזמנה עתידית שטרם חויבה ב-totalDebit: לעולם לא להשתמש ב-balance >= -0.01 (balance === 0 אינו תשלום!)
+  if (!isCharged) {
+    if (effectivePaid >= total - 0.01) {
+      const coveredViaSurplus = ledgerPaid !== undefined && ledgerPaid > rawPaid + 0.01;
+      return {
+        kind: coveredViaSurplus ? 'covered_by_ledger' : 'paid',
+        label: coveredViaSurplus ? 'מכוסה מיתרת זכות ✓' : 'שולם',
+        isCollectibleUnpaid: false,
+        openCollectibleAmount: 0,
+        effectivePaidAmount: total,
+        futureDueAmount: 0,
+      };
+    }
+    if (effectivePaid >= 0.01) {
+      const due = round2(Math.max(0, total - effectivePaid));
+      return {
+        kind: 'future_partial',
+        label: `שולם ₪${effectivePaid.toFixed(0)} · ₪${due.toFixed(0)} בדוכן`,
+        isCollectibleUnpaid: false,
+        openCollectibleAmount: 0,
+        effectivePaidAmount: effectivePaid,
+        futureDueAmount: due,
+      };
+    }
+    return {
+      kind: 'future_unpaid',
+      label: 'לתשלום בדוכן',
+      isCollectibleUnpaid: false,
+      openCollectibleAmount: 0,
+      effectivePaidAmount: 0,
+      futureDueAmount: total,
+    };
+  }
+
+  // 3. הזמנה מחויבת ב-totalDebit: אם הלקוח מאוזן או בזכות בכרטסת — החוב כוסה בפועל
   if (userLedger && userLedger.balance >= -0.01) {
     return {
       kind: 'covered_by_ledger',
@@ -597,6 +645,7 @@ export function resolveOrderLedgerCoverage(params: {
       isCollectibleUnpaid: false,
       openCollectibleAmount: 0,
       effectivePaidAmount: total,
+      futureDueAmount: 0,
     };
   }
 
@@ -608,6 +657,7 @@ export function resolveOrderLedgerCoverage(params: {
       isCollectibleUnpaid: false,
       openCollectibleAmount: 0,
       effectivePaidAmount: total,
+      futureDueAmount: 0,
     };
   }
 
@@ -619,6 +669,7 @@ export function resolveOrderLedgerCoverage(params: {
       isCollectibleUnpaid: true,
       openCollectibleAmount: openAmt,
       effectivePaidAmount: effectivePaid,
+      futureDueAmount: 0,
     };
   }
 
@@ -628,6 +679,7 @@ export function resolveOrderLedgerCoverage(params: {
     isCollectibleUnpaid: true,
     openCollectibleAmount: openAmt,
     effectivePaidAmount: 0,
+    futureDueAmount: 0,
   };
 }
 

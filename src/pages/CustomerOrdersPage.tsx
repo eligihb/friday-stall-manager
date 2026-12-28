@@ -1150,6 +1150,7 @@ export function CustomerOrdersPage() {
     let totalAmount = 0;
     let totalPaid = 0;
     let totalOpen = 0;
+    let totalFutureDue = 0;
     for (const o of activeVisible) {
       const fin = computeOrderFinancials({
         order: o,
@@ -1161,6 +1162,7 @@ export function CustomerOrdersPage() {
       totalAmount += fin.billedAmount;
       totalPaid += cov.effectivePaidAmount;
       totalOpen += cov.openCollectibleAmount;
+      totalFutureDue += cov.futureDueAmount || 0;
       for (const it of o.items) {
         const qty = Number(it.quantity) || 0;
         totalUnits += qty;
@@ -1176,6 +1178,7 @@ export function CustomerOrdersPage() {
       totalAmount: roundedTotal,
       totalPaid: roundedPaid,
       unpaid: Math.round(totalOpen * 100) / 100,
+      futureDue: Math.round(totalFutureDue * 100) / 100,
       productBreakdown,
     };
   }, [filteredOrders, products, allTransactions, paidByOrderFromLedger, getOrderCoverage]);
@@ -1184,6 +1187,7 @@ export function CustomerOrdersPage() {
     totalAmount: consolidatedSummary.totalAmount,
     totalPaid: consolidatedSummary.totalPaid,
     unpaid: consolidatedSummary.unpaid,
+    futureDue: consolidatedSummary.futureDue,
   };
 
   const timeframeStyle = getFridayTimeframeStyle(fridayDate);
@@ -1282,6 +1286,13 @@ export function CustomerOrdersPage() {
           </div>
         </button>
       </div>
+
+      {totals.futureDue > 0.01 && (
+        <div className="px-3 py-1.5 rounded-xl bg-slate-100/80 border border-slate-200 text-[11px] font-extrabold text-slate-700 flex items-center justify-between tabular-nums">
+          <span>לתשלום בדוכן (הזמנות עתידיות שטרם חויבו):</span>
+          <span className="text-slate-900">{formatILS(totals.futureDue)}</span>
+        </div>
+      )}
 
       {/* התראה על הזמנות ספק נוספות שממתינות לאישור מנהל */}
       {(() => {
@@ -1946,6 +1957,8 @@ export function CustomerOrdersPage() {
                       >
                         {!isInactive && o.order_type !== 'charity' && (() => {
                           const pendingTx = pendingTxByOrderId.get(o.id) || null;
+                          const isFutureUnpaid = cov.kind === 'future_unpaid';
+                          const isFuturePartial = cov.kind === 'future_partial';
                           const ordPaid =
                             cov.kind === 'paid' || cov.kind === 'covered_by_ledger'
                               ? effTotal
@@ -1955,16 +1968,24 @@ export function CustomerOrdersPage() {
                               ? 'bg-emerald-500'
                               : pendingTx
                               ? 'bg-sky-500 ring-2 ring-sky-200'
+                              : isFuturePartial
+                              ? 'bg-amber-400 ring-2 ring-sky-200'
+                              : isFutureUnpaid
+                              ? 'bg-slate-400'
                               : ordPaid > 0.01
                               ? 'bg-amber-500'
+                              : cov.isCollectibleUnpaid
+                              ? 'bg-red-500'
                               : 'bg-stone-300';
                           const statusLbl =
                             effTotal > 0 && ordPaid >= effTotal - 0.01
                               ? cov.kind === 'covered_by_ledger'
-                                ? 'מכוסה בכרטסת (שולם מלא)'
+                                ? cov.label || 'מכוסה בכרטסת (שולם מלא)'
                                 : 'שולם מלא'
                               : pendingTx
                               ? `ממתין לאישור תשלום (${formatILS(pendingTx.amount)})`
+                              : isFuturePartial || isFutureUnpaid
+                              ? cov.label
                               : ordPaid > 0.01
                               ? 'שולם חלקית'
                               : cov.kind === 'in_ledger_payer'
@@ -1983,24 +2004,37 @@ export function CustomerOrdersPage() {
                             )
                           );
                           return (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setPaymentDotInfo({
-                                  title: `${formatOrderCode(o.id)} · ${o.recipient_name}`,
-                                  statusLabel: statusLbl,
-                                  dotCls,
-                                  paid: ordPaid,
-                                  billed: effTotal,
-                                  methods: linkedMethods,
-                                })
-                              }
-                              title={`${statusLbl} — לחץ לפרטי תשלום`}
-                              aria-label={`סטטוס תשלום: ${statusLbl}`}
-                              className="p-1 rounded-full hover:bg-black/5 transition-colors shrink-0"
-                            >
-                              <span className={`block w-2.5 h-2.5 rounded-full ${dotCls}`} />
-                            </button>
+                            <div className="inline-flex items-center gap-1 shrink-0">
+                              {!pendingTx && (isFutureUnpaid || isFuturePartial) && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded-md border text-[10px] font-extrabold whitespace-nowrap ${
+                                    isFuturePartial
+                                      ? 'bg-amber-50 border-sky-200 text-amber-900'
+                                      : 'bg-slate-100 border-slate-200 text-slate-600'
+                                  }`}
+                                >
+                                  {cov.label}
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPaymentDotInfo({
+                                    title: `${formatOrderCode(o.id)} · ${o.recipient_name}`,
+                                    statusLabel: statusLbl,
+                                    dotCls,
+                                    paid: ordPaid,
+                                    billed: effTotal,
+                                    methods: linkedMethods,
+                                  })
+                                }
+                                title={`${statusLbl} — לחץ לפרטי תשלום`}
+                                aria-label={`סטטוס תשלום: ${statusLbl}`}
+                                className="p-1 rounded-full hover:bg-black/5 transition-colors shrink-0"
+                              >
+                                <span className={`block w-2.5 h-2.5 rounded-full ${dotCls}`} />
+                              </button>
+                            </div>
                           );
                         })()}
                         <span className="font-extrabold text-sm text-slate-900 whitespace-nowrap">
@@ -2065,13 +2099,18 @@ export function CustomerOrdersPage() {
                 <span className="text-slate-900">
                   סה״כ ({consolidatedSummary.count} הזמנות פעילות · {consolidatedSummary.totalUnits} יח׳)
                 </span>
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-3 flex-wrap">
                   <span className="text-[#C85A17] text-sm">
                     {formatILS(consolidatedSummary.totalAmount)}
                   </span>
                   <span className="text-emerald-700">
                     שולם: {formatILS(consolidatedSummary.totalPaid)}
                   </span>
+                  {consolidatedSummary.futureDue > 0.01 && (
+                    <span className="text-slate-600">
+                      לתשלום בדוכן: {formatILS(consolidatedSummary.futureDue)}
+                    </span>
+                  )}
                 </div>
               </div>
               {consolidatedSummary.productBreakdown.length > 0 && (

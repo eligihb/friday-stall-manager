@@ -97,9 +97,17 @@ interface OrderCardProps {
   accountCreditStatus?: 'paid' | 'debt';
   /** סטטוס כיסוי מאוחד מול הכרטסת (Single Source of Truth) */
   ledgerCoverage?: {
-    kind: 'in_ledger_payer' | 'covered_by_ledger' | 'paid' | 'partial' | 'unpaid';
+    kind:
+      | 'in_ledger_payer'
+      | 'covered_by_ledger'
+      | 'paid'
+      | 'partial'
+      | 'unpaid'
+      | 'future_unpaid'
+      | 'future_partial';
     label: string;
     payerLabel?: string;
+    futureDueAmount?: number;
   };
   /** דיווח תשלום בביט/דיגיטל שהועלה ע"י הלקוח וממתין לאישור מנהל */
   pendingPaymentTx?: Transaction | null;
@@ -584,8 +592,25 @@ export function OrderCard({
               </span>
             ) : !isCharity && !isInactiveOrder && ledgerCoverage?.kind === 'covered_by_ledger' ? (
               <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-50 text-emerald-800 border border-emerald-200">
-                שולם ✓
+                {ledgerCoverage.label || 'שולם ✓'}
               </span>
+            ) : !isCharity &&
+              !isInactiveOrder &&
+              (ledgerCoverage?.kind === 'future_unpaid' || ledgerCoverage?.kind === 'future_partial') ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onQuickPay?.(order);
+                }}
+                className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold border transition-transform hover:scale-105 ${
+                  ledgerCoverage.kind === 'future_partial'
+                    ? 'bg-amber-50 text-amber-900 border-sky-300'
+                    : 'bg-slate-100 text-slate-700 border-slate-300'
+                }`}
+              >
+                {ledgerCoverage.label}
+              </button>
             ) : !isCharity && !isInactiveOrder ? (
               <div className="flex flex-col items-end gap-1">
                 <button
