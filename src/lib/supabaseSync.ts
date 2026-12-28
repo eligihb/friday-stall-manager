@@ -543,13 +543,17 @@ function mergeRemoteAndLocalMainDb(
     };
 
     const mergeCanonicalTx = (existing: Transaction, incoming: Transaction): Transaction => {
+      const mergedRefunded = existing.status === 'refunded' || incoming.status === 'refunded';
       const mergedPaid =
-        existing.status === 'paid' ||
-        incoming.status === 'paid' ||
-        existing.is_paid === true ||
-        incoming.is_paid === true;
+        !mergedRefunded &&
+        (existing.status === 'paid' ||
+          incoming.status === 'paid' ||
+          existing.is_paid === true ||
+          incoming.is_paid === true);
       const mergedClosing =
         Boolean(existing.included_in_stall_closing) || Boolean(incoming.included_in_stall_closing);
+      const mergedOpening =
+        Boolean(existing.is_opening_balance) || Boolean(incoming.is_opening_balance);
       let resolvedProofImage = existing.payment_proof_image;
       if (incoming.payment_proof_image && !existing.payment_proof_image) {
         resolvedProofImage = incoming.payment_proof_image;
@@ -561,13 +565,21 @@ function mergeRemoteAndLocalMainDb(
       return {
         ...existing,
         ...(incoming.uid && !existing.uid ? { uid: incoming.uid } : {}),
+        ...(mergedOpening ? { is_opening_balance: true } : {}),
         ...(mergedClosing
           ? {
               included_in_stall_closing: true,
               stall_closing_date: incoming.stall_closing_date || existing.stall_closing_date || null,
             }
           : {}),
-        ...(mergedPaid
+        ...(mergedRefunded
+          ? {
+              status: 'refunded' as const,
+              is_paid: false,
+              refunded_at: incoming.refunded_at || existing.refunded_at || null,
+              refund_reason: incoming.refund_reason || existing.refund_reason || null,
+            }
+          : mergedPaid
           ? {
               status: 'paid' as const,
               is_paid: true,
@@ -636,6 +648,7 @@ function mergeRemoteAndLocalMainDb(
                   t.type === 'income' &&
                   t.status !== 'pending' &&
                   t.status !== 'unpaid' &&
+                  t.status !== 'refunded' &&
                   String(t.status || '') !== 'rejected' &&
                   !deletedTxIdSet.has(String(t.id)) &&
                   (!t.uid || !deletedUidSet.has(t.uid)) &&

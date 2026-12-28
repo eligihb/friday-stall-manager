@@ -295,8 +295,14 @@ export interface Transaction {
   recurring_key?: string | null;
   /** האם ההוצאה שולמה בפועל (לכפתור מהיר ✓ סמן שולם בשורות מתחדשות) */
   is_paid?: boolean;
-  /** סטטוס תשלום: unpaid = חובה פתוחה, paid = שולם/אושר בפועל, pending = ממתין לאישור מנהל (העלאת אסמכתא ע"י לקוח) */
-  status?: 'paid' | 'unpaid' | 'pending';
+  /** סטטוס תשלום: unpaid = חובה פתוחה, paid = שולם/אושר בפועל, pending = ממתין לאישור מנהל, refunded = הוחזר ללקוח */
+  status?: 'paid' | 'unpaid' | 'pending' | 'refunded';
+  /** האם זו יתרת פתיחה בזכות (מחוץ לתזרים ההכנסות השוטף, אך נספרת בזכות הלקוח ובקיזוז FIFO) */
+  is_opening_balance?: boolean;
+  /** תאריך החזר התשלום (YYYY-MM-DD) כאשר status === 'refunded' */
+  refunded_at?: string | null;
+  /** סיבת/הערת החזר (אופציונלי) */
+  refund_reason?: string | null;
   /** חותמת זמן רישום ההוצאה (למשל YYYY-MM-DDT06:00:00) */
   occurred_at?: string | null;
   /** חותמת זמן תשלום בפועל */

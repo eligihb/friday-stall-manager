@@ -590,7 +590,7 @@ function recalculateOrderPaymentFromTransactions(
   const linkedSum = round2(
     safeTxs
       .filter((t) => {
-        if (t.type !== 'income' || t.status === 'pending' || (Number(t.amount) || 0) <= 0) return false;
+        if (t.type !== 'income' || t.status === 'pending' || t.status === 'refunded' || (Number(t.amount) || 0) <= 0) return false;
         if (t.order_id != null && Number(t.order_id) === oid) return true;
         if (
           t.order_id == null &&
@@ -4792,37 +4792,45 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       const splitGroupId =
         rowsToCreate.length > 1 ? `spl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}` : null;
 
+      const isOpeningBalance = Boolean(body.is_opening_balance);
+      const isAdvance = Boolean(body.is_advance);
       for (const r of rowsToCreate) {
-        const autoLabel =
-          allocationType === 'order' && orderIdVal
-            ? `תשלום להזמנה #${orderIdVal}`
-            : allocationType === 'friday' && fridayDateVal
-            ? `תשלום לשישי ${fridayDateVal}`
-            : `תשלום מאת ${u.name}`;
+        const autoLabel = isOpeningBalance
+          ? `יתרת פתיחה בזכות — ${u.name}`
+          : isAdvance
+          ? `מקדמה מאת ${u.name}`
+          : allocationType === 'order' && orderIdVal
+          ? `תשלום להזמנה #${orderIdVal}`
+          : allocationType === 'friday' && fridayDateVal
+          ? `תשלום לשישי ${fridayDateVal}`
+          : `תשלום מאת ${u.name}`;
         upsertTransactionSafe(
           db,
           {
             uid: generateUniqueId('pay'),
             date: payDate,
-            friday_date: fridayDateVal,
+            friday_date: isOpeningBalance || isAdvance ? null : fridayDateVal,
             type: 'income',
-            category: u.role === 'supplier' ? 'סגירת חוב ספק' : 'תשלום מלקוח',
+            category: isOpeningBalance
+              ? 'יתרת פתיחה בזכות'
+              : isAdvance
+              ? 'מקדמה מלקוח'
+              : u.role === 'supplier'
+              ? 'סגירת חוב ספק'
+              : 'תשלום מלקוח',
             payment_method: r.payment_method,
             amount: r.amount,
             user_id: uid,
             ...(u.uid ? { customer_uid: u.uid } : {}),
             notes: baseNotes || autoLabel,
-            ...(r.reference ? { reference: r.reference } : {}),
+            status: 'paid',
+            is_paid: true,
+            ...(isOpeningBalance ? { is_opening_balance: true } : {}),
+            ...(r.reference ? { reference: r.reference, payment_reference: r.reference } : {}),
             ...(r.due_date ? { due_date: r.due_date } : {}),
             ...(body.payment_proof_image ? { payment_proof_image: String(body.payment_proof_image) } : {}),
-            ...(body.included_in_stall_closing
-              ? {
-                  included_in_stall_closing: true,
-                  stall_closing_date: String(body.stall_closing_date || fridayDateVal || payDate).slice(0, 10),
-                }
-              : {}),
-            allocation_type: allocationType,
-            ...(orderIdVal ? { order_id: orderIdVal } : {}),
+            allocation_type: isOpeningBalance || isAdvance ? 'general' : allocationType,
+            ...(!isOpeningBalance && !isAdvance && orderIdVal ? { order_id: orderIdVal } : { order_id: null }),
             ...(splitGroupId ? { split_group_id: splitGroupId } : {}),
           },
           body.client_request_id ? `${String(body.client_request_id)}_${r.payment_method}_${r.amount}` : null
@@ -5114,6 +5122,45 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     saveDb(db, false);
     await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
     return { ok: true, transaction: savedTx } as T;
+  }
+
+  // --- ADMIN MARK INCOME TRANSACTION AS REFUNDED (KEPT IN LEDGER HISTORY, EXCLUDED FROM CREDIT & INCOME) ---
+  const txRefundMatch = path.match(/^\/api\/transactions\/([^/]+)\/refund$/);
+  if (txRefundMatch && method === 'POST') {
+    requireAdmin();
+    const txIdRaw = decodeURIComponent(txRefundMatch[1]);
+    const tx = db.transactions.find((t) => String(t.id) === txIdRaw);
+    if (!tx) throwErr('רשומת התשלום לא נמצאה', 404);
+    if (tx.type !== 'income') throwErr('ניתן לסמן כהוחזר רק תנועת הכנסה/תשלום', 400);
+    if (tx.status === 'refunded') return { ok: true, transaction: tx } as T;
+
+    const refundedAt = String(body.refunded_at || toLocalISODate(new Date())).slice(0, 10);
+    const refundReason = String(body.refund_reason || '').trim() || null;
+
+    tx.status = 'refunded';
+    tx.is_paid = false;
+    tx.refunded_at = refundedAt;
+    tx.refund_reason = refundReason;
+
+    const linkedOid = extractLinkedOrderIdFromTx(tx);
+    if (linkedOid) {
+      recalculateOrderPaymentFromTransactions(db, linkedOid);
+    }
+    if (tx.user_id != null) {
+      recalculateUserBalance(Number(tx.user_id));
+    }
+
+    appendActivityLog({
+      actorId: me.id,
+      actorName: me.name,
+      actorRole: me.role,
+      action: 'סימון תשלום כהוחזר',
+      targetLabel: `תשלום #${tx.id}`,
+      details: `₪${Number(tx.amount || 0).toFixed(2)}${refundReason ? ` · ${refundReason}` : ''}`,
+    }, false);
+    saveDb(db, false);
+    await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+    return { ok: true, transaction: tx } as T;
   }
 
   // --- ADMIN APPROVE / REJECT PENDING TRANSACTION IN-PLACE ---

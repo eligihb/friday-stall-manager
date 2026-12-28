@@ -41,6 +41,7 @@ import {
 } from '../lib/accountingEngine';
 import { PaymentProofViewerButton } from '../components/PaymentProofUpload';
 import { notifyOrderSaved } from '../components/OrderSavedToast';
+import { AdvanceOpeningCreditModal, RefundTransactionModal } from '../components/LedgerCreditRefundModals';
 import type {
   AdminProduct,
   BusinessSettings,
@@ -204,6 +205,8 @@ export function CustomerOrdersPage() {
     orders: Order[];
     transactions: Transaction[];
   } | null>(null);
+  const [ledgerAdvanceOpen, setLedgerAdvanceOpen] = useState(false);
+  const [ledgerRefundingTx, setLedgerRefundingTx] = useState<Transaction | null>(null);
 
   const hasLoadedOrdersOnceRef = React.useRef(false);
   const lastLoadedFridayRef = React.useRef(fridayDate);
@@ -3671,6 +3674,15 @@ export function CustomerOrdersPage() {
       >
         {ledgerData && (
           <div className="space-y-4">
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setLedgerAdvanceOpen(true)}
+                className="px-3 py-1.5 rounded-xl bg-purple-50 hover:bg-purple-100 border border-purple-200 text-purple-900 text-xs font-extrabold"
+              >
+                + מקדמה / יתרת פתיחה בזכות
+              </button>
+            </div>
             <div>
               <h4 className="text-sm font-bold text-slate-800 mb-2">היסטוריית הזמנות</h4>
               <div className="divide-y divide-[#F3E9DC] border border-[#E8D5BE] rounded-2xl overflow-hidden">
@@ -3697,21 +3709,84 @@ export function CustomerOrdersPage() {
               <div>
                 <h4 className="text-sm font-bold text-slate-800 mb-2">תשלומים שנרשמו</h4>
                 <div className="divide-y divide-[#F3E9DC] border border-[#E8D5BE] rounded-2xl overflow-hidden">
-                  {ledgerData.transactions.map((t) => (
-                    <div key={t.id} className="p-3 bg-[#FDFBF7] flex items-center justify-between text-xs tabular-nums">
-                      <div>
-                        <span className="font-bold">{t.category}</span> · {formatHebrewDate(t.date)} ·{' '}
-                        {PAYMENT_METHOD_LABELS[t.payment_method]}
+                  {ledgerData.transactions.map((t) => {
+                    const isRefunded = t.status === 'refunded';
+                    return (
+                      <div
+                        key={t.id}
+                        className={`p-3 bg-[#FDFBF7] flex items-center justify-between gap-2 text-xs tabular-nums ${
+                          isRefunded ? 'opacity-60' : ''
+                        }`}
+                      >
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-bold">{t.category}</span>
+                            <span>· {formatHebrewDate(t.date)} · {PAYMENT_METHOD_LABELS[t.payment_method]}</span>
+                            {t.is_opening_balance && (
+                              <span className="px-1.5 py-0.5 rounded bg-purple-50 border border-purple-200 text-purple-900 text-[10px] font-extrabold">
+                                יתרת פתיחה בזכות
+                              </span>
+                            )}
+                            {isRefunded && (
+                              <span className="px-1.5 py-0.5 rounded-full bg-slate-200 border border-slate-300 text-slate-700 text-[10px] font-extrabold">
+                                הוחזר{t.refunded_at ? ` · ${t.refunded_at}` : ''}
+                                {t.refund_reason ? ` (${t.refund_reason})` : ''}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {t.type === 'income' && !isRefunded && t.status !== 'pending' && (
+                            <button
+                              type="button"
+                              onClick={() => setLedgerRefundingTx(t)}
+                              className="px-2 py-0.5 rounded-full bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-extrabold"
+                            >
+                              סמן כהוחזר
+                            </button>
+                          )}
+                          <span
+                            className={`font-extrabold ${
+                              isRefunded ? 'line-through text-slate-400' : 'text-emerald-700'
+                            }`}
+                          >
+                            +{formatILS(t.amount)}
+                          </span>
+                        </div>
                       </div>
-                      <span className="font-extrabold text-emerald-700">+{formatILS(t.amount)}</span>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}
           </div>
         )}
       </BottomSheet>
+
+      {ledgerData && (
+        <>
+          <AdvanceOpeningCreditModal
+            open={ledgerAdvanceOpen}
+            userId={ledgerData.user.id}
+            userName={ledgerData.user.name}
+            onClose={() => setLedgerAdvanceOpen(false)}
+            onSaved={async () => {
+              await loadData(true);
+              await openCustomerLedger(ledgerData.user.id);
+              showToast('המקדמה / יתרת הפתיחה נשמרה בכרטסת ✓');
+            }}
+          />
+          <RefundTransactionModal
+            tx={ledgerRefundingTx}
+            onClose={() => setLedgerRefundingTx(null)}
+            onRefunded={async () => {
+              await loadData(true);
+              await openCustomerLedger(ledgerData.user.id);
+              showToast('התשלום סומן כהוחזר והיתרה עודכנה ✓');
+            }}
+          />
+        </>
+      )}
 
       <QuickAdminOrderModal
         open={quickAdminOpen}

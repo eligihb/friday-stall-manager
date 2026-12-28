@@ -538,12 +538,16 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
 
   const periodCashflowSummary = useMemo(() => {
     let actualIncome = 0;
+    let openingBalancesTotal = 0;
     let paidExpenses = 0;
     let openDebts = 0;
     for (const t of periodTransactionsAll) {
       const amt = Number(t.amount) || 0;
       if (t.type === 'income') {
-        if (t.status !== 'pending') {
+        if (t.status === 'pending' || t.status === 'refunded') continue;
+        if (t.is_opening_balance) {
+          openingBalancesTotal += amt;
+        } else {
           actualIncome += amt;
         }
       } else if (t.status === 'unpaid' || t.is_paid === false) {
@@ -554,6 +558,7 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
     }
     return {
       actualIncome: Math.round(actualIncome * 100) / 100,
+      openingBalancesTotal: Math.round(openingBalancesTotal * 100) / 100,
       paidExpenses: Math.round(paidExpenses * 100) / 100,
       openDebts: Math.round(openDebts * 100) / 100,
     };
@@ -1372,6 +1377,11 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
               <div className="text-base sm:text-lg font-black text-emerald-700 mt-0.5">
                 {formatILS(periodCashflowSummary.actualIncome)}
               </div>
+              {periodCashflowSummary.openingBalancesTotal > 0 && (
+                <div className="text-[10px] font-bold text-slate-500 mt-0.5">
+                  יתרות פתיחה (מחוץ לתזרים): {formatILS(periodCashflowSummary.openingBalancesTotal)}
+                </div>
+              )}
             </div>
             <div className="p-3 rounded-2xl bg-red-50/70 border border-red-200">
               <div className="text-[11px] font-bold text-red-800">הוצאות ששולמו</div>
@@ -1525,6 +1535,16 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
                           {isPendingIncome && (
                             <span className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-sky-100 text-sky-900 border border-sky-300">
                               ⏳ ממתין לאישור תשלום
+                            </span>
+                          )}
+                          {t.status === 'refunded' && (
+                            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-slate-200 text-slate-700 border border-slate-300">
+                              הוחזר{t.refunded_at ? ` · ${t.refunded_at}` : ''}
+                            </span>
+                          )}
+                          {t.is_opening_balance && (
+                            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-purple-50 text-purple-900 border border-purple-200">
+                              יתרת פתיחה בזכות
                             </span>
                           )}
                           <PaymentProofViewerButton

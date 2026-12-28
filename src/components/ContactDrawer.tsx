@@ -5,6 +5,7 @@ import { formatFridayLabel, formatILS, ROLE_LABELS } from '../lib/format';
 import { useContactDrawer } from '../context/ContactDrawerContext';
 import { useFriday } from '../context/FridayContext';
 import { BottomSheet } from './BottomSheet';
+import { AdvanceOpeningCreditModal } from './LedgerCreditRefundModals';
 import {
   CUSTOMER_TYPE_LABELS,
   CUSTOMER_TYPE_ORDER,
@@ -37,6 +38,7 @@ export function ContactDrawer() {
 
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [advanceModalOpen, setAdvanceModalOpen] = useState(false);
   const [error, setError] = useState('');
   const [savedMsg, setSavedMsg] = useState('');
   const [userOrders, setUserOrders] = useState<Order[]>([]);
@@ -238,6 +240,15 @@ export function ContactDrawer() {
             <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold">
               {savedMsg}
             </div>
+          )}
+          {drawerState.mode === 'edit' && currentUser && (
+            <button
+              type="button"
+              onClick={() => setAdvanceModalOpen(true)}
+              className="w-full py-2 px-3 rounded-xl bg-purple-50 hover:bg-purple-100 border border-purple-200 text-purple-900 text-xs font-extrabold"
+            >
+              + מקדמה / יתרת פתיחה בזכות בכרטסת
+            </button>
           )}
           {error && (
             <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold">
@@ -456,6 +467,18 @@ export function ContactDrawer() {
             <span>{saving ? 'שומר...' : drawerState.mode === 'edit' ? 'שמור שינויים' : 'הוסף לקוח / ספק'}</span>
           </button>
         </form>
+      )}
+      {currentUser && (
+        <AdvanceOpeningCreditModal
+          open={advanceModalOpen}
+          userId={currentUser.id}
+          userName={currentUser.name}
+          onClose={() => setAdvanceModalOpen(false)}
+          onSaved={() => {
+            setSavedMsg('המקדמה / יתרת הפתיחה נשמרה בכרטסת ✓');
+            triggerRefresh();
+          }}
+        />
       )}
     </BottomSheet>
   );

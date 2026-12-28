@@ -18,7 +18,7 @@ import {
 import { apiFetch } from '../lib/api';
 import { formatFridayLabel, formatHebrewDate, formatILS, formatShortFriday, getActiveWeekRange } from '../lib/format';
 import { addDaysToIso, PRICING_MODE_LABELS } from '../lib/payerRecurring';
-import { resolveAccountingFriday } from '../lib/accountingEngine';
+import { computeUserLedger, resolveAccountingFriday } from '../lib/accountingEngine';
 import { filterUsersByNameOrPhone, getPhoneLast4 } from '../lib/whatsappParser';
 import { getCurrentHHMM, saveOrderPaymentMeta, type PaymentMethodLabel } from '../lib/paymentMeta';
 import { pushLocalStateToCloud } from '../lib/supabaseSync';
@@ -101,6 +101,7 @@ export function QuickAdminOrderModal({
   const [isPhoneFromSelectedCustomer, setIsPhoneFromSelectedCustomer] = useState(false);
   const [explicitNewCustomer, setExplicitNewCustomer] = useState(false);
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
+  const [selectedUserCreditSurplus, setSelectedUserCreditSurplus] = useState<number>(0);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [quantities, setQuantities] = useState<Record<number, number>>({});
   const [itemPriceOverrides, setItemPriceOverrides] = useState<Record<number, string>>({});
@@ -517,12 +518,6 @@ export function QuickAdminOrderModal({
             discount_percent: orderType === 'charity' ? 0 : Math.max(0, Math.min(100, Number(discountPercent) || 0)),
             fixed_discount: orderType === 'charity' ? 0 : Math.max(0, Number(fixedDiscount) || 0),
             credit_discount: orderType === 'charity' ? 0 : Math.max(0, Number(fixedDiscount) || 0),
-            paid_amount: resolvedPaidAmt,
-            payment_method: apiMethod,
-            ...(paymentProofImage ? { payment_proof_image: paymentProofImage } : {}),
-            ...(paymentRef.trim() ? { payment_reference: paymentRef.trim() } : {}),
-            included_in_stall_closing: false,
-            stall_closing_date: null,
             notes: combinedNotes,
             items,
           }),
@@ -555,12 +550,6 @@ export function QuickAdminOrderModal({
             discount_percent: orderType === 'charity' ? 0 : Math.max(0, Math.min(100, Number(discountPercent) || 0)),
             fixed_discount: orderType === 'charity' ? 0 : Math.max(0, Number(fixedDiscount) || 0),
             credit_discount: orderType === 'charity' ? 0 : Math.max(0, Number(fixedDiscount) || 0),
-            paid_amount: resolvedPaidAmt,
-            payment_method: apiMethod,
-            ...(paymentProofImage ? { payment_proof_image: paymentProofImage } : {}),
-            ...(paymentRef.trim() ? { payment_reference: paymentRef.trim() } : {}),
-            included_in_stall_closing: false,
-            stall_closing_date: null,
             notes: combinedNotes,
             items,
           }),
@@ -616,6 +605,35 @@ export function QuickAdminOrderModal({
       setSaving(false);
     }
   };
+
+  // טעינת יתרת זכות פעילה בכרטסת עבור הלקוח שנבחר (לצורך תצוגה אינפורמטיבית בלבד)
+  useEffect(() => {
+    if (!open || !selectedUser?.id) {
+      setSelectedUserCreditSurplus(0);
+      return;
+    }
+    let cancelled = false;
+    apiFetch<{ user: User; orders: Order[]; transactions: import('../types').Transaction[] }>(
+      `/api/users/${selectedUser.id}/ledger`
+    )
+      .then((res) => {
+        if (cancelled) return;
+        const led = computeUserLedger({
+          userId: selectedUser.id,
+          users,
+          orders: res.orders || [],
+          products,
+          transactions: res.transactions || [],
+        });
+        setSelectedUserCreditSurplus(led.creditSurplus);
+      })
+      .catch(() => {
+        if (!cancelled) setSelectedUserCreditSurplus(0);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, selectedUser?.id, users, products]);
 
   const submitOrder = async (keepOpenForNext: boolean) => {
     const activeFriday = getActiveWeekRange().fridayDate;
@@ -807,18 +825,16 @@ export function QuickAdminOrderModal({
                   );
                 })}
               </div>
-              <button
-                type="button"
-                onClick={() => setActiveTab(activeTab === 'payment' ? 'products' : 'payment')}
-                className={`w-full h-9 px-3 rounded-xl text-xs font-extrabold border transition-colors flex items-center justify-between ${
-                  activeTab === 'payment'
-                    ? 'bg-[#1E242B] text-white border-[#1E242B]'
-                    : 'bg-white text-slate-700 border-[#E8D5BE] hover:bg-[#FAF6F0]'
-                }`}
-              >
-                <span>תשלום מראש / עדכון תשלום</span>
-                <span className="text-[11px] opacity-80">{activeTab === 'payment' ? 'סגור ▲' : 'פתח ▼'}</span>
-              </button>
+              {selectedUser && selectedUserCreditSurplus > 0.005 && (
+                <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-extrabold tabular-nums">
+                  ✓ ללקוח יתרת זכות בכרטסת: {formatILS(selectedUserCreditSurplus)} (תתקזז אוטומטית)
+                </div>
+              )}
+              {editOrder && (Number(editOrder.paid_amount) || 0) > 0 && (
+                <div className="px-3 py-2 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-xs font-bold tabular-nums">
+                  תשלום רשום להזמנה: {formatILS(editOrder.paid_amount)} · לניהול/החזר עבור לכרטסת
+                </div>
+              )}
             </div>
           )}
 
@@ -1384,96 +1400,6 @@ export function QuickAdminOrderModal({
               </div>
             </div>
           )}
-
-          {/* 4. סטטוס תשלום + כפתור "לא שולם" שנועל אוטומטית את שדות התשלום */}
-          {modalStep === 1 && orderType !== 'charity' && activeTab === 'payment' && (
-            <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-extrabold text-slate-700">סטטוס תשלום</span>
-                <div className="inline-flex p-0.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] text-xs font-extrabold">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPayOption('unpaid');
-                      setCustomPaidAmount('');
-                    }}
-                    className={`px-3.5 py-1 rounded-lg transition-colors ${
-                      payOption === 'unpaid'
-                        ? 'bg-slate-800 text-white'
-                        : 'text-slate-600 hover:bg-white'
-                    }`}
-                  >
-                    לא שולם
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (payOption === 'unpaid') setPayOption('cash');
-                      if (!customPaidAmount && totals.amount > 0) {
-                        setCustomPaidAmount(String(totals.amount));
-                      }
-                    }}
-                    className={`px-3.5 py-1 rounded-lg transition-colors ${
-                      payOption !== 'unpaid'
-                        ? 'bg-emerald-700 text-white'
-                        : 'text-slate-600 hover:bg-white'
-                    }`}
-                  >
-                    שולם / חלקי
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                <div className="sm:col-span-8 grid grid-cols-4 gap-1.5">
-                  {PAY_OPTIONS.filter((opt) => opt.key !== 'unpaid').map((opt) => (
-                    <button
-                      key={opt.key}
-                      type="button"
-                      disabled={payOption === 'unpaid'}
-                      onClick={() => setPayOption(opt.key)}
-                      className={`py-2 px-1.5 rounded-xl border text-xs font-extrabold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
-                        payOption === opt.key
-                          ? 'bg-emerald-700 text-white border-emerald-700'
-                          : 'bg-[#FDFBF7] text-slate-700 border-[#E8D5BE] hover:bg-[#FAF6F0]'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-                <div className="sm:col-span-4">
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.5"
-                    dir="ltr"
-                    disabled={payOption === 'unpaid'}
-                    value={payOption === 'unpaid' ? '0' : customPaidAmount || (totals.amount > 0 ? String(totals.amount) : '')}
-                    onChange={(e) => setCustomPaidAmount(e.target.value)}
-                    placeholder="סכום ששולם (₪)"
-                    className="w-full h-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed text-left text-xs font-extrabold tabular-nums"
-                  />
-                </div>
-              </div>
-            </div>
-          )}
-
-            {modalStep === 1 && activeTab === 'payment' && isDigitalPaymentMethod(payOption) && (
-              <PaymentProofUpload
-                compact
-                proofImage={paymentProofImage}
-                onChangeProofImage={(img) => {
-                  setPaymentProofImage(img);
-                  setJustSaved(false);
-                }}
-                reference={paymentRef}
-                onChangeReference={(r) => {
-                  setPaymentRef(r);
-                  setJustSaved(false);
-                }}
-              />
-            )}
 
           {/* תובנות שולי רווח במכירות מיוחדות */}
           {modalStep === 1 && orderType === 'special' && activeTab === 'pricing' && totals.units > 0 && (

@@ -229,6 +229,7 @@ export function computeOrderFinancials(params: {
       (t) =>
         t.type === 'income' &&
         t.status !== 'pending' &&
+        t.status !== 'refunded' &&
         (Number(t.order_id) === Number(order.id) || String(t.notes || '').includes(`#${order.id}`))
     );
     if (linked.length > 0) {
@@ -328,7 +329,14 @@ export function computeUserLedger(params: {
   const safeTransactions = deduplicateTransactionsDefensive(transactions);
 
   const userIncomeTx = safeTransactions
-    .filter((t) => Number(t.user_id) === uid && t.type === 'income' && t.status !== 'pending' && Number(t.amount) > 0)
+    .filter(
+      (t) =>
+        Number(t.user_id) === uid &&
+        t.type === 'income' &&
+        t.status !== 'pending' &&
+        t.status !== 'refunded' &&
+        Number(t.amount) > 0
+    )
     .sort((a, b) => (a.date || '').localeCompare(b.date || '') || a.id - b.id);
 
   const paidByOrderId: Record<number, number> = {};
@@ -786,7 +794,7 @@ export function findUnlinkedOrderPayments(params: {
     const activeLinkedTxSum = round2(
       safeTxs
         .filter((t) => {
-          if (t.type !== 'income' || t.status === 'pending' || (Number(t.amount) || 0) <= 0) return false;
+          if (t.type !== 'income' || t.status === 'pending' || t.status === 'refunded' || (Number(t.amount) || 0) <= 0) return false;
           if (extractOid(t) === Number(o.id)) return true;
           const cat = String(t.category || '');
           if (
@@ -1002,7 +1010,7 @@ export function computeFridayPnL(params: {
   const ledgerNonCashPaymentsForFriday = round2(
     transactions
       .filter((t) => {
-        if (t.type !== 'income' || t.status === 'pending' || t.payment_method === 'cash') return false;
+        if (t.type !== 'income' || t.status === 'pending' || t.status === 'refunded' || t.is_opening_balance || t.payment_method === 'cash') return false;
         if (t.order_id && weekOrderIds.has(Number(t.order_id))) return true;
         if (t.friday_date === fridayDate) return true;
         return false;
@@ -1075,6 +1083,7 @@ export function computeFridayPnL(params: {
         (t) =>
           t.type === 'income' &&
           t.status !== 'pending' &&
+          t.status !== 'refunded' &&
           Boolean(t.included_in_stall_closing) &&
           (t.stall_closing_date || t.friday_date) === fridayDate
       )

@@ -42,6 +42,7 @@ import { filterUsersByNameOrPhone } from '../lib/whatsappParser';
 import { BottomSheet } from './BottomSheet';
 import { QuickAdminOrderModal } from './QuickAdminOrderModal';
 import { PaymentProofUpload, PaymentProofViewerButton, isDigitalPaymentMethod } from './PaymentProofUpload';
+import { AdvanceOpeningCreditModal, RefundTransactionModal } from './LedgerCreditRefundModals';
 import { DeletionAuditLogModal, LedgerDeleteConfirmModal } from './LedgerDeleteConfirmModal';
 import { appendDeletionAuditLog } from '../lib/deletionAuditLog';
 import { PayerRecurringPackagesPanel } from './PayerRecurringPackagesPanel';
@@ -160,6 +161,8 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
   const [bakeryLedgerOpen, setBakeryLedgerOpen] = useState(false);
   const [expandedTxHistoryId, setExpandedTxHistoryId] = useState<number | null>(null);
   const [deletingTx, setDeletingTx] = useState<Transaction | null>(null);
+  const [advanceCreditOpen, setAdvanceCreditOpen] = useState(false);
+  const [refundingTx, setRefundingTx] = useState<Transaction | null>(null);
   const [deletingTxBusy, setDeletingTxBusy] = useState(false);
   const [deleteTxError, setDeleteTxError] = useState('');
   const [expandedLedgerFridays, setExpandedLedgerFridays] = useState<Record<string, boolean>>({});
@@ -911,7 +914,7 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
       if (r.kind === 'debit') {
         totalDebits += r.amount;
         running = round2(running - r.amount);
-      } else {
+      } else if (r.tx?.status !== 'refunded' && r.tx?.status !== 'pending') {
         totalCredits += r.amount;
         running = round2(running + r.amount);
       }
@@ -1554,6 +1557,13 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                         <History className="w-3.5 h-3.5 text-[#C85A17]" />
                         <span>יומן מחיקות</span>
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => setAdvanceCreditOpen(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-purple-50 hover:bg-purple-100 border border-purple-200 text-xs font-extrabold text-purple-900"
+                      >
+                        <span>+ מקדמה / יתרת פתיחה</span>
+                      </button>
                     </div>
                     <ReportExportBar
                       title={`כרטסת — ${selectedUser.name}`}
@@ -1667,9 +1677,30 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                                     />
                                   )}
                                   {t && row.kind === 'credit' && (
-                                    <span className="px-1.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold">
-                                      {PAYMENT_METHOD_LABELS[t.payment_method] || t.payment_method}
-                                    </span>
+                                    <>
+                                      <span className="px-1.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold">
+                                        {PAYMENT_METHOD_LABELS[t.payment_method] || t.payment_method}
+                                      </span>
+                                      {t.is_opening_balance && (
+                                        <span className="px-1.5 py-0.5 rounded-md bg-purple-50 border border-purple-200 text-purple-900 text-[10px] font-extrabold">
+                                          יתרת פתיחה בזכות
+                                        </span>
+                                      )}
+                                      {t.status === 'refunded' ? (
+                                        <span className="px-2 py-0.5 rounded-full bg-slate-200 border border-slate-300 text-slate-700 text-[10px] font-extrabold">
+                                          הוחזר{t.refunded_at ? ` · ${t.refunded_at}` : ''}
+                                          {t.refund_reason ? ` (${t.refund_reason})` : ''}
+                                        </span>
+                                      ) : t.status !== 'pending' ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => setRefundingTx(t)}
+                                          className="px-2 py-0.5 rounded-full bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-extrabold"
+                                        >
+                                          סמן כהוחזר
+                                        </button>
+                                      ) : null}
+                                    </>
                                   )}
                                   {hasHistory && t && (
                                     <button
@@ -1691,7 +1722,11 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                               <div className="text-left shrink-0 space-y-0.5">
                                 <div
                                   className={`font-extrabold text-sm ${
-                                    row.kind === 'credit' ? 'text-emerald-700' : 'text-red-600'
+                                    t?.status === 'refunded'
+                                      ? 'line-through text-slate-400'
+                                      : row.kind === 'credit'
+                                      ? 'text-emerald-700'
+                                      : 'text-red-600'
                                   }`}
                                 >
                                   {row.kind === 'credit' ? '+' : '-'}
@@ -2571,6 +2606,30 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
             </button>
           </form>
         </BottomSheet>
+
+        {/* מודאל מקדמה / יתרת פתיחה בזכות */}
+        <AdvanceOpeningCreditModal
+          open={advanceCreditOpen}
+          userId={selectedUser.id}
+          userName={selectedUser.name}
+          onClose={() => setAdvanceCreditOpen(false)}
+          onSaved={async () => {
+            await loadData();
+            await loadSelectedProfile(selectedUser.id);
+            showToast('הזכות נשמרה בכרטסת ✓');
+          }}
+        />
+
+        {/* מודאל סימון תשלום כהוחזר */}
+        <RefundTransactionModal
+          tx={refundingTx}
+          onClose={() => setRefundingTx(null)}
+          onRefunded={async () => {
+            await loadData();
+            await loadSelectedProfile(selectedUser.id);
+            showToast('התשלום סומן כהוחזר והיתרה עודכנה ✓');
+          }}
+        />
 
         {/* מודאל עריכת תשלום בדיעבד עם אזהרה ותיעוד היסטורי */}
         <BottomSheet
