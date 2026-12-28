@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ChefHat,
   ChevronDown,
+  ChevronLeft,
   ChevronUp,
   CreditCard,
   Edit3,
@@ -19,7 +20,11 @@ import {
   formatIsraeliWhatsAppPhone,
   type BakeryLedgerEntry,
 } from '../lib/accountingEngine';
-import { loadStallOpsState, saveStallOpsState } from '../lib/stallOpsStore';
+import {
+  loadBakeryInvoices,
+  loadStallOpsState,
+  saveBakeryInvoiceNumber,
+} from '../lib/stallOpsStore';
 import { pushLocalStateToCloud } from '../lib/supabaseSync';
 import { appendDeletionAuditLog } from '../lib/deletionAuditLog';
 import { useAuth } from '../context/AuthContext';
@@ -68,10 +73,17 @@ export function BakeryLedgerModal({
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [profile, setProfile] = useState<BakeryProfile>(DEFAULT_PROFILE);
   const [opsByFriday, setOpsByFriday] = useState(() => loadStallOpsState().byFriday);
+  const [bakeryInvoices, setBakeryInvoices] = useState<Record<string, string>>(() => loadBakeryInvoices());
   const [toast, setToast] = useState('');
   const [error, setError] = useState('');
   const [invoiceDrafts, setInvoiceDrafts] = useState<Record<string, string>>({});
+  const [savingInvoiceFri, setSavingInvoiceFri] = useState<string | null>(null);
   const [savedInvoiceFri, setSavedInvoiceFri] = useState<string | null>(null);
+  const [drillModal, setDrillModal] = useState<
+    | null
+    | { kind: 'charges' | 'payments' | 'balance' }
+    | { kind: 'row_payments'; entry: BakeryLedgerEntry }
+  >(null);
   const [deleteTargetTx, setDeleteTargetTx] = useState<Transaction | null>(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
   const [auditLogOpen, setAuditLogOpen] = useState(false);
@@ -129,6 +141,7 @@ export function BakeryLedgerModal({
         paymentTerms: bp?.paymentTerms || '',
       });
       setOpsByFriday(loadStallOpsState().byFriday);
+      setBakeryInvoices(loadBakeryInvoices());
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה בטעינת כרטסת המאפייה');
     } finally {
@@ -142,15 +155,40 @@ export function BakeryLedgerModal({
     }
   }, [open, loadLedgerData]);
 
+  const effectiveOpsByFriday = useMemo(() => {
+    const merged: Record<string, (typeof opsByFriday)[string]> = { ...opsByFriday };
+    for (const [fri, inv] of Object.entries(bakeryInvoices)) {
+      if (merged[fri]) {
+        merged[fri] = { ...merged[fri], bakeryInvoiceNumber: inv };
+      } else {
+        merged[fri] = {
+          fridayDate: fri,
+          supplierOrderedQty: {},
+          plannedPreorderQty: {},
+          digitalBit: 0,
+          digitalPaybox: 0,
+          digitalTransfer: 0,
+          digitalOther: 0,
+          digitalOtherNote: '',
+          leftoverQty: {},
+          oneTimeExpenses: [],
+          bakeryInvoiceNumber: inv,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+    }
+    return merged;
+  }, [opsByFriday, bakeryInvoices]);
+
   const ledger = useMemo(
     () =>
       computeBakeryLedger({
-        opsByFriday,
+        opsByFriday: effectiveOpsByFriday,
         products,
         transactions,
         orders,
       }),
-    [opsByFriday, products, transactions, orders]
+    [effectiveOpsByFriday, products, transactions, orders]
   );
 
   const chargeOrders = useMemo(
@@ -159,31 +197,23 @@ export function BakeryLedgerModal({
   );
 
   const handleSaveInvoiceNumber = async (fri: string) => {
-    const val = (invoiceDrafts[fri] ?? opsByFriday[fri]?.bakeryInvoiceNumber ?? '').trim();
-    const st = loadStallOpsState();
-    const prev = st.byFriday[fri] || {
-      fridayDate: fri,
-      supplierOrderedQty: {},
-      plannedPreorderQty: {},
-      digitalBit: 0,
-      digitalPaybox: 0,
-      digitalTransfer: 0,
-      digitalOther: 0,
-      digitalOtherNote: '',
-      leftoverQty: {},
-      oneTimeExpenses: [],
-      updatedAt: new Date().toISOString(),
-    };
-    st.byFriday[fri] = {
-      ...prev,
-      bakeryInvoiceNumber: val,
-      updatedAt: new Date().toISOString(),
-    };
-    saveStallOpsState(st, true);
-    setOpsByFriday({ ...st.byFriday });
-    setSavedInvoiceFri(fri);
-    await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
-    showToast(`✓ מס׳ חשבונית עסקה נשמר לשישי ${fri.slice(8, 10)}/${fri.slice(5, 7)}`);
+    const val = (invoiceDrafts[fri] ?? bakeryInvoices[fri] ?? opsByFriday[fri]?.bakeryInvoiceNumber ?? '').trim();
+    setSavingInvoiceFri(fri);
+    setError('');
+    try {
+      const nextMap = saveBakeryInvoiceNumber(fri, val);
+      setBakeryInvoices(nextMap);
+      setOpsByFriday(loadStallOpsState().byFriday);
+      setInvoiceDrafts((prev) => ({ ...prev, [fri]: val }));
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+      setSavedInvoiceFri(fri);
+      showToast(`✓ מס׳ חשבונית עסקה נשמר לשישי ${fri.slice(8, 10)}/${fri.slice(5, 7)}`);
+    } catch (err) {
+      setSavedInvoiceFri(null);
+      setError(err instanceof Error ? err.message : 'שגיאה בשמירת מס׳ חשבונית עסקה');
+    } finally {
+      setSavingInvoiceFri(null);
+    }
   };
 
   const waPhone972 = formatIsraeliWhatsAppPhone(profile.phone);
@@ -467,28 +497,47 @@ export function BakeryLedgerModal({
           )}
         </div>
 
-        {/* 2. סיכום כספי + סרגל אייקונים + כפתור תיעוד תשלום */}
+        {/* 2. סיכום כספי לחיץ (Drill-Down מלא) + סרגל אייקונים + כפתור תיעוד תשלום */}
         <div className="grid grid-cols-3 gap-2 tabular-nums">
-          <div className="p-2.5 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE]">
-            <div className="text-[11px] font-bold text-slate-500">סה״כ הזמנות (חובה)</div>
+          <button
+            type="button"
+            onClick={() => setDrillModal({ kind: 'charges' })}
+            className="text-right p-2.5 rounded-2xl bg-[#FAF6F0] hover:bg-[#FFF7ED] border border-[#E8D5BE] hover:border-[#C85A17] cursor-pointer transition-colors"
+          >
+            <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
+              <span>סה״כ הזמנות (חובה)</span>
+              <ChevronLeft className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            </div>
             <div className="text-sm sm:text-base font-extrabold text-slate-900 mt-0.5">
               {formatILS(ledger.totalCharges)}
             </div>
-          </div>
-          <div className="p-2.5 rounded-2xl bg-emerald-50/70 border border-emerald-200">
-            <div className="text-[11px] font-bold text-emerald-900">סה״כ שולם (זכות)</div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setDrillModal({ kind: 'payments' })}
+            className="text-right p-2.5 rounded-2xl bg-emerald-50/70 hover:bg-emerald-100/70 border border-emerald-200 hover:border-emerald-400 cursor-pointer transition-colors"
+          >
+            <div className="flex items-center justify-between text-[11px] font-bold text-emerald-900">
+              <span>סה״כ שולם (זכות)</span>
+              <ChevronLeft className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            </div>
             <div className="text-sm sm:text-base font-extrabold text-emerald-700 mt-0.5">
               {formatILS(ledger.totalPaid)}
             </div>
-          </div>
-          <div
-            className={`p-2.5 rounded-2xl border ${
+          </button>
+          <button
+            type="button"
+            onClick={() => setDrillModal({ kind: 'balance' })}
+            className={`text-right p-2.5 rounded-2xl border cursor-pointer transition-colors ${
               ledger.openBalance > 0
-                ? 'bg-red-50 border-red-300'
-                : 'bg-emerald-50 border-emerald-300'
+                ? 'bg-red-50 hover:bg-red-100/70 border-red-300'
+                : 'bg-emerald-50 hover:bg-emerald-100/70 border-emerald-300'
             }`}
           >
-            <div className="text-[11px] font-bold text-slate-600">יתרה פתוחה למאפייה</div>
+            <div className="flex items-center justify-between text-[11px] font-bold text-slate-600">
+              <span>יתרה פתוחה</span>
+              <ChevronLeft className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            </div>
             <div
               className={`text-sm sm:text-base font-extrabold mt-0.5 ${
                 ledger.openBalance > 0 ? 'text-red-700' : 'text-emerald-700'
@@ -500,7 +549,7 @@ export function BakeryLedgerModal({
                 ? `זכות ${formatILS(Math.abs(ledger.openBalance))}`
                 : '₪0.00'}
             </div>
-          </div>
+          </button>
         </div>
 
         <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -710,11 +759,18 @@ export function BakeryLedgerModal({
                             </span>
                           )}
                           {payStatusBadge && (
-                            <span
-                              className={`px-1.5 py-0.5 rounded-full border text-[10px] font-extrabold ${payStatusBadge.cls}`}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setDrillModal({ kind: 'row_payments', entry });
+                              }}
+                              title="לחץ לצפייה בפירוט התשלומים של הזמנה זו"
+                              className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full border text-[10px] font-extrabold cursor-pointer hover:opacity-80 transition-opacity ${payStatusBadge.cls}`}
                             >
-                              {payStatusBadge.text}
-                            </span>
+                              <span>{payStatusBadge.text}</span>
+                              <ChevronLeft className="w-2.5 h-2.5" />
+                            </button>
                           )}
                           {entry.kind === 'payment' && entry.tx && (
                             <PaymentProofViewerButton
@@ -768,6 +824,7 @@ export function BakeryLedgerModal({
                             />
                             <SaveButton
                               type="button"
+                              saving={savingInvoiceFri === entry.fridayDate}
                               saved={savedInvoiceFri === entry.fridayDate}
                               onClick={() => void handleSaveInvoiceNumber(entry.fridayDate!)}
                               label="שמור"
@@ -878,6 +935,145 @@ export function BakeryLedgerModal({
         ledgerType="bakery"
         title="יומן מחיקות — כרטסת מאפייה"
       />
+
+      {/* מודאל Drill-Down לפירוט כרטיסי הסיכום ותגיות התשלום */}
+      <BottomSheet
+        open={drillModal !== null}
+        onClose={() => setDrillModal(null)}
+        title={
+          drillModal?.kind === 'charges'
+            ? `פירוט הזמנות מאפייה (${formatILS(ledger.totalCharges)})`
+            : drillModal?.kind === 'payments'
+            ? `פירוט תשלומים וזיכויים (${formatILS(ledger.totalPaid)})`
+            : drillModal?.kind === 'balance'
+            ? `פירוט יתרה פתוחה (${formatILS(Math.abs(ledger.openBalance))})`
+            : drillModal?.kind === 'row_payments'
+            ? `תשלומים משויכים — שישי ${drillModal.entry.fridayDate?.slice(8, 10)}/${drillModal.entry.fridayDate?.slice(5, 7)}`
+            : ''
+        }
+        maxWidthClass="md:max-w-lg"
+      >
+        {drillModal && (
+          <div dir="rtl" className="space-y-2.5 text-xs tabular-nums">
+            {drillModal.kind === 'charges' && (
+              <div className="border border-[#E8D5BE] rounded-2xl divide-y divide-[#F1E6D8] overflow-hidden">
+                {ledger.entries
+                  .filter((e) => e.kind === 'charge')
+                  .map((e) => (
+                    <div key={e.id} className="p-3 bg-white flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-extrabold text-slate-900">
+                          {e.date} · {e.label}
+                          {e.invoiceNumber ? ` · חשבונית #${e.invoiceNumber}` : ''}
+                        </div>
+                        {e.sublabel && <div className="text-[11px] text-slate-500">{e.sublabel}</div>}
+                      </div>
+                      <span className="font-extrabold text-red-700 shrink-0">{formatILS(e.amount)}</span>
+                    </div>
+                  ))}
+              </div>
+            )}
+
+            {drillModal.kind === 'payments' && (
+              <div className="border border-[#E8D5BE] rounded-2xl divide-y divide-[#F1E6D8] overflow-hidden">
+                {ledger.entries
+                  .filter((e) => e.kind === 'payment')
+                  .map((e) => (
+                    <div key={e.id} className="p-3 bg-white flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-extrabold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                          <span>{e.date} · {e.label}</span>
+                          {e.tx && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px]">
+                              {PAYMENT_METHOD_LABELS[e.tx.payment_method] || e.tx.payment_method}
+                            </span>
+                          )}
+                          {e.tx && (
+                            <PaymentProofViewerButton
+                              proofImage={e.tx.payment_proof_image}
+                              reference={e.tx.reference}
+                            />
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {e.tx?.reference ? `אסמכתא/חשבונית: ${e.tx.reference}` : e.sublabel}
+                        </div>
+                      </div>
+                      <span className="font-extrabold text-emerald-700 shrink-0">{formatILS(e.amount)}</span>
+                    </div>
+                  ))}
+              </div>
+            )}
+
+            {drillModal.kind === 'balance' && (
+              <div className="space-y-2.5">
+                <div className="p-3 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] space-y-1.5">
+                  <div className="flex justify-between">
+                    <span className="text-slate-600">סה״כ הזמנות מאפייה (חובה):</span>
+                    <strong className="text-red-700">{formatILS(ledger.totalCharges)}</strong>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-600">סה״כ שולם וזוכה (זכות):</span>
+                    <strong className="text-emerald-700">-{formatILS(ledger.totalPaid)}</strong>
+                  </div>
+                  <div className="flex justify-between pt-1.5 border-t border-[#E8D5BE] font-extrabold text-sm">
+                    <span>יתרה נוכחית:</span>
+                    <span className={ledger.openBalance > 0 ? 'text-red-700' : 'text-emerald-700'}>
+                      {ledger.openBalance > 0
+                        ? `חוב ${formatILS(ledger.openBalance)}`
+                        : ledger.openBalance < 0
+                        ? `זכות ${formatILS(Math.abs(ledger.openBalance))}`
+                        : 'מאוזן (₪0.00)'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {drillModal.kind === 'row_payments' && (
+              <div className="space-y-2.5">
+                <div className="p-3 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] flex justify-between font-extrabold">
+                  <span>
+                    חיוב הזמנה{drillModal.entry.invoiceNumber ? ` (חשבונית #${drillModal.entry.invoiceNumber})` : ''}:
+                  </span>
+                  <span>{formatILS(drillModal.entry.amount)}</span>
+                </div>
+                {!drillModal.entry.linkedPayments || drillModal.entry.linkedPayments.length === 0 ? (
+                  <div className="py-5 text-center text-slate-400">
+                    אין עדיין תשלומים משויכים ישירות להזמנה זו.
+                  </div>
+                ) : (
+                  <div className="border border-[#E8D5BE] rounded-2xl divide-y divide-[#F1E6D8] overflow-hidden">
+                    {drillModal.entry.linkedPayments.map((lp) => (
+                      <div key={lp.id} className="p-3 bg-white flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-extrabold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                            <span>{lp.date}</span>
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px]">
+                              {PAYMENT_METHOD_LABELS[lp.payment_method] || lp.payment_method}
+                            </span>
+                            <PaymentProofViewerButton
+                              proofImage={lp.payment_proof_image}
+                              reference={lp.reference}
+                            />
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {lp.reference ? `אסמכתא/חשבונית: ${lp.reference} · ` : ''}
+                            {lp.notes}
+                          </div>
+                        </div>
+                        <span className="font-extrabold text-emerald-700 shrink-0">
+                          {formatILS(lp.amount)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </BottomSheet>
     </BottomSheet>
   );
 }

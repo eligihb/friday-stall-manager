@@ -80,6 +80,50 @@ export interface StallOpsState {
 
 export const STALL_OPS_STORAGE_KEY = 'fsm_stall_ops_v1';
 export const RECURRING_EXPENSES_KEY = 'fsm_recurring_expenses_v1';
+export const BAKERY_INVOICES_STORAGE_KEY = 'fsm_bakery_invoices_v1';
+
+export function loadBakeryInvoices(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(BAKERY_INVOICES_STORAGE_KEY);
+    const map: Record<string, string> = raw ? (JSON.parse(raw) as Record<string, string>) || {} : {};
+    // תאימות לאחור: משוך גם מספרי חשבוניות שנשמרו בתוך fsm_stall_ops_v1
+    const ops = loadStallOpsState();
+    for (const [fri, rec] of Object.entries(ops.byFriday || {})) {
+      if (rec?.bakeryInvoiceNumber && !map[fri]) {
+        map[fri] = String(rec.bakeryInvoiceNumber).trim();
+      }
+    }
+    return map;
+  } catch {
+    return {};
+  }
+}
+
+export function saveBakeryInvoiceNumber(fridayDate: string, invoiceNumber: string): Record<string, string> {
+  const cleanFri = String(fridayDate || '').slice(0, 10);
+  const cleanVal = String(invoiceNumber || '').trim();
+  const next = { ...loadBakeryInvoices() };
+  if (cleanVal) {
+    next[cleanFri] = cleanVal;
+  } else {
+    delete next[cleanFri];
+  }
+  try {
+    localStorage.setItem(BAKERY_INVOICES_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  // שמירה כפולה גם ב-fsm_stall_ops_v1 לשמירה על תאימות מלאה
+  const st = loadStallOpsState();
+  const prev = st.byFriday[cleanFri] || createEmptyFridayOps(cleanFri);
+  st.byFriday[cleanFri] = {
+    ...prev,
+    bakeryInvoiceNumber: cleanVal,
+    updatedAt: new Date().toISOString(),
+  };
+  saveStallOpsState(st, false);
+  return next;
+}
 
 const DEFAULT_SUPPLIERS: Record<StallSupplierKey, StallSupplierContact> = {
   bakery: {

@@ -65,7 +65,7 @@ interface UsersDirectoryViewProps {
   defaultTab?: DirectoryTab;
 }
 
-type DirectoryTab = 'all' | 'customers' | 'suppliers_payers';
+type DirectoryTab = 'all' | 'customers' | 'bakery' | 'suppliers_payers';
 type ProfileTab = 'orders' | 'ledger' | 'settings';
 
 function round2(n: number): number {
@@ -2899,18 +2899,12 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
         </div>
 
         <div className="flex items-center gap-2 justify-between sm:justify-end flex-wrap">
-          <button
-            type="button"
-            onClick={() => setBakeryLedgerOpen(true)}
-            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 text-xs font-extrabold shrink-0"
-          >
-            <span>🥖 כרטסת מאפייה</span>
-          </button>
-          <div className="inline-flex items-center bg-white p-1 rounded-2xl border border-[#E8D5BE] gap-1">
+          <div className="inline-flex items-center bg-white p-1 rounded-2xl border border-[#E8D5BE] gap-1 flex-wrap">
             {(
               [
                 ['all', `הכל (${counts.all})`],
                 ['customers', `לקוחות (${counts.customers})`],
+                ['bakery', '🥖 מאפייה'],
                 ['suppliers_payers', `ספקים ומשלמים (${counts.suppliersPayers})`],
               ] as const
             ).map(([key, label]) => (
@@ -2920,7 +2914,11 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                 onClick={() => setDirTab(key)}
                 className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition-colors ${
                   dirTab === key
-                    ? 'bg-[#1E242B] text-white'
+                    ? key === 'bakery'
+                      ? 'bg-amber-600 text-white'
+                      : 'bg-[#1E242B] text-white'
+                    : key === 'bakery'
+                    ? 'text-amber-900 bg-amber-50/70 hover:bg-amber-100'
                     : 'text-slate-600 hover:bg-[#FAF6F0]'
                 }`}
               >
@@ -2942,8 +2940,48 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
         </div>
       </div>
 
-      {/* רשימת בלוקים לבנים נקיים */}
-      {loading ? (
+      {/* מסך גישה מהיר למאפייה (כרטסת, הזמנת שישי, הגדרות ומחירון) */}
+      {dirTab === 'bakery' ? (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <button
+            type="button"
+            onClick={() => setBakeryLedgerOpen(true)}
+            className="text-right bg-white hover:bg-amber-50/50 rounded-3xl border-2 border-amber-200 hover:border-amber-400 p-5 space-y-2 transition-all cursor-pointer shadow-sm"
+          >
+            <div className="text-2xl">🥖</div>
+            <div className="text-sm font-extrabold text-slate-900">כרטסת מאפייה והתחשבנות</div>
+            <div className="text-xs text-slate-500">
+              כל משיכות השישי, מס׳ חשבוניות עסקה, שיוך תשלומים ויתרה פתוחה
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              window.location.hash = '#/cash-waste';
+            }}
+            className="text-right bg-white hover:bg-[#FFF7ED] rounded-3xl border border-[#E8D5BE] hover:border-[#C85A17] p-5 space-y-2 transition-all cursor-pointer shadow-sm"
+          >
+            <div className="text-2xl">📋</div>
+            <div className="text-sm font-extrabold text-slate-900">הזמנת מאפייה לשישי</div>
+            <div className="text-xs text-slate-500">
+              שלב 1: תכנון כמויות, תוספת חופשית, שליחה בוואטסאפ ונעילת הזמנה
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              window.location.hash = '#/settings';
+            }}
+            className="text-right bg-white hover:bg-slate-50 rounded-3xl border border-[#E8D5BE] hover:border-slate-400 p-5 space-y-2 transition-all cursor-pointer shadow-sm"
+          >
+            <div className="text-2xl">⚙️</div>
+            <div className="text-sm font-extrabold text-slate-900">הגדרות ומחירון מאפייה</div>
+            <div className="text-xs text-slate-500">
+              פרטי איש קשר, מספר וואטסאפ של המאפייה ועלויות ייצור במחירון
+            </div>
+          </button>
+        </div>
+      ) : loading ? (
         <div className="py-12 text-center text-xs text-slate-400">טוען רשימה...</div>
       ) : filteredUsers.length === 0 ? (
         <div className="bg-white rounded-3xl border border-[#E8D5BE] py-10 px-4 text-center text-xs text-slate-400">

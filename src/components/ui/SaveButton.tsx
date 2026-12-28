@@ -23,7 +23,7 @@ export function SaveButton({
   saved = false,
   label = 'שמור',
   savingLabel = 'שומר...',
-  savedLabel = '✓ נשמר',
+  savedLabel = 'נשמר',
   type = 'submit',
   onClick,
   disabled = false,

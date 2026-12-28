@@ -23,6 +23,7 @@ const SYNCED_STORAGE_KEYS = [
   'fsm_payer_recurring_v2',
   'fsm_subsidy_pricing_v1',
   'fsm_stall_ops_v1',
+  'fsm_bakery_invoices_v1',
   'fsm_settlements_v1',
   'fsm_recurring_expenses_v1',
   'fsm_activity_log_v1',
