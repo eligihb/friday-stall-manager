@@ -32,6 +32,7 @@ import { FridaySelector } from './FridaySelector';
 import { SaveButton } from './ui/SaveButton';
 import { PaymentProofUpload, isDigitalPaymentMethod } from './PaymentProofUpload';
 import { UnifiedProductPicker } from './UnifiedProductPicker';
+import { notifyOrderSaved } from './OrderSavedToast';
 import type { AdminProduct, DefaultPricingMode, Order, OrderType, PaymentMethod, SpecialSaleHistorySuggestion, User } from '../types';
 
 type QuickOrderTab = 'products' | 'date_status' | 'pricing' | 'recurring' | 'payment';
@@ -577,6 +578,19 @@ export function QuickAdminOrderModal({
 
       const nextCount = sessionCount + 1;
       setSessionCount(nextCount);
+      const savedItemsSummary = items.map((it) => {
+        const prod = products.find((p) => p.id === it.product_id);
+        return { name: prod?.name || `מוצר #${it.product_id}`, quantity: it.quantity };
+      });
+      notifyOrderSaved({
+        orderId: savedOrderId,
+        customerName: recipientOverride.trim() || cleanName,
+        fridayDate: resolvedAccountingFriday,
+        totalUnits: totals.units,
+        totalAmount: totals.amount,
+        items: savedItemsSummary,
+        isEdit: Boolean(editOrder),
+      });
       setSavedToast(
         editOrder
           ? `✓ עודכנה הזמנה #${savedOrderId} עבור ${cleanName}`

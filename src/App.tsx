@@ -3,6 +3,7 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { FridayProvider } from './context/FridayContext';
 import { ContactDrawerProvider } from './context/ContactDrawerContext';
 import { ContactDrawer } from './components/ContactDrawer';
+import { OrderSavedToastHost } from './components/OrderSavedToast';
 import { PublicStorefront } from './pages/PublicStorefront';
 import { AuthScreen } from './components/AuthScreen';
 import { ForcePasswordChangeScreen } from './components/ForcePasswordChangeScreen';
@@ -440,6 +441,7 @@ export default function App() {
         <ContactDrawerProvider>
           <AppRouter />
           <ContactDrawer />
+          <OrderSavedToastHost />
         </ContactDrawerProvider>
       </FridayProvider>
     </AuthProvider>

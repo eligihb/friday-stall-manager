@@ -40,6 +40,7 @@ import {
   type UserLedgerResult,
 } from '../lib/accountingEngine';
 import { PaymentProofViewerButton } from '../components/PaymentProofUpload';
+import { notifyOrderSaved } from '../components/OrderSavedToast';
 import type {
   AdminProduct,
   BusinessSettings,
@@ -875,6 +876,13 @@ export function CustomerOrdersPage() {
         manager_discount_note: managerDiscountNote.trim(),
         include_vat: includeVat,
       };
+      let savedIdForToast: number | string = editingOrder ? editingOrder.id : '';
+      let savedAmountForToast = draftTotals.total;
+      const savedUnitsForToast = items.reduce((s, it) => s + it.quantity, 0);
+      const savedItemsSummary = items.map((it) => ({
+        name: products.find((p) => p.id === it.product_id)?.name || `מוצר #${it.product_id}`,
+        quantity: it.quantity,
+      }));
       if (editingOrder) {
         await apiFetch(`/api/orders/${editingOrder.id}`, {
           method: 'PUT',
@@ -906,8 +914,10 @@ export function CustomerOrdersPage() {
           const bundleId = `bundle-${Date.now()}`;
           const bundleLabel = recipientName.trim() || 'אגד מארזים';
           const payerId = selectedUserId ? Number(selectedUserId) : null;
+          let lastCreatedId: number | string = '';
+          let bundleTotalSum = 0;
           for (const subName of cleanBundleNames) {
-            await apiFetch('/api/orders', {
+            const bRes = await apiFetch<{ id: number; total_amount?: number }>('/api/orders', {
               method: 'POST',
               body: JSON.stringify({
                 friday_date: safeFriday,
@@ -930,9 +940,13 @@ export function CustomerOrdersPage() {
                 items,
               }),
             });
+            lastCreatedId = bRes.id;
+            bundleTotalSum += Number(bRes.total_amount ?? draftTotals.total);
           }
+          savedIdForToast = lastCreatedId;
+          savedAmountForToast = Math.round(bundleTotalSum * 100) / 100;
         } else {
-          await apiFetch('/api/orders', {
+          const createRes = await apiFetch<{ id: number; total_amount?: number }>('/api/orders', {
             method: 'POST',
             body: JSON.stringify({
               friday_date: safeFriday,
@@ -951,12 +965,21 @@ export function CustomerOrdersPage() {
               items,
             }),
           });
+          savedIdForToast = createRes.id;
+          if (createRes.total_amount !== undefined) savedAmountForToast = createRes.total_amount;
         }
       }
       setModalOpen(false);
       await loadData();
-      setSaveToast(wasEditing ? '✓ ההזמנה עודכנה' : '✓ ההזמנה נשמרה');
-      window.setTimeout(() => setSaveToast(''), 3500);
+      notifyOrderSaved({
+        orderId: savedIdForToast,
+        customerName: recipientName.trim(),
+        fridayDate: safeFriday,
+        totalUnits: savedUnitsForToast,
+        totalAmount: savedAmountForToast,
+        items: savedItemsSummary,
+        isEdit: wasEditing,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה בשמירת ההזמנה');
     } finally {

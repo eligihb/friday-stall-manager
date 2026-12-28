@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatILS, PAYMENT_METHOD_LABELS } from '../lib/format';
+import { notifyOrderSaved } from './OrderSavedToast';
 import { getFridayPricingStatus } from '../lib/pricingCutoff';
 import { isProductActiveForPricingMode } from '../lib/storefrontConfig';
 import { filterUsersByNameOrPhone, getPhoneLast4, parseWhatsAppMessage } from '../lib/whatsappParser';
@@ -360,7 +361,12 @@ export function WhatsAppOrderParser({
       });
 
       const discVal = Math.max(0, Number(discountValue) || 0);
-      await apiFetch('/api/orders', {
+      const waTotalUnits = parsedItems.reduce((s, it) => s + (Number(it.quantity) || 0), 0);
+      const waItemsSummary = parsedItems.map((it) => ({
+        name: productMap.get(it.product_id)?.name || `מוצר #${it.product_id}`,
+        quantity: it.quantity,
+      }));
+      const waRes = await apiFetch<{ id: number; total_amount?: number }>('/api/orders', {
         method: 'POST',
         body: JSON.stringify({
           friday_date: fridayDate,
@@ -377,6 +383,15 @@ export function WhatsAppOrderParser({
           notes: combinedNotes,
           items: itemsPayload,
         }),
+      });
+      notifyOrderSaved({
+        orderId: waRes.id,
+        customerName: finalName || selectedUser?.name || 'הזמנה',
+        fridayDate,
+        totalUnits: waTotalUnits,
+        totalAmount: waRes.total_amount ?? totals.total,
+        items: waItemsSummary,
+        isEdit: false,
       });
 
       setRawText('');
