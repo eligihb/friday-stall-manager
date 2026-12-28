@@ -911,8 +911,8 @@ export function PnLDrilldownModal({
                 )}
               </div>
 
-              {/* 2. הוצאות תפעול ישירות של שישי זה (מהכרטסת בלבד) */}
-              <div className="rounded-2xl bg-white border border-[#E8D5BE] p-3.5 space-y-2">
+              {/* 2. הוצאות תפעול ישירות של שישי זה (פירוט שורה-אחר-שורה מהכרטסת) */}
+              <div className="rounded-2xl bg-white border border-[#E8D5BE] p-3.5 space-y-2.5">
                 <button
                   type="button"
                   onClick={() => setSubView('other_expenses')}
@@ -933,6 +933,55 @@ export function PnLDrilldownModal({
                     <ChevronLeft className="w-4 h-4 text-slate-400" />
                   </div>
                 </button>
+
+                {computed.fridayExpenseTxs.length === 0 ? (
+                  <div className="pt-2 border-t border-[#F3EAE0] text-[11px] text-slate-400 font-semibold text-center">
+                    אין הוצאות תפעול ישירות מתועדות בכרטסת לשישי זה.
+                  </div>
+                ) : (
+                  <div className="pt-2 border-t border-[#F3EAE0] space-y-1.5">
+                    {computed.fridayExpenseTxs.map((tx) => {
+                      const isRec = Boolean(tx.recurring_expense_template_id || tx.recurring_key);
+                      const isPaid = tx.is_paid !== false;
+                      return (
+                        <div
+                          key={tx.id}
+                          className="px-2.5 py-1.5 rounded-xl bg-[#FDFBF7] border border-[#F1E6D8] flex items-center justify-between gap-2 text-[11px]"
+                        >
+                          <div className="min-w-0 flex-1 flex items-center gap-1.5 flex-wrap">
+                            <span className="font-extrabold text-slate-900 truncate">
+                              {tx.category || 'הוצאה'}
+                            </span>
+                            {tx.notes && !tx.notes.includes('הוצאה מתחדשת אוטומטית') && (
+                              <span className="text-[10px] text-slate-500 truncate">· {tx.notes}</span>
+                            )}
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
+                                isRec
+                                  ? 'bg-purple-100 text-purple-900'
+                                  : 'bg-amber-50 text-amber-900 border border-amber-200'
+                              }`}
+                            >
+                              {isRec ? '🔄 קבועה' : 'ישירה'}
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                isPaid
+                                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                  : 'bg-orange-50 text-orange-800 border border-orange-200'
+                              }`}
+                            >
+                              {isPaid ? 'שולם ✓' : 'ממתין לתשלום'}
+                            </span>
+                          </div>
+                          <span className="font-extrabold text-red-700 shrink-0 tabular-nums">
+                            -{formatILS(tx.amount)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               <div className="rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] px-3.5 py-2 flex items-center justify-between text-xs font-extrabold">

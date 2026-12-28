@@ -37,6 +37,7 @@ export function ExpensesLedgerModal({
   const [toDate, setToDate] = useState(defaultFridayDate || '');
   const [methodFilter, setMethodFilter] = useState<string>('all');
   const [scopeFilter, setScopeFilter] = useState<'all' | ExpenseScope>(initialScopeFilter);
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [showAddForm, setShowAddForm] = useState(false);
   const [showTemplatesPanel, setShowTemplatesPanel] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Transaction | null>(null);
@@ -45,6 +46,10 @@ export function ExpensesLedgerModal({
   const [editAmt, setEditAmt] = useState('');
   const [editMethod, setEditMethod] = useState<PaymentMethod>('cash');
   const [editScope, setEditScope] = useState<ExpenseScope>('friday_direct');
+  const [payingRecTx, setPayingRecTx] = useState<Transaction | null>(null);
+  const [payRecAmt, setPayRecAmt] = useState('');
+  const [payRecMethod, setPayRecMethod] = useState<PaymentMethod>('cash');
+  const [payRecDate, setPayRecDate] = useState(() => toLocalISODate(new Date()));
   const [busyTxId, setBusyTxId] = useState<number | null>(null);
 
   const [date, setDate] = useState(() => defaultFridayDate || toLocalISODate(new Date()));
@@ -89,6 +94,24 @@ export function ExpensesLedgerModal({
       ? `${fromDate.slice(8, 10)}/${fromDate.slice(5, 7)}/${fromDate.slice(0, 4)}`
       : '';
 
+  const matchesCategoryPill = (t: Transaction, catKey: string): boolean => {
+    if (catKey === 'all') return true;
+    const text = `${t.category || ''} ${t.notes || ''}`;
+    if (catKey === 'bakery') return /מאפייה|מאפיה/.test(text);
+    if (catKey === 'worker') return /עובד|שכר|משכורת/.test(text);
+    if (catKey === 'fuel') return /דלק|כביש 6|נסיע/.test(text);
+    if (catKey === 'packaging') return /אריז|שקיות|קופס/.test(text);
+    if (catKey === 'recurring') return Boolean(t.recurring_expense_template_id || t.recurring_key);
+    if (catKey === 'other') {
+      return (
+        !/מאפייה|מאפיה|עובד|שכר|משכורת|דלק|כביש 6|נסיע|אריז|שקיות|קופס/.test(text) &&
+        !t.recurring_expense_template_id &&
+        !t.recurring_key
+      );
+    }
+    return true;
+  };
+
   const expenses = useMemo(() => {
     return transactions
       .filter((t) => t.type === 'expense')
@@ -98,25 +121,31 @@ export function ExpensesLedgerModal({
         if (toDate && effDate > toDate) return false;
         if (methodFilter !== 'all' && t.payment_method !== methodFilter) return false;
         if (scopeFilter !== 'all' && resolveExpenseScope(t) !== scopeFilter) return false;
+        if (!matchesCategoryPill(t, categoryFilter)) return false;
         return true;
       })
       .sort((a, b) => (b.friday_date || b.date).localeCompare(a.friday_date || a.date) || b.id - a.id);
-  }, [transactions, fromDate, toDate, methodFilter, scopeFilter]);
+  }, [transactions, fromDate, toDate, methodFilter, scopeFilter, categoryFilter]);
 
-  // מעקב והיסטוריה לכל תבנית הוצאה מתחדשת מתוך התנועות הפיזיות בכרטסת
+  // מעקב והיסטוריה לכל תבנית הוצאה מתחדשת מתוך התנועות הפיזיות בכרטסת (כולל סטטוס תשלום לכל תאריך)
   const templateStats = useMemo(() => {
-    const map = new Map<number, { count: number; total: number; dates: string[] }>();
+    const map = new Map<
+      number,
+      { count: number; total: number; entries: Array<{ date: string; paid: boolean; amount: number }> }
+    >();
     for (const t of transactions) {
       if (t.type !== 'expense' || !t.recurring_expense_template_id) continue;
       const tid = Number(t.recurring_expense_template_id);
-      const cur = map.get(tid) || { count: 0, total: 0, dates: [] };
+      const cur = map.get(tid) || { count: 0, total: 0, entries: [] };
       cur.count += 1;
       cur.total = Math.round((cur.total + (Number(t.amount) || 0)) * 100) / 100;
-      if (t.date) cur.dates.push(t.date);
+      if (t.date) {
+        cur.entries.push({ date: t.date, paid: t.is_paid !== false, amount: Number(t.amount) || 0 });
+      }
       map.set(tid, cur);
     }
     for (const v of map.values()) {
-      v.dates.sort((a, b) => b.localeCompare(a));
+      v.entries.sort((a, b) => b.date.localeCompare(a.date));
     }
     return map;
   }, [transactions]);
@@ -195,18 +224,26 @@ export function ExpensesLedgerModal({
     }
   };
 
-  const handleMarkPaid = async (t: Transaction) => {
-    setBusyTxId(t.id);
+  const handleConfirmMarkPaid = async () => {
+    if (!payingRecTx) return;
+    const amt = Number(payRecAmt);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setError('יש להזין סכום תשלום חיובי');
+      return;
+    }
+    setBusyTxId(payingRecTx.id);
     setError('');
     try {
-      await apiFetch(`/api/transactions/${t.id}`, {
+      await apiFetch(`/api/transactions/${payingRecTx.id}`, {
         method: 'PUT',
         body: JSON.stringify({
-          amount: t.amount,
-          payment_method: t.payment_method,
+          amount: amt,
+          payment_method: payRecMethod,
+          date: payRecDate || payingRecTx.date,
           is_paid: true,
         }),
       });
+      setPayingRecTx(null);
       await onChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה בסימון ההוצאה כשולמה');
@@ -338,7 +375,7 @@ export function ExpensesLedgerModal({
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white font-extrabold"
             >
               <Plus className="w-4 h-4" />
-              <span>{showAddForm ? 'סגור טופס' : '+ תעד הוצאה חדשה'}</span>
+              <span>{showAddForm ? 'סגור טופס' : 'הוצאה חדשה'}</span>
             </button>
           </div>
         </div>
@@ -352,7 +389,7 @@ export function ExpensesLedgerModal({
             </div>
             <div className="space-y-1.5 max-h-56 overflow-y-auto">
               {fixedExpenses.map((fx) => {
-                const st = templateStats.get(fx.id) || { count: 0, total: 0, dates: [] };
+                const st = templateStats.get(fx.id) || { count: 0, total: 0, entries: [] };
                 const interval = Math.max(1, Number(fx.interval_count) || 1);
                 const freqLabel =
                   fx.frequency === 'monthly'
@@ -412,15 +449,22 @@ export function ExpensesLedgerModal({
                         </button>
                       </div>
                     </div>
-                    {st.dates.length > 0 && (
+                    {st.entries.length > 0 && (
                       <div className="flex flex-wrap gap-1 pt-1 border-t border-slate-100">
-                        {st.dates.slice(0, 8).map((d) => (
-                          <span key={d} className="px-1.5 py-0.5 rounded bg-slate-50 border border-slate-200 text-[10px] tabular-nums text-slate-600">
-                            {d}
+                        {st.entries.slice(0, 8).map((en, idx) => (
+                          <span
+                            key={`${en.date}-${idx}`}
+                            className={`px-1.5 py-0.5 rounded border text-[10px] tabular-nums font-bold ${
+                              en.paid
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                : 'bg-orange-50 border-orange-200 text-orange-800'
+                            }`}
+                          >
+                            {en.date} · {en.paid ? 'שולם ✓' : 'ממתין'}
                           </span>
                         ))}
-                        {st.dates.length > 8 && (
-                          <span className="text-[10px] text-slate-400 font-bold">+{st.dates.length - 8} נוספים</span>
+                        {st.entries.length > 8 && (
+                          <span className="text-[10px] text-slate-400 font-bold">+{st.entries.length - 8} נוספים</span>
                         )}
                       </div>
                     )}
@@ -645,6 +689,34 @@ export function ExpensesLedgerModal({
           ))}
         </div>
 
+        {/* סינון מהיר לפי קטגוריה */}
+        <div className="flex items-center gap-1 flex-wrap">
+          {(
+            [
+              { key: 'all', label: 'הכל' },
+              { key: 'bakery', label: 'מאפייה' },
+              { key: 'worker', label: 'עובד' },
+              { key: 'fuel', label: 'דלק' },
+              { key: 'packaging', label: 'אריזות' },
+              { key: 'recurring', label: '🔄 קבועות' },
+              { key: 'other', label: 'אחר' },
+            ] as const
+          ).map((cat) => (
+            <button
+              key={cat.key}
+              type="button"
+              onClick={() => setCategoryFilter(cat.key)}
+              className={`px-2 py-1 rounded-lg text-[10px] font-extrabold border transition-colors ${
+                categoryFilter === cat.key
+                  ? 'bg-[#C85A17] text-white border-[#C85A17]'
+                  : 'bg-[#FAF6F0] text-slate-700 border-[#E8D5BE] hover:bg-amber-50'
+              }`}
+            >
+              {cat.label}
+            </button>
+          ))}
+        </div>
+
         {/* סינון לפי תאריך וסוג תשלום */}
         <div className="p-2.5 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] flex flex-wrap items-center gap-2">
           <Filter className="w-3.5 h-3.5 text-slate-500 shrink-0" />
@@ -692,8 +764,23 @@ export function ExpensesLedgerModal({
 
         {/* יומן הוצאות כרונולוגי */}
         {expenses.length === 0 ? (
-          <div className="py-8 text-center text-slate-400 font-semibold">
-            אין הוצאות מתועדות בסינון הנוכחי.
+          <div className="py-8 text-center space-y-2.5">
+            <div className="text-slate-500 font-bold">
+              {isFilteredToSingleFriday
+                ? 'אין תנועות הוצאה לתאריך זה'
+                : 'אין הוצאות מתועדות בסינון הנוכחי.'}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setShowAddForm(true);
+                if (isFilteredToSingleFriday) setDate(fromDate);
+              }}
+              className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white font-extrabold text-xs"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>הוצאה חדשה</span>
+            </button>
           </div>
         ) : (
           <div className="border border-[#E8D5BE] rounded-2xl divide-y divide-[#F1E6D8] overflow-hidden max-h-[50vh] overflow-y-auto">
@@ -731,7 +818,12 @@ export function ExpensesLedgerModal({
                           <button
                             type="button"
                             disabled={busyTxId === t.id}
-                            onClick={() => void handleMarkPaid(t)}
+                            onClick={() => {
+                              setPayingRecTx(t);
+                              setPayRecAmt(String(t.amount));
+                              setPayRecMethod(t.payment_method);
+                              setPayRecDate(toLocalISODate(new Date()));
+                            }}
                             className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-extrabold"
                           >
                             <Check className="w-3 h-3" />
@@ -777,6 +869,54 @@ export function ExpensesLedgerModal({
                       </button>
                     </div>
                   </div>
+                  {payingRecTx?.id === t.id && (
+                    <div className="p-2 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-wrap items-center gap-2">
+                      <span className="text-[10px] font-extrabold text-emerald-900">אישור תשלום בפועל:</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        dir="ltr"
+                        value={payRecAmt}
+                        onChange={(e) => setPayRecAmt(e.target.value)}
+                        className="w-20 px-2 py-1 rounded-lg border border-emerald-300 bg-white font-extrabold text-left"
+                        title="סכום ששולם בפועל"
+                      />
+                      <select
+                        value={payRecMethod}
+                        onChange={(e) => setPayRecMethod(e.target.value as PaymentMethod)}
+                        className="px-2 py-1 rounded-lg border border-emerald-300 bg-white font-bold"
+                      >
+                        {EXPENSE_PAYMENT_METHODS.map((pm) => (
+                          <option key={pm} value={pm}>
+                            {PAYMENT_METHOD_LABELS[pm]}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="date"
+                        value={payRecDate}
+                        onChange={(e) => setPayRecDate(e.target.value)}
+                        className="px-2 py-1 rounded-lg border border-emerald-300 bg-white font-bold"
+                        title="תאריך תשלום בפועל"
+                      />
+                      <button
+                        type="button"
+                        disabled={busyTxId === t.id}
+                        onClick={() => void handleConfirmMarkPaid()}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold"
+                      >
+                        ✓ אשר תשלום
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPayingRecTx(null)}
+                        className="p-1 rounded-lg text-slate-500 hover:bg-emerald-100"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                   {isEditingThis && (
                     <div className="p-2 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] flex flex-wrap items-center gap-2">
                       <input

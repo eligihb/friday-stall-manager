@@ -119,7 +119,12 @@ function calcPctChange(current: number, previous: number): { pct: number; dir: '
   };
 }
 
-export function FinancePage() {
+export interface FinancePageProps {
+  /** 'journal' = טאב יומן וקופה (תנועות והזנה בפועל בלבד) | 'analytics' = טאב דוחות P&L (קריאה וניתוח בלבד) */
+  viewMode?: 'journal' | 'analytics';
+}
+
+export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
   const { fridayDate: globalFriday } = useFriday();
   const { openContactById } = useContactDrawer();
 
@@ -246,6 +251,29 @@ export function FinancePage() {
       return {
         current: { from: curFri, to: curFri, label: resolved.label, weeks: 1, months: 1 / 4.33 },
         previous: { from: prevFri, to: prevFri, label: formatFridayLabel(prevFri), weeks: 1, months: 1 / 4.33 },
+      };
+    }
+    if (periodSel.mode === '3months' || periodSel.mode === '6months') {
+      const span = periodSel.mode === '3months' ? 3 : 6;
+      const prevEndMonth = shiftMonthIso(periodSel.month, -span);
+      const prevStartMonth = shiftMonthIso(prevEndMonth, -(span - 1));
+      const [pey, pem] = prevEndMonth.split('-').map(Number);
+      const prevLastDay = new Date(pey, pem, 0).getDate();
+      return {
+        current: {
+          from: resolved.fromDate || `${periodSel.month}-01`,
+          to: resolved.toDate || `${periodSel.month}-31`,
+          label: resolved.label,
+          weeks: Math.max(1, resolved.fridays.length),
+          months: span,
+        },
+        previous: {
+          from: `${prevStartMonth}-01`,
+          to: `${prevEndMonth}-${String(prevLastDay).padStart(2, '0')}`,
+          label: `${span} חודשים קודמים`,
+          weeks: Math.round(span * 4.33),
+          months: span,
+        },
       };
     }
     if (periodSel.mode === 'month') {
@@ -426,6 +454,18 @@ export function FinancePage() {
       ),
     [computeRangeMetrics, periodBounds]
   );
+
+  const activePeriodExpensesSummary = useMemo(() => {
+    const from = periodBounds.current.from;
+    const to = periodBounds.current.to;
+    const list = transactions.filter((t) => {
+      if (t.type !== 'expense') return false;
+      const eff = t.friday_date || t.date;
+      return Boolean(eff && eff >= from && eff <= to);
+    });
+    const sum = Math.round(list.reduce((s, t) => s + (Number(t.amount) || 0), 0) * 100) / 100;
+    return { count: list.length, sum };
+  }, [transactions, periodBounds]);
 
   const singleFridayOverheadInsight = useMemo(() => {
     if (periodSel.mode !== 'friday') return null;
@@ -696,75 +736,69 @@ export function FinancePage() {
           📅 {timeframeStyle.bannerText}
         </div>
       )}
-      {/* כותרת עליונה + כפתורי מודאל הוצאה קופץ */}
+      {/* כותרת עליונה — הפרדת תפקידים חדה בין 'יומן וקופה' (הזנה) ל-'דוחות P&L' (קריאה וניתוח) */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div>
-          <h2 className="font-serif text-3xl font-bold text-slateink-800">כספים וביצועים</h2>
+          <h2 className="font-serif text-3xl font-bold text-slateink-800">
+            {viewMode === 'journal' ? 'יומן וקופה' : 'כספים וביצועים (P&L)'}
+          </h2>
           <p className="text-sm text-slate-600 mt-0.5">
-            סיכום מכירות, הוצאות, רווח נקי, השוואת תקופות וגרף ביצועים ({periodBounds.current.label} מול {periodBounds.previous.label}).
+            {viewMode === 'journal'
+              ? 'תיעוד תנועות בפועל, הוצאות ישירות וכלליות, הוצאות מתחדשות ויומן כרטסת.'
+              : `סיכום הכנסות, הוצאות, רווח תפעולי ורווח נקי סופי (${periodBounds.current.label} מול ${periodBounds.previous.label}).`}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => openExpenseModal('weekly')}
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-extrabold text-xs shadow-sm"
-          >
-            <Plus className="w-4 h-4" />
-            <span>+ הזן הוצאה שבועית</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => openExpenseModal('monthly')}
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#2B1B12] hover:bg-[#3d281c] text-amber-50 font-extrabold text-xs shadow-sm"
-          >
-            <Plus className="w-4 h-4" />
-            <span>+ הזן הוצאה חודשית</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setBakeryLedgerOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 font-extrabold text-xs shadow-sm"
-          >
-            <span>🥖 כרטסת מאפייה</span>
-          </button>
-          <ReportExportBar
-            title="דוח כספים וביצועים"
-            periodLabel={`תקופה: ${periodBounds.current.label}`}
-            filename={`finance-${periodBounds.current.from}_${periodBounds.current.to}.csv`}
-            headers={['מדד', 'סכום / כמות']}
-            rows={[
-              ['הכנסות', currentMetrics.revenue],
-              ['הוצאות ועלות סחורה', currentMetrics.expenses],
-              ['יחידות שהוזמנו', currentMetrics.unitsOrdered],
-              ['לקוחות פעילים', currentMetrics.uniqueCustomers],
-            ]}
-            summaryRow={['רווח נקי', currentMetrics.netProfit]}
-          />
+          {viewMode === 'journal' ? (
+            <button
+              type="button"
+              onClick={() => openExpensesLedger(periodSel.mode === 'friday' ? periodSel.fridayDate : undefined, 'all')}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white font-extrabold text-xs shadow-sm"
+            >
+              <Plus className="w-4 h-4" />
+              <span>הוצאה חדשה</span>
+            </button>
+          ) : (
+            <ReportExportBar
+              title="דוח כספים וביצועים"
+              periodLabel={`תקופה: ${periodBounds.current.label}`}
+              filename={`finance-${periodBounds.current.from}_${periodBounds.current.to}.csv`}
+              headers={['מדד', 'סכום / כמות']}
+              rows={[
+                ['הכנסות', currentMetrics.revenue],
+                [periodSel.mode === 'friday' ? 'הוצאות ישירות לשישי' : 'הוצאות תקופה', currentMetrics.expenses],
+                ['יחידות שהוזמנו', currentMetrics.unitsOrdered],
+                ['לקוחות פעילים', currentMetrics.uniqueCustomers],
+              ]}
+              summaryRow={[periodSel.mode === 'friday' ? 'רווח תפעולי' : 'רווח נקי סופי', currentMetrics.netProfit]}
+            />
+          )}
         </div>
       </div>
 
-      {/* תגית תקופה ברורה + כפתור כרטסת הוצאות */}
-      <div className="px-3.5 py-2 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] text-xs font-extrabold text-slate-700 flex items-center justify-between gap-2 flex-wrap">
+      {/* תגית תקופה ברורה + כפתור כרטסת הוצאות עם מונה וסכום חיים */}
+      <div className="px-3.5 py-2.5 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] text-xs font-extrabold text-slate-700 flex items-center justify-between gap-2 flex-wrap tabular-nums">
         <div className="flex items-center gap-2">
           <span>תקופה: {periodBounds.current.label}</span>
-          <span className="text-[11px] text-slate-500 tabular-nums" dir="ltr">
+          <span className="text-[11px] text-slate-500" dir="ltr">
             ({periodBounds.current.from} → {periodBounds.current.to})
           </span>
         </div>
         <button
           type="button"
           onClick={() => openExpensesLedger(periodSel.mode === 'friday' ? periodSel.fridayDate : undefined)}
-          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-red-800 font-extrabold text-xs cursor-pointer transition-colors"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-red-800 font-extrabold text-xs cursor-pointer transition-colors"
         >
           <Wallet className="w-3.5 h-3.5" />
-          <span>כרטסת הוצאות ויומן</span>
+          <span>
+            כרטסת הוצאות ויומן ({activePeriodExpensesSummary.count} תנועות · {formatILS(activePeriodExpensesSummary.sum)})
+          </span>
           <ChevronLeft className="w-3.5 h-3.5" />
         </button>
       </div>
 
-      {/* בורר תקופה אחיד: שישי בודד | חודש | בחירת שבועות | הכל */}
+      {/* בורר תקופה אחיד: שישי בודד | חודש | 3 חודשים | חצי שנה | בחירת שבועות | הכל */}
       <PeriodSelector
         value={periodSel}
         onChange={(next) => {
@@ -773,6 +807,23 @@ export function FinancePage() {
         }}
         availableFridays={availableFridays}
       />
+
+      {/* מצב ריק ברור ביומן וקופה כשאין תנועות הוצאה לתאריך הנבחר */}
+      {viewMode === 'journal' && activePeriodExpensesSummary.count === 0 && (
+        <div className="p-4 rounded-2xl bg-white border border-[#E8D5BE] flex items-center justify-between gap-3 flex-wrap">
+          <div className="text-xs font-bold text-slate-600">
+            אין תנועות הוצאה לתאריך זה ({periodBounds.current.label}).
+          </div>
+          <button
+            type="button"
+            onClick={() => openExpensesLedger(periodSel.mode === 'friday' ? periodSel.fridayDate : undefined, 'all')}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white font-extrabold text-xs"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>הוצאה חדשה</span>
+          </button>
+        </div>
+      )}
 
       {toast && (
         <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm font-bold flex items-center gap-2">
@@ -786,16 +837,18 @@ export function FinancePage() {
         </div>
       )}
 
-      {/* 5 כרטיסי סיכום בראש דף הכספים + השוואה אוטומטית לתקופה הקודמת */}
+      {/* 5 כרטיסי סיכום + שכבת הוצאות 2 + גרף — מוצגים ב-'דוחות P&L' בלבד */}
+      {viewMode === 'analytics' && (
+        <>
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 tabular-nums">
-        {/* 1. הכנסות (פדיון מכירות) — לחיץ לפירוט ועריכה */}
+        {/* 1. הכנסות (פדיון מכירות) — לחיץ לפירוט */}
         <button
           type="button"
           onClick={() => openFridayDrilldown('revenue')}
           className="text-right bg-white rounded-2xl border border-[#E8D5BE] hover:border-emerald-400 hover:bg-emerald-50/30 p-4 shadow-soft space-y-2 transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between gap-1">
-            <span className="text-xs font-extrabold text-slate-600">תקבולים (פדיון מכירות)</span>
+            <span className="text-xs font-extrabold text-slate-600">הכנסות</span>
             {renderComparisonBadge(currentMetrics.revenue, prevMetrics.revenue)}
           </div>
           <div className="text-2xl font-extrabold text-emerald-700">
@@ -803,18 +856,20 @@ export function FinancePage() {
           </div>
           <div className="flex items-center justify-between text-[11px]">
             <span className="text-slate-400">קודם: {formatILS(prevMetrics.revenue)}</span>
-            <span className="font-bold text-emerald-700">לפירוט ועריכה ‹</span>
+            <span className="font-bold text-emerald-700">לפירוט ‹</span>
           </div>
         </button>
 
-        {/* 2. הוצאות (כולל פחת אבוד) — לחיץ לפירוט ועריכה */}
+        {/* 2. הוצאות ישירות לשישי / הוצאות תקופה — לחיץ לפירוט */}
         <button
           type="button"
           onClick={() => openFridayDrilldown('expenses')}
           className="text-right bg-white rounded-2xl border border-[#E8D5BE] hover:border-red-400 hover:bg-red-50/30 p-4 shadow-soft space-y-2 transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between gap-1">
-            <span className="text-xs font-extrabold text-slate-600">הוצאות (כולל פחת)</span>
+            <span className="text-xs font-extrabold text-slate-600">
+              {periodSel.mode === 'friday' ? 'הוצאות ישירות לשישי' : 'הוצאות ישירות וכלליות'}
+            </span>
             {renderComparisonBadge(currentMetrics.expenses, prevMetrics.expenses, true)}
           </div>
           <div className="text-2xl font-extrabold text-red-600">
@@ -822,11 +877,11 @@ export function FinancePage() {
           </div>
           <div className="flex items-center justify-between text-[11px]">
             <span className="text-slate-400">קודם: {formatILS(prevMetrics.expenses)}</span>
-            <span className="font-bold text-red-700">לפירוט ועריכה ‹</span>
+            <span className="font-bold text-red-700">לפירוט ‹</span>
           </div>
         </button>
 
-        {/* 3. רווח נקי בפועל — לחיץ לפירוט */}
+        {/* 3. רווח תפעולי (שישי) / רווח נקי סופי (תקופה) — לחיץ לפירוט */}
         <button
           type="button"
           onClick={() => openFridayDrilldown('revenue')}
@@ -837,7 +892,9 @@ export function FinancePage() {
           }`}
         >
           <div className="flex items-center justify-between gap-1">
-            <span className="text-xs font-extrabold text-slate-800">רווח נקי בפועל</span>
+            <span className="text-xs font-extrabold text-slate-800">
+              {periodSel.mode === 'friday' ? 'רווח תפעולי' : 'רווח נקי סופי'}
+            </span>
             {renderComparisonBadge(currentMetrics.netProfit, prevMetrics.netProfit)}
           </div>
           <div
@@ -1081,7 +1138,12 @@ export function FinancePage() {
           })}
         </div>
       </section>
+        </>
+      )}
 
+      {/* ניהול הוצאות מתחדשות ויומן תנועות — מוצגים ב-'יומן וקופה' בלבד */}
+      {viewMode === 'journal' && (
+        <>
       {/* ניהול הוצאות קבועות (שבועיות וחודשיות) */}
       <section className="bg-white rounded-3xl border border-[#E8D5BE] shadow-soft p-5 space-y-4">
         <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1241,6 +1303,8 @@ export function FinancePage() {
           </div>
         )}
       </section>
+        </>
+      )}
 
       {/* =====================================================================
           חלונית קופצת (Modal) ממורכזת ונקייה להזנת הוצאה שבועית / חודשית

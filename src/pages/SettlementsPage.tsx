@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, Pencil, Trash2, CheckCircle2, Wallet, HandCoins, Package } from 'lucide-react';
 import { BottomSheet } from '../components/BottomSheet';
+import { BakeryLedgerModal } from '../components/BakeryLedgerModal';
+import { useContactDrawer } from '../context/ContactDrawerContext';
 import { useFriday } from '../context/FridayContext';
 import { formatILS } from '../lib/format';
 import { scheduleCloudPush } from '../lib/supabaseSync';
 import { apiFetch } from '../lib/api';
-import type { AdminProduct, Order } from '../types';
+import type { AdminProduct, Order, User } from '../types';
 
 const STORAGE_KEY = 'fsm_settlements_v1';
 const SEED_FRIDAY = '2026-12-18';
@@ -219,6 +221,23 @@ const statusLabel = (movement: SettlementMovement) => {
 };
 
 export function SettlementsPage() {
+  const { openContactById } = useContactDrawer();
+  const [bakeryLedgerOpen, setBakeryLedgerOpen] = useState(false);
+  const [keyAccounts, setKeyAccounts] = useState<User[]>([]);
+
+  useEffect(() => {
+    apiFetch<{ users: User[] }>('/api/users')
+      .then((res) => {
+        const list = (res.users || []).filter(
+          (u) =>
+            u.role === 'supplier' ||
+            u.default_pricing_mode === 'cost' ||
+            Math.abs(Number(u.balance) || 0) >= 0.01
+        );
+        setKeyAccounts(list);
+      })
+      .catch(() => {});
+  }, []);
   const { fridayDate } = useFriday();
   const [data, setData] = useState<SettlementsData>(loadData);
   const [movementEditorOpen, setMovementEditorOpen] = useState(false);
@@ -575,13 +594,50 @@ export function SettlementsPage() {
 
   return (
     <div dir="rtl" className="mx-auto max-w-6xl space-y-5 pb-8">
-      <header className="rounded-2xl border border-[#E8D5BE] bg-white p-4 sm:p-5">
-        <h1 className="text-2xl font-extrabold text-slate-900">התחשבנות והחזרים</h1>
-        <p className="mt-1 text-sm text-slate-600">
-          רישום נפרד להלוואות, החזרים ומקדמות — אינו משנה את חישובי הרווח השבועי של הדוכן.
-        </p>
+      <header className="rounded-2xl border border-[#E8D5BE] bg-white p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h1 className="text-2xl font-extrabold text-slate-900">התחשבנות ויתרות פתוחות</h1>
+            <p className="mt-1 text-sm text-slate-600">
+              כרטסת מאפייה, כרטסות לקוחות וסיטונאים, והחזרים — נפרד מדוחות הרווח וההפסד.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBakeryLedgerOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 font-extrabold text-xs shadow-sm"
+          >
+            <span>🥖 כרטסת מאפייה והתחשבנות</span>
+          </button>
+        </div>
+
+        {keyAccounts.length > 0 && (
+          <div className="pt-2 border-t border-[#F1E6D8] flex flex-wrap items-center gap-1.5 text-xs tabular-nums">
+            <span className="font-bold text-slate-500">כרטסות פעילות:</span>
+            {keyAccounts.slice(0, 8).map((u) => (
+              <button
+                key={u.id}
+                type="button"
+                onClick={() => openContactById(u.id)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[#FAF6F0] hover:bg-amber-50 border border-[#E8D5BE] font-extrabold text-slate-800 transition-colors"
+              >
+                <span>{u.name}</span>
+                {Math.abs(u.balance) >= 0.01 && (
+                  <span className={u.balance > 0 ? 'text-emerald-700' : 'text-red-600'}>
+                    {u.balance > 0 ? `זכות ${formatILS(u.balance)}` : `חוב ${formatILS(Math.abs(u.balance))}`}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+        )}
         {toast && <div role="status" className="mt-3 rounded-xl bg-emerald-50 px-3 py-2 text-sm font-bold text-emerald-800">{toast}</div>}
       </header>
+
+      <BakeryLedgerModal
+        open={bakeryLedgerOpen}
+        onClose={() => setBakeryLedgerOpen(false)}
+      />
 
       <section aria-label="סיכום" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {[

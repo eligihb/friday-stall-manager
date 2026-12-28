@@ -2,7 +2,7 @@ import React from 'react';
 import { ChevronRight, ChevronLeft, Calendar } from 'lucide-react';
 import { formatFridayLabel, getNextFridayISO } from '../lib/format';
 
-export type PeriodMode = 'friday' | 'month' | 'weeks' | 'all';
+export type PeriodMode = 'friday' | 'month' | '3months' | '6months' | 'weeks' | 'all';
 
 export interface PeriodSelection {
   mode: PeriodMode;
@@ -117,6 +117,32 @@ export function resolvePeriodSelection(
       toDate: `${sel.month}-${String(lastDay).padStart(2, '0')}`,
     };
   }
+  if (sel.mode === '3months' || sel.mode === '6months') {
+    const monthsSpan = sel.mode === '3months' ? 3 : 6;
+    const endMonth = sel.month || getNextFridayISO().slice(0, 7);
+    const startMonth = shiftMonthIso(endMonth, -(monthsSpan - 1));
+    const [ey, em] = endMonth.split('-').map(Number);
+    const lastDay = new Date(ey, em, 0).getDate();
+    const fromDate = `${startMonth}-01`;
+    const toDate = `${endMonth}-${String(lastDay).padStart(2, '0')}`;
+    const fridaysSet = new Set<string>();
+    for (let i = 0; i < monthsSpan; i++) {
+      const mIso = shiftMonthIso(startMonth, i);
+      for (const f of getCalendarFridaysInMonth(mIso)) fridaysSet.add(f);
+    }
+    for (const f of availableFridays) {
+      if (f >= fromDate && f <= toDate) fridaysSet.add(f);
+    }
+    return {
+      fridays: Array.from(fridaysSet).sort(),
+      label:
+        sel.mode === '3months'
+          ? `3 חודשים (${formatMonthHebrew(startMonth)} – ${formatMonthHebrew(endMonth)})`
+          : `חצי שנה (${formatMonthHebrew(startMonth)} – ${formatMonthHebrew(endMonth)})`,
+      fromDate,
+      toDate,
+    };
+  }
   if (sel.mode === 'weeks') {
     const sorted = Array.from(new Set(sel.selectedFridays)).sort();
     const label =
@@ -166,12 +192,14 @@ export function PeriodSelector({
       dir="rtl"
       className="bg-white rounded-2xl border border-[#E8D5BE] p-2.5 space-y-2 shadow-sm"
     >
-      {/* שורה 1: 4 מצבים בשורה אחת */}
-      <div className="grid grid-cols-4 gap-1 bg-[#FAF6F0] p-1 rounded-xl border border-[#E8D5BE]">
+      {/* שורה 1: 6 מצבים ברשת נקייה */}
+      <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 bg-[#FAF6F0] p-1 rounded-xl border border-[#E8D5BE]">
         {(
           [
             { key: 'friday', label: 'שישי בודד' },
             { key: 'month', label: 'חודש' },
+            { key: '3months', label: '3 חודשים' },
+            { key: '6months', label: 'חצי שנה' },
             { key: 'weeks', label: 'בחירת שבועות' },
             { key: 'all', label: 'הכל' },
           ] as Array<{ key: PeriodMode; label: string }>
@@ -221,7 +249,7 @@ export function PeriodSelector({
         </div>
       )}
 
-      {value.mode === 'month' && (
+      {(value.mode === 'month' || value.mode === '3months' || value.mode === '6months') && (
         <div className="flex items-center justify-between gap-2 px-1">
           <button
             type="button"

@@ -406,13 +406,18 @@ function AppRouter() {
           {adminTab === 'users' && <UsersPage />}
           {adminTab === 'products' && <ProductsCatalog />}
           {adminTab === 'flyer' && <FlyerPage />}
-          {adminTab === 'finance' && <FinancePage />}
+          {adminTab === 'finance' && <FinancePage viewMode="journal" />}
           {adminTab === 'settlements' && <SettlementsPage />}
           {adminTab === 'cash-waste' && <CashAndWastePage />}
           {adminTab === 'profitability' && <ProfitabilityInsightsPage />}
           {adminTab === 'insights-briefing' && <InsightsBriefingPage />}
           {adminTab === 'eliyah-handoff' && <EliyahHandoffPage onNavigate={setAdminTab} />}
-          {adminTab === 'reports' && <ReportsPage />}
+          {adminTab === 'reports' && (
+            <div className="space-y-8">
+              <FinancePage viewMode="analytics" />
+              <ReportsPage />
+            </div>
+          )}
           {adminTab === 'settings' && <SettingsPage />}
         </>
       ) : (
