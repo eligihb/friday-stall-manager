@@ -922,8 +922,14 @@ export function PnLDrilldownModal({
                     <div className="font-extrabold text-sm text-slate-900">
                       2. הוצאות תפעול ישירות של שישי זה (מהכרטסת)
                     </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">
-                      עובד, דלק, תפעול שישי ({computed.fridayExpenseTxs.length} תנועות בכרטסת)
+                    <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-2 flex-wrap">
+                      <span>עובד, דלק, תפעול שישי ({computed.fridayExpenseTxs.length} תנועות)</span>
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 font-bold">
+                        שולם בפועל: {formatILS(computed.pnl.directOperatingPaid)}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-orange-50 text-orange-800 font-bold">
+                        חובה פתוחה: {formatILS(computed.pnl.directOperatingUnpaid)}
+                      </span>
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -942,7 +948,11 @@ export function PnLDrilldownModal({
                   <div className="pt-2 border-t border-[#F3EAE0] space-y-1.5">
                     {computed.fridayExpenseTxs.map((tx) => {
                       const isRec = Boolean(tx.recurring_expense_template_id || tx.recurring_key);
-                      const isPaid = tx.is_paid !== false;
+                      const isPaid = tx.status !== 'unpaid' && tx.is_paid !== false;
+                      const timeTag =
+                        tx.occurred_at && tx.occurred_at.length >= 16
+                          ? tx.occurred_at.slice(11, 16)
+                          : '';
                       return (
                         <div
                           key={tx.id}
@@ -952,6 +962,11 @@ export function PnLDrilldownModal({
                             <span className="font-extrabold text-slate-900 truncate">
                               {tx.category || 'הוצאה'}
                             </span>
+                            {timeTag && (
+                              <span className="text-[10px] text-slate-400 tabular-nums" dir="ltr">
+                                {timeTag}
+                              </span>
+                            )}
                             {tx.notes && !tx.notes.includes('הוצאה מתחדשת אוטומטית') && (
                               <span className="text-[10px] text-slate-500 truncate">· {tx.notes}</span>
                             )}
@@ -971,7 +986,7 @@ export function PnLDrilldownModal({
                                   : 'bg-orange-50 text-orange-800 border border-orange-200'
                               }`}
                             >
-                              {isPaid ? 'שולם ✓' : 'ממתין לתשלום'}
+                              {isPaid ? 'שולם ✓' : 'חובה (לא שולם)'}
                             </span>
                           </div>
                           <span className="font-extrabold text-red-700 shrink-0 tabular-nums">

@@ -1,4 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
+import { buildTransactionBusinessSignature } from './dedupTransactions';
+import type { Transaction } from '../types';
 import {
   DEFAULT_SUPABASE_ANON_KEY,
   DEFAULT_SUPABASE_URL,
@@ -488,32 +490,73 @@ function mergeRemoteAndLocalMainDb(
       }
     }
 
-    let maxTxId = Math.max(
-      0,
-      ...(Array.isArray(baseDb.transactions) ? baseDb.transactions : []).map((t: { id?: number }) => Number(t.id) || 0),
-      ...(Array.isArray(secondaryDb.transactions) ? secondaryDb.transactions : []).map((t: { id?: number }) => Number(t.id) || 0)
-    );
-    const baseTx: Array<{ id: number; uid?: string }> = (
-      Array.isArray(baseDb.transactions) ? [...baseDb.transactions] : []
+    const baseTx: Transaction[] = (
+      Array.isArray(baseDb.transactions) ? [...(baseDb.transactions as Transaction[])] : []
     ).filter((t) => !deletedTxIdSet.has(String(t.id)) && (!t.uid || !deletedUidSet.has(t.uid)));
-    const baseTxIds = new Set(baseTx.map((t) => String(t.id)));
-    const baseTxUids = new Set(baseTx.map((t) => t.uid).filter(Boolean) as string[]);
-    const secTx: Array<{ id: number; uid?: string }> = Array.isArray(secondaryDb.transactions)
-      ? secondaryDb.transactions
+    const baseTxById = new Map<string, number>();
+    const baseTxByUid = new Map<string, number>();
+    const baseTxBySig = new Map<string, number>();
+    baseTx.forEach((t, idx) => {
+      baseTxById.set(String(t.id), idx);
+      if (t.uid) baseTxByUid.set(t.uid, idx);
+      if (!t.idempotency_key) {
+        baseTxBySig.set(buildTransactionBusinessSignature(t), idx);
+      }
+    });
+
+    const mergeCanonicalTx = (existing: Transaction, incoming: Transaction): Transaction => {
+      const mergedPaid =
+        existing.status === 'paid' ||
+        incoming.status === 'paid' ||
+        existing.is_paid === true ||
+        incoming.is_paid === true;
+      const mergedClosing =
+        Boolean(existing.included_in_stall_closing) || Boolean(incoming.included_in_stall_closing);
+      return {
+        ...existing,
+        ...(incoming.uid && !existing.uid ? { uid: incoming.uid } : {}),
+        ...(mergedClosing
+          ? {
+              included_in_stall_closing: true,
+              stall_closing_date: incoming.stall_closing_date || existing.stall_closing_date || null,
+            }
+          : {}),
+        ...(mergedPaid
+          ? {
+              status: 'paid' as const,
+              is_paid: true,
+              paid_at: incoming.paid_at || existing.paid_at || null,
+              paid_time_mode: incoming.paid_time_mode || existing.paid_time_mode || null,
+            }
+          : {}),
+        ...(incoming.payment_proof_image && !existing.payment_proof_image
+          ? { payment_proof_image: incoming.payment_proof_image }
+          : {}),
+        ...(incoming.reference && !existing.reference ? { reference: incoming.reference } : {}),
+      };
+    };
+
+    const secTx: Transaction[] = Array.isArray(secondaryDb.transactions)
+      ? (secondaryDb.transactions as Transaction[])
       : [];
     for (const t of secTx) {
       if (deletedTxIdSet.has(String(t.id)) || (t.uid && deletedUidSet.has(t.uid))) continue;
-      if (t.uid && baseTxUids.has(t.uid)) continue;
-      if (!baseTxIds.has(String(t.id))) {
+      // זיהוי רשומה קיימת לפי uid, id, או חתימה עסקית (לרבות exp_rec_*) — ממזג במקום לדחוף כפילות!
+      const sig = !t.idempotency_key ? buildTransactionBusinessSignature(t) : null;
+      const matchIdx =
+        (t.uid && baseTxByUid.has(t.uid) ? baseTxByUid.get(t.uid) : undefined) ??
+        (baseTxById.has(String(t.id)) ? baseTxById.get(String(t.id)) : undefined) ??
+        (sig && baseTxBySig.has(sig) ? baseTxBySig.get(sig) : undefined);
+
+      if (matchIdx !== undefined) {
+        baseTx[matchIdx] = mergeCanonicalTx(baseTx[matchIdx], t);
+        if (baseTx[matchIdx].uid) baseTxByUid.set(baseTx[matchIdx].uid!, matchIdx);
+      } else {
+        const nextIdx = baseTx.length;
         baseTx.push(t);
-        baseTxIds.add(String(t.id));
-        if (t.uid) baseTxUids.add(t.uid);
-      } else if (t.uid && !baseTxUids.has(t.uid)) {
-        // התנגשות id מספרי בין שני תשלומים שונים (UUID שונה) — שמור את שניהם עם id חדש ללא דריסה!
-        maxTxId += 1;
-        baseTx.push({ ...t, id: maxTxId });
-        baseTxIds.add(String(maxTxId));
-        baseTxUids.add(t.uid);
+        baseTxById.set(String(t.id), nextIdx);
+        if (t.uid) baseTxByUid.set(t.uid, nextIdx);
+        if (sig) baseTxBySig.set(sig, nextIdx);
       }
     }
 

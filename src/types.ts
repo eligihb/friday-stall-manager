@@ -289,6 +289,16 @@ export interface Transaction {
   recurring_key?: string | null;
   /** האם ההוצאה שולמה בפועל (לכפתור מהיר ✓ סמן שולם בשורות מתחדשות) */
   is_paid?: boolean;
+  /** סטטוס תשלום להוצאה: unpaid = חובה פתוחה, paid = שולם בפועל */
+  status?: 'paid' | 'unpaid';
+  /** חותמת זמן רישום ההוצאה (למשל YYYY-MM-DDT06:00:00) */
+  occurred_at?: string | null;
+  /** חותמת זמן תשלום בפועל */
+  paid_at?: string | null;
+  /** האם שעת התשלום נרשמה אוטומטית (עכשיו) או ידנית */
+  paid_time_mode?: 'auto' | 'manual' | null;
+  /** מפתח אידמפוטנטיות למניעת כפילויות בלחיצה כפולה/רענון */
+  idempotency_key?: string | null;
 }
 
 export interface FixedExpense {
@@ -302,6 +312,10 @@ export interface FixedExpense {
   interval_count?: number;
   /** תאריך התחלה — אסור לייצר תנועות לפני תאריך זה */
   start_date?: string;
+  /** שעת רישום אוטומטי בשעון ישראל (ברירת מחדל 06:00) */
+  scheduled_time?: string;
+  /** קטגוריה להוצאה (מאפייה / עובד / דלק / אריזות / ציוד / אחר) */
+  category?: string;
   /** שכבת הוצאה: ישירה לשישי או כללית/תקופתית */
   scope?: ExpenseScope;
   payment_method: PaymentMethod;

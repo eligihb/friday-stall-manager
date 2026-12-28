@@ -1,3 +1,4 @@
+import { deduplicateTransactionsDefensive } from './dedupTransactions';
 import type {
   AdminProduct,
   DefaultPricingMode,
@@ -322,7 +323,10 @@ export function computeUserLedger(params: {
         a.order.id - b.order.id
     );
 
-  const userIncomeTx = transactions
+  // דה-דופליקציה הגנתית כדי שכפילויות טרם-ניקוי לא ינפחו זכות לקוח בכרטסת
+  const safeTransactions = deduplicateTransactionsDefensive(transactions);
+
+  const userIncomeTx = safeTransactions
     .filter((t) => Number(t.user_id) === uid && t.type === 'income' && Number(t.amount) > 0)
     .sort((a, b) => (a.date || '').localeCompare(b.date || '') || a.id - b.id);
 
@@ -645,6 +649,10 @@ export interface FridayPnLResult {
   oneTimeExpenses: number;
   /** הוצאות תפעול ישירות שתועדו ביומן התנועות לשישי זה (ללא תשלומים למאפייה) */
   directOperatingTxExpenses: number;
+  /** מתוך הוצאות התפעול הישירות: שולם בפועל */
+  directOperatingPaid: number;
+  /** מתוך הוצאות התפעול הישירות: חובה פתוחה (טרם שולם) */
+  directOperatingUnpaid: number;
   /** סך כל ההוצאות האמיתיות של אותו שישי */
   totalExpenses: number;
   netProfit: number;
@@ -935,10 +943,13 @@ export function computeFridayPnL(params: {
   const preOrdersRevenue = round2(privateOrdersRevenue + wholesaleOrdersRevenue);
   openReceivables = round2(openReceivables);
 
+  // דה-דופליקציה הגנתית על תנועות כדי למנוע קיזוז כפול של מזדמנים או ספירה כפולה של הוצאות
+  const safeTransactions = deduplicateTransactionsDefensive(transactions);
+
   // קיזוז תשלומי הזמנות המסומנים "כלול בסגירת דוכן" מתוך תקבולי הדוכן החופשי של אותו שישי (מונע כפל תקבולים ב-P&L)
   const walkInGrossRevenue = round2((Number(registerNetCash) || 0) + (Number(walkInDigital) || 0));
   const includedInClosingOffset = round2(
-    transactions
+    safeTransactions
       .filter(
         (t) =>
           t.type === 'income' &&
@@ -951,17 +962,26 @@ export function computeFridayPnL(params: {
 
   const totalRevenue = round2(privateOrdersRevenue + walkInNetRevenue + wholesaleOrdersRevenue);
 
-  // הוצאות תפעול ישירות לשישי זה בלבד מהכרטסת (friday_direct — ללא תשלומי מאפייה וללא הוצאות כלליות/תקופתיות)
-  const directOperatingTxExpenses = round2(
-    transactions
-      .filter((t) => {
-        if (t.type !== 'expense' || isBakeryPaymentTransaction(t)) return false;
-        if (resolveExpenseScope(t) !== 'friday_direct') return false;
-        const effDate = t.friday_date || t.date;
-        return effDate === fridayDate;
-      })
-      .reduce((s, t) => s + (Number(t.amount) || 0), 0)
-  );
+  // הוצאות תפעול ישירות לשישי זה בלבד מהכרטסת (friday_direct — כולל גם חובה פתוחה וגם שולם בפועל)
+  const fridayDirectExpenseRows = safeTransactions.filter((t) => {
+    if (t.type !== 'expense' || isBakeryPaymentTransaction(t)) return false;
+    if (resolveExpenseScope(t) !== 'friday_direct') return false;
+    const effDate = t.friday_date || t.date;
+    return effDate === fridayDate;
+  });
+  let directOperatingPaid = 0;
+  let directOperatingUnpaid = 0;
+  for (const t of fridayDirectExpenseRows) {
+    const amt = Number(t.amount) || 0;
+    if (t.status === 'unpaid' || t.is_paid === false) {
+      directOperatingUnpaid += amt;
+    } else {
+      directOperatingPaid += amt;
+    }
+  }
+  directOperatingPaid = round2(directOperatingPaid);
+  directOperatingUnpaid = round2(directOperatingUnpaid);
+  const directOperatingTxExpenses = round2(directOperatingPaid + directOperatingUnpaid);
 
   const safeFixed = round2(Math.max(0, Number(fixedExpenses) || 0));
   const safeOneTime = round2(Math.max(0, Number(oneTimeExpenses) || 0));
@@ -988,6 +1008,8 @@ export function computeFridayPnL(params: {
     fixedExpenses: safeFixed,
     oneTimeExpenses: safeOneTime,
     directOperatingTxExpenses,
+    directOperatingPaid,
+    directOperatingUnpaid,
     totalExpenses,
     netProfit,
     openReceivables,

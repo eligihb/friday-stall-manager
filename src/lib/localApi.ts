@@ -24,6 +24,7 @@ import { getActiveWeekRange, getNextFridayISO, isBeforeFridayCancelCutoff } from
 import { buildOrderDisplayCode, generateUniqueId } from './id';
 import { CUSTOMER_LOCKED_MESSAGE, isOrderBillableInLedger } from './orderLifecycle';
 import { computeUserLedger, resolveAccountingFriday } from './accountingEngine';
+import { buildTransactionBusinessSignature } from './dedupTransactions';
 import { getFridayPricingStatus } from './pricingCutoff';
 import { isTrayAllowedForProduct } from './storefrontConfig';
 import { loadImportedOrdersBackup, removeImportedOrderBackup } from './orderLinkCodec';
@@ -508,6 +509,88 @@ function getMonthBounds(ym: string) {
     if (new Date(y, m - 1, d).getDay() === 5) fridays++;
   }
   return { from, to, fridays: Math.max(1, fridays) };
+}
+
+const recentTxInsertWindow = new Map<string, { id: number; at: number }>();
+
+/**
+ * מוסיף או מעדכן תנועה באופן אידמפוטנטי (מונע כפילויות מרענון, לחיצה כפולה, עריכה או מיזוג):
+ * - אם נשלח idempotency_key / client_request_id או recurring_key שכבר קיים — מעדכן במקום (upsert) במקום לדחוף כפילות.
+ * - אם זו לחיצה כפולה תוך 8 שניות עם אותה חתימה עסקית (ללא client_request_id נפרד) — מחזיר את הרשומה הקיימת.
+ * - תשלומים חלקיים לגיטימיים ונפרדים על אותה הזמנה מקבלים idempotency_key ייחודי משלהם ונשמרים בנפרד!
+ */
+function upsertTransactionSafe(
+  targetDb: { transactions: Transaction[]; nextIds: { transactions: number } },
+  txPayload: Omit<Transaction, 'id'>,
+  explicitIdempotencyKey?: string | null
+): number {
+  const cleanKey = explicitIdempotencyKey ? String(explicitIdempotencyKey).trim() : '';
+  if (cleanKey) {
+    const existingByKey = targetDb.transactions.find(
+      (t) => t.idempotency_key === cleanKey || t.recurring_key === cleanKey
+    );
+    if (existingByKey) {
+      Object.assign(existingByKey, txPayload, { id: existingByKey.id, idempotency_key: cleanKey });
+      return existingByKey.id;
+    }
+  }
+  if (txPayload.recurring_key) {
+    const existingByRec = targetDb.transactions.find(
+      (t) => t.recurring_key === txPayload.recurring_key || t.uid === txPayload.recurring_key
+    );
+    if (existingByRec) {
+      return existingByRec.id;
+    }
+  }
+
+  // הגנת לחיצה כפולה מהירה (תוך 8 שניות) — לא חוסמת תשלום חלקי נפרד לאחר מכן או עם מפתח נפרד
+  const probeTx = { id: 0, ...txPayload } as Transaction;
+  const sig = `${buildTransactionBusinessSignature(probeTx)}|${txPayload.payment_method}`;
+  const nowMs = Date.now();
+  const prev = recentTxInsertWindow.get(sig);
+  if (!cleanKey && prev && nowMs - prev.at < 8000) {
+    const existingRecent = targetDb.transactions.find((t) => t.id === prev.id);
+    if (existingRecent) {
+      return existingRecent.id;
+    }
+  }
+
+  const id = targetDb.nextIds.transactions++;
+  const finalKey = cleanKey || `op_${nowMs}_${id}`;
+  targetDb.transactions.push({
+    ...txPayload,
+    id,
+    idempotency_key: finalKey,
+  });
+  recentTxInsertWindow.set(sig, { id, at: nowMs });
+  return id;
+}
+
+/** מחזיר תאריך ושעה נוכחיים בשעון ישראל (Asia/Jerusalem) לצורך רישום אוטומטי ב-06:00 */
+function getIsraelNowDateAndTime(): { date: string; time: string } {
+  const now = new Date();
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Jerusalem',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(now);
+    const get = (t: string) => parts.find((p) => p.type === t)?.value || '00';
+    const hh = get('hour') === '24' ? '00' : get('hour');
+    return {
+      date: `${get('year')}-${get('month')}-${get('day')}`,
+      time: `${hh}:${get('minute')}`,
+    };
+  } catch {
+    return {
+      date: toLocalISODate(now),
+      time: `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`,
+    };
+  }
 }
 
 export async function localApiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
@@ -3666,28 +3749,31 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       const closingDt = incClosing
         ? String(body.stall_closing_date || friday_date || '').slice(0, 10) || null
         : null;
-      db.transactions.push({
-        id: db.nextIds.transactions++,
-        uid: generateUniqueId('pay'),
-        date: new Date().toISOString().slice(0, 10),
-        friday_date,
-        type: 'income',
-        category:
-          order_type === 'supplier'
-            ? 'תשלום הזמנת ספק'
-            : order_type === 'special'
-            ? 'תשלום מכירה מיוחדת'
-            : 'תשלום הזמנת לקוח',
-        payment_method,
-        amount: paid_amount,
-        user_id,
-        ...(user_id && userMap.get(user_id)?.uid ? { customer_uid: userMap.get(user_id)!.uid } : {}),
-        order_id: orderId,
-        notes: `הזמנה #${orderId} — ${recipient_name}`,
-        ...(body.payment_reference ? { reference: String(body.payment_reference).trim() } : {}),
-        ...(body.payment_proof_image ? { payment_proof_image: String(body.payment_proof_image) } : {}),
-        ...(incClosing ? { included_in_stall_closing: true, stall_closing_date: closingDt } : {}),
-      });
+      upsertTransactionSafe(
+        db,
+        {
+          uid: generateUniqueId('pay'),
+          date: new Date().toISOString().slice(0, 10),
+          friday_date,
+          type: 'income',
+          category:
+            order_type === 'supplier'
+              ? 'תשלום הזמנת ספק'
+              : order_type === 'special'
+              ? 'תשלום מכירה מיוחדת'
+              : 'תשלום הזמנת לקוח',
+          payment_method,
+          amount: paid_amount,
+          user_id,
+          ...(user_id && userMap.get(user_id)?.uid ? { customer_uid: userMap.get(user_id)!.uid } : {}),
+          order_id: orderId,
+          notes: `הזמנה #${orderId} — ${recipient_name}`,
+          ...(body.payment_reference ? { reference: String(body.payment_reference).trim() } : {}),
+          ...(body.payment_proof_image ? { payment_proof_image: String(body.payment_proof_image) } : {}),
+          ...(incClosing ? { included_in_stall_closing: true, stall_closing_date: closingDt } : {}),
+        },
+        body.client_request_id || body.idempotency_key || `ord_init_${orderId}`
+      );
     }
 
     saveDb(db);
@@ -3868,23 +3954,26 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             const closingDt = incClosing
               ? String(body.stall_closing_date || ord.stall_closing_date || ord.friday_date || '').slice(0, 10) || null
               : null;
-            db.transactions.push({
-              id: db.nextIds.transactions++,
-              uid: generateUniqueId('pay'),
-              date: new Date().toISOString().slice(0, 10),
-              friday_date: ord.friday_date,
-              type: 'income',
-              category: ord.order_type === 'supplier' ? 'תשלום הזמנת ספק' : 'תשלום הזמנת לקוח',
-              payment_method: pm,
-              amount: diff,
-              user_id: ord.user_id,
-              ...(ord.customer_uid ? { customer_uid: ord.customer_uid } : {}),
-              order_id: ord.id,
-              notes: `עדכון תשלום להזמנה #${oid} — ${ord.recipient_name}`,
-              ...(body.payment_reference ? { reference: String(body.payment_reference).trim() } : {}),
-              ...(body.payment_proof_image ? { payment_proof_image: String(body.payment_proof_image) } : {}),
-              ...(incClosing ? { included_in_stall_closing: true, stall_closing_date: closingDt } : {}),
-            });
+            upsertTransactionSafe(
+              db,
+              {
+                uid: generateUniqueId('pay'),
+                date: new Date().toISOString().slice(0, 10),
+                friday_date: ord.friday_date,
+                type: 'income',
+                category: ord.order_type === 'supplier' ? 'תשלום הזמנת ספק' : 'תשלום הזמנת לקוח',
+                payment_method: pm,
+                amount: diff,
+                user_id: ord.user_id,
+                ...(ord.customer_uid ? { customer_uid: ord.customer_uid } : {}),
+                order_id: ord.id,
+                notes: `עדכון תשלום להזמנה #${oid} — ${ord.recipient_name}`,
+                ...(body.payment_reference ? { reference: String(body.payment_reference).trim() } : {}),
+                ...(body.payment_proof_image ? { payment_proof_image: String(body.payment_proof_image) } : {}),
+                ...(incClosing ? { included_in_stall_closing: true, stall_closing_date: closingDt } : {}),
+              },
+              body.client_request_id || body.idempotency_key || null
+            );
           }
         }
       }
@@ -4072,23 +4161,26 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             const closingDt = incClosing
               ? String(body.stall_closing_date || ord.stall_closing_date || ord.friday_date || '').slice(0, 10) || null
               : null;
-            db.transactions.push({
-              id: db.nextIds.transactions++,
-              uid: generateUniqueId('pay'),
-              date: new Date().toISOString().slice(0, 10),
-              friday_date: ord.friday_date,
-              type: 'income',
-              category: ord.order_type === 'supplier' ? 'תשלום הזמנת ספק' : 'תשלום הזמנת לקוח',
-              payment_method: pm,
-              amount: paidDiff,
-              user_id: ord.user_id,
-              ...(ord.customer_uid ? { customer_uid: ord.customer_uid } : {}),
-              order_id: ord.id,
-              notes: `עדכון תשלום להזמנה #${oid} — ${ord.recipient_name}`,
-              ...(body.payment_reference ? { reference: String(body.payment_reference).trim() } : {}),
-              ...(body.payment_proof_image ? { payment_proof_image: String(body.payment_proof_image) } : {}),
-              ...(incClosing ? { included_in_stall_closing: true, stall_closing_date: closingDt } : {}),
-            });
+            upsertTransactionSafe(
+              db,
+              {
+                uid: generateUniqueId('pay'),
+                date: new Date().toISOString().slice(0, 10),
+                friday_date: ord.friday_date,
+                type: 'income',
+                category: ord.order_type === 'supplier' ? 'תשלום הזמנת ספק' : 'תשלום הזמנת לקוח',
+                payment_method: pm,
+                amount: paidDiff,
+                user_id: ord.user_id,
+                ...(ord.customer_uid ? { customer_uid: ord.customer_uid } : {}),
+                order_id: ord.id,
+                notes: `עדכון תשלום להזמנה #${oid} — ${ord.recipient_name}`,
+                ...(body.payment_reference ? { reference: String(body.payment_reference).trim() } : {}),
+                ...(body.payment_proof_image ? { payment_proof_image: String(body.payment_proof_image) } : {}),
+                ...(incClosing ? { included_in_stall_closing: true, stall_closing_date: closingDt } : {}),
+              },
+              body.client_request_id || body.idempotency_key || null
+            );
           }
         }
       }
@@ -4656,31 +4748,34 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             : allocationType === 'friday' && fridayDateVal
             ? `תשלום לשישי ${fridayDateVal}`
             : `תשלום מאת ${u.name}`;
-        db.transactions.push({
-          id: db.nextIds.transactions++,
-          uid: generateUniqueId('pay'),
-          date: payDate,
-          friday_date: fridayDateVal,
-          type: 'income',
-          category: u.role === 'supplier' ? 'סגירת חוב ספק' : 'תשלום מלקוח',
-          payment_method: r.payment_method,
-          amount: r.amount,
-          user_id: uid,
-          ...(u.uid ? { customer_uid: u.uid } : {}),
-          notes: baseNotes || autoLabel,
-          ...(r.reference ? { reference: r.reference } : {}),
-          ...(r.due_date ? { due_date: r.due_date } : {}),
-          ...(body.payment_proof_image ? { payment_proof_image: String(body.payment_proof_image) } : {}),
-          ...(body.included_in_stall_closing
-            ? {
-                included_in_stall_closing: true,
-                stall_closing_date: String(body.stall_closing_date || fridayDateVal || payDate).slice(0, 10),
-              }
-            : {}),
-          allocation_type: allocationType,
-          ...(orderIdVal ? { order_id: orderIdVal } : {}),
-          ...(splitGroupId ? { split_group_id: splitGroupId } : {}),
-        });
+        upsertTransactionSafe(
+          db,
+          {
+            uid: generateUniqueId('pay'),
+            date: payDate,
+            friday_date: fridayDateVal,
+            type: 'income',
+            category: u.role === 'supplier' ? 'סגירת חוב ספק' : 'תשלום מלקוח',
+            payment_method: r.payment_method,
+            amount: r.amount,
+            user_id: uid,
+            ...(u.uid ? { customer_uid: u.uid } : {}),
+            notes: baseNotes || autoLabel,
+            ...(r.reference ? { reference: r.reference } : {}),
+            ...(r.due_date ? { due_date: r.due_date } : {}),
+            ...(body.payment_proof_image ? { payment_proof_image: String(body.payment_proof_image) } : {}),
+            ...(body.included_in_stall_closing
+              ? {
+                  included_in_stall_closing: true,
+                  stall_closing_date: String(body.stall_closing_date || fridayDateVal || payDate).slice(0, 10),
+                }
+              : {}),
+            allocation_type: allocationType,
+            ...(orderIdVal ? { order_id: orderIdVal } : {}),
+            ...(splitGroupId ? { split_group_id: splitGroupId } : {}),
+          },
+          body.client_request_id ? `${String(body.client_request_id)}_${r.payment_method}_${r.amount}` : null
+        );
       }
 
       recalculateUserBalance(uid);
@@ -4828,6 +4923,20 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     }
     if (body.is_paid !== undefined) {
       tx.is_paid = Boolean(body.is_paid);
+      tx.status = tx.is_paid ? 'paid' : 'unpaid';
+    }
+    if (body.status === 'paid' || body.status === 'unpaid') {
+      tx.status = body.status;
+      tx.is_paid = body.status === 'paid';
+    }
+    if (body.paid_at !== undefined) {
+      tx.paid_at = body.paid_at ? String(body.paid_at) : null;
+    }
+    if (body.paid_time_mode === 'auto' || body.paid_time_mode === 'manual') {
+      tx.paid_time_mode = body.paid_time_mode;
+    }
+    if (body.occurred_at !== undefined) {
+      tx.occurred_at = body.occurred_at ? String(body.occurred_at) : null;
     }
     if (body.category !== undefined && String(body.category).trim()) {
       tx.category = String(body.category).trim();
@@ -5230,23 +5339,27 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     report.approved_by = me.name;
 
     sup.balance = round2((Number(sup.balance) || 0) + report.amount);
-    db.transactions.push({
-      id: db.nextIds.transactions++,
-      date: new Date().toISOString().slice(0, 10),
-      friday_date: getActiveWeekRange().fridayDate,
-      type: 'income',
-      category: 'סגירת חוב ספק',
-      payment_method: report.payment_method || 'cash',
-      amount: report.amount,
-      user_id: sup.id,
-      notes: [
-        `תשלום שאושר מאת ${sup.name}`,
-        report.notes || '',
-        `(report#${report.id})`,
-      ]
-        .filter(Boolean)
-        .join(' · '),
-    });
+    upsertTransactionSafe(
+      db,
+      {
+        uid: generateUniqueId('pay'),
+        date: new Date().toISOString().slice(0, 10),
+        friday_date: getActiveWeekRange().fridayDate,
+        type: 'income',
+        category: 'סגירת חוב ספק',
+        payment_method: report.payment_method || 'cash',
+        amount: report.amount,
+        user_id: sup.id,
+        notes: [
+          `תשלום שאושר מאת ${sup.name}`,
+          report.notes || '',
+          `(report#${report.id})`,
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      },
+      `sup_rep_${report.id}`
+    );
 
     appendActivityLog(
       {
@@ -5697,9 +5810,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
 
     const materializeRecurringExpenses = (): boolean => {
       let changed = false;
-      const todayIso = toLocalISODate(new Date());
-      const nextFriIso = getNextFridayISO();
-      const horizonIso = nextFriIso > todayIso ? nextFriIso : todayIso;
+      // רישום אוטומטי ב-06:00 בשעון ישראל (Asia/Jerusalem) בלבד — ללא יצירת שורות עתידיות לפני המועד!
+      const israelNow = getIsraelNowDateAndTime();
       const existingKeys = new Set<string>();
       for (const t of db.transactions) {
         if (t.recurring_key) existingKeys.add(t.recurring_key);
@@ -5708,23 +5820,33 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       const deletedUids = new Set(db.deleted_uids || []);
 
       for (const fx of db.fixed_expenses) {
+        // לעולם לא מנחשים start_date לתבניות ישנות ללא תאריך התחלה
         if (!fx.is_active || !fx.start_date) continue;
         const startIso = String(fx.start_date).slice(0, 10);
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(startIso) || startIso > horizonIso) continue;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(startIso) || startIso > israelNow.date) continue;
+        const scheduledTime =
+          fx.scheduled_time && /^\d{2}:\d{2}$/.test(fx.scheduled_time) ? fx.scheduled_time : '06:00';
         const interval = Math.max(1, Math.floor(Number(fx.interval_count) || 1));
-        const scope = fx.scope === 'period_overhead' || fx.scope === 'friday_direct'
-          ? fx.scope
-          : fx.frequency === 'monthly'
-          ? 'period_overhead'
-          : 'friday_direct';
+        const scope =
+          fx.scope === 'period_overhead' || fx.scope === 'friday_direct'
+            ? fx.scope
+            : fx.frequency === 'monthly'
+            ? 'period_overhead'
+            : 'friday_direct';
         const skipped = new Set((fx.skipped_dates || []).map((d) => String(d).slice(0, 10)));
+
+        const isDueNow = (occDate: string): boolean => {
+          if (occDate < israelNow.date) return true;
+          if (occDate === israelNow.date) return israelNow.time >= scheduledTime;
+          return false;
+        };
 
         const occurrences: string[] = [];
         if (fx.frequency === 'weekly') {
           let cur = resolveAccountingFriday(startIso);
           let guard = 0;
-          while (cur <= horizonIso && guard < 260) {
-            if (cur >= startIso) occurrences.push(cur);
+          while (cur <= israelNow.date && guard < 260) {
+            if (cur >= startIso && isDueNow(cur)) occurrences.push(cur);
             const dt = new Date(`${cur}T12:00:00`);
             dt.setDate(dt.getDate() + interval * 7);
             cur = toLocalISODate(dt);
@@ -5740,8 +5862,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             const maxDay = new Date(ty, tm, 0).getDate();
             const td = Math.min(sd, maxDay);
             const cur = `${ty}-${String(tm).padStart(2, '0')}-${String(td).padStart(2, '0')}`;
-            if (cur > horizonIso) break;
-            if (cur >= startIso) occurrences.push(cur);
+            if (cur > israelNow.date) break;
+            if (cur >= startIso && isDueNow(cur)) occurrences.push(cur);
             step++;
           }
         }
@@ -5761,11 +5883,14 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             payment_method: fx.payment_method,
             amount: round2(Number(fx.amount) || 0),
             user_id: null,
-            notes: `🔄 הוצאה מתחדשת אוטומטית`,
+            notes: `🔄 הוצאה מתחדשת אוטומטית (${scheduledTime})`,
             expense_scope: scope,
             recurring_expense_template_id: fx.id,
             recurring_key: recKey,
+            status: 'unpaid',
             is_paid: false,
+            occurred_at: `${occDate}T${scheduledTime}:00`,
+            paid_at: null,
           });
           changed = true;
         }
@@ -5800,61 +5925,153 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       }
       const ids: number[] = [];
       if (cash > 0) {
-        const id = db.nextIds.transactions++;
-        db.transactions.push({ id, date, friday_date: fri, type: 'income', category: 'מכירות דוכן שישי (מזומן)', payment_method: 'cash', amount: round2(cash), user_id: null, notes: String(body.notes || `סיכום קופה מזומן — ${fri}`) });
+        const id = upsertTransactionSafe(
+          db,
+          {
+            uid: generateUniqueId('pay'),
+            date,
+            friday_date: fri,
+            type: 'income',
+            category: 'מכירות דוכן שישי (מזומן)',
+            payment_method: 'cash',
+            amount: round2(cash),
+            user_id: null,
+            notes: String(body.notes || `סיכום קופה מזומן — ${fri}`),
+          },
+          body.client_request_id ? `${body.client_request_id}_cash` : `closeout_cash_${fri}`
+        );
         ids.push(id);
       }
       if (paybox > 0) {
-        const id = db.nextIds.transactions++;
-        db.transactions.push({ id, date, friday_date: fri, type: 'income', category: 'מכירות דוכן שישי (פייבוקס)', payment_method: 'paybox', amount: round2(paybox), user_id: null, notes: String(body.notes || `סיכום קופה פייבוקס — ${fri}`) });
+        const id = upsertTransactionSafe(
+          db,
+          {
+            uid: generateUniqueId('pay'),
+            date,
+            friday_date: fri,
+            type: 'income',
+            category: 'מכירות דוכן שישי (פייבוקס)',
+            payment_method: 'paybox',
+            amount: round2(paybox),
+            user_id: null,
+            notes: String(body.notes || `סיכום קופה פייבוקס — ${fri}`),
+          },
+          body.client_request_id ? `${body.client_request_id}_paybox` : `closeout_paybox_${fri}`
+        );
         ids.push(id);
       }
       if (transfer > 0) {
-        const id = db.nextIds.transactions++;
-        db.transactions.push({ id, date, friday_date: fri, type: 'income', category: 'מכירות דוכן שישי (העברה בנקאית)', payment_method: 'transfer', amount: round2(transfer), user_id: null, notes: String(body.notes || `סיכום קופה העברה בנקאית — ${fri}`) });
+        const id = upsertTransactionSafe(
+          db,
+          {
+            uid: generateUniqueId('pay'),
+            date,
+            friday_date: fri,
+            type: 'income',
+            category: 'מכירות דוכן שישי (העברה בנקאית)',
+            payment_method: 'transfer',
+            amount: round2(transfer),
+            user_id: null,
+            notes: String(body.notes || `סיכום קופה העברה בנקאית — ${fri}`),
+          },
+          body.client_request_id ? `${body.client_request_id}_transfer` : `closeout_transfer_${fri}`
+        );
         ids.push(id);
       }
       saveDb(db);
       return { ok: true, ids } as T;
     }
 
+    if (path === '/api/finance/transactions/dedup' && method === 'POST') {
+      requireAdmin();
+      const deleteIds: number[] = Array.isArray(body.deleteIds)
+        ? body.deleteIds.map((x: unknown) => Number(x)).filter((n: number) => Number.isFinite(n) && n > 0)
+        : [];
+      if (deleteIds.length === 0) return { ok: true, removed: 0 } as T;
+      const deleteSet = new Set(deleteIds);
+      if (!Array.isArray(db.deleted_transaction_ids)) db.deleted_transaction_ids = [];
+      if (!Array.isArray(db.deleted_uids)) db.deleted_uids = [];
+      const affectedUsers = new Set<number>();
+      let removed = 0;
+      for (const tx of db.transactions) {
+        if (deleteSet.has(Number(tx.id))) {
+          removed += 1;
+          if (!db.deleted_transaction_ids.includes(Number(tx.id))) {
+            db.deleted_transaction_ids.push(Number(tx.id));
+          }
+          if (tx.uid && !db.deleted_uids.includes(tx.uid)) {
+            db.deleted_uids.push(tx.uid);
+          }
+          if (tx.user_id != null) affectedUsers.add(Number(tx.user_id));
+        }
+      }
+      db.transactions = db.transactions.filter((t) => !deleteSet.has(Number(t.id)));
+      for (const uid of affectedUsers) {
+        recalculateUserBalance(uid);
+      }
+      appendActivityLog(
+        {
+          actorId: me.id,
+          actorName: me.name,
+          actorRole: me.role,
+          action: 'ניקוי כפילויות בכרטסת תנועות',
+          targetLabel: `נמחקו ${removed} רשומות כפולות (לאחר גיבוי)`,
+          details: `IDs: ${deleteIds.join(', ')}`,
+        },
+        false
+      );
+      saveDb(db, false);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+      return { ok: true, removed } as T;
+    }
+
     if (path === '/api/finance/transactions' && method === 'POST') {
-      const id = db.nextIds.transactions++;
       const txType = body.type === 'expense' ? 'expense' : 'income';
       const txUserId = body.user_id ? Number(body.user_id) : null;
       const txCustUid = txUserId ? userMap.get(txUserId)?.uid || null : null;
       const isBakeryPay =
         txType === 'expense' &&
         (String(body.category || '').includes('מאפייה') || String(body.category || '').includes('מאפיה'));
-      db.transactions.push({
-        id,
-        uid: generateUniqueId(isBakeryPay || txType === 'income' ? 'pay' : 'exp'),
-        date: String(body.date || new Date().toISOString().slice(0, 10)).slice(0, 10),
-        friday_date: body.friday_date ? String(body.friday_date).slice(0, 10) : null,
-        type: txType,
-        category: String(body.category || '').trim(),
-        payment_method: normalizePM(body.payment_method, 'cash'),
-        amount: round2(Number(body.amount || 0)),
-        user_id: txUserId,
-        ...(txCustUid ? { customer_uid: txCustUid } : {}),
-        ...(body.bakery_order_id ? { bakery_order_id: String(body.bakery_order_id).trim() } : {}),
-        notes: String(body.notes || '').trim(),
-        ...(body.reference ? { reference: String(body.reference).trim() } : {}),
-        ...(body.payment_proof_image ? { payment_proof_image: String(body.payment_proof_image) } : {}),
-        ...(txType === 'expense'
-          ? {
-              expense_scope:
-                body.expense_scope === 'period_overhead'
-                  ? 'period_overhead'
-                  : body.expense_scope === 'friday_direct'
-                  ? 'friday_direct'
-                  : body.friday_date
-                  ? 'friday_direct'
-                  : 'period_overhead',
-              is_paid: body.is_paid !== undefined ? Boolean(body.is_paid) : true,
-            }
-          : {}),
-      });
+      const txStatus: 'paid' | 'unpaid' =
+        body.status === 'unpaid' || body.is_paid === false ? 'unpaid' : 'paid';
+      const txDate = String(body.date || toLocalISODate(new Date())).slice(0, 10);
+      const id = upsertTransactionSafe(
+        db,
+        {
+          uid: generateUniqueId(isBakeryPay || txType === 'income' ? 'pay' : 'exp'),
+          date: txDate,
+          friday_date: body.friday_date ? String(body.friday_date).slice(0, 10) : null,
+          type: txType,
+          category: String(body.category || '').trim(),
+          payment_method: normalizePM(body.payment_method, 'cash'),
+          amount: round2(Number(body.amount || 0)),
+          user_id: txUserId,
+          ...(txCustUid ? { customer_uid: txCustUid } : {}),
+          ...(body.bakery_order_id ? { bakery_order_id: String(body.bakery_order_id).trim() } : {}),
+          notes: String(body.notes || '').trim(),
+          ...(body.reference ? { reference: String(body.reference).trim() } : {}),
+          ...(body.payment_proof_image ? { payment_proof_image: String(body.payment_proof_image) } : {}),
+          ...(txType === 'expense'
+            ? {
+                expense_scope:
+                  body.expense_scope === 'period_overhead'
+                    ? 'period_overhead'
+                    : body.expense_scope === 'friday_direct'
+                    ? 'friday_direct'
+                    : body.friday_date
+                    ? 'friday_direct'
+                    : 'period_overhead',
+                status: txStatus,
+                is_paid: txStatus === 'paid',
+                occurred_at: body.occurred_at
+                  ? String(body.occurred_at)
+                  : `${txDate}T${body.scheduled_time || '06:00'}:00`,
+                paid_at: txStatus === 'paid' ? String(body.paid_at || new Date().toISOString()) : null,
+              }
+            : {}),
+        },
+        body.client_request_id || body.idempotency_key || null
+      );
       saveDb(db, false);
       await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
       return { id } as T;
@@ -5891,6 +6108,11 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         frequency: freq,
         interval_count: Math.max(1, Math.floor(Number(body.interval_count) || 1)),
         start_date: body.start_date ? String(body.start_date).slice(0, 10) : toLocalISODate(new Date()),
+        scheduled_time:
+          body.scheduled_time && /^\d{2}:\d{2}$/.test(String(body.scheduled_time))
+            ? String(body.scheduled_time)
+            : '06:00',
+        ...(body.category ? { category: String(body.category).trim() } : {}),
         scope,
         payment_method: normalizePM(body.payment_method, 'transfer'),
         is_active: true,
@@ -5944,6 +6166,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         }
         if (body.scope === 'friday_direct' || body.scope === 'period_overhead') {
           fx.scope = body.scope;
+        }
+        if (body.scheduled_time && /^\d{2}:\d{2}$/.test(String(body.scheduled_time))) {
+          fx.scheduled_time = String(body.scheduled_time);
+        }
+        if (body.category !== undefined) {
+          fx.category = String(body.category || '').trim() || undefined;
         }
         fx.payment_method = normalizePM(body.payment_method, fx.payment_method || 'transfer');
         materializeRecurringExpenses();

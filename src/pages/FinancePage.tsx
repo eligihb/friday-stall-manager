@@ -14,6 +14,8 @@ import {
   Users,
   Wallet,
   ChevronLeft,
+  AlertTriangle,
+  Clock,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import {
@@ -23,12 +25,15 @@ import {
   getFridayTimeframeStyle,
   getNextFridayISO,
   PAYMENT_METHOD_LABELS,
+  toLocalISODate,
 } from '../lib/format';
 import { downloadCsv } from '../lib/csvExport';
 import { ReportExportBar } from '../components/ReportExportBar';
 import { BakeryLedgerModal } from '../components/BakeryLedgerModal';
 import { ExpensesLedgerModal } from '../components/ExpensesLedgerModal';
 import { PnLDrilldownModal, type PnLDrilldownTrack } from '../components/PnLDrilldownModal';
+import { TransactionDedupModal } from '../components/TransactionDedupModal';
+import { findDuplicateTransactionGroups } from '../lib/dedupTransactions';
 import {
   PeriodSelector,
   createDefaultPeriodSelection,
@@ -155,15 +160,32 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
     saveAsFixed: false,
   });
 
-  // מודאל הוצאה קבועה
+  // מודאל הוצאה קבועה / מתחדשת
   const [showFixedModal, setShowFixedModal] = useState(false);
   const [editingFixed, setEditingFixed] = useState<FixedExpense | null>(null);
   const [fixedForm, setFixedForm] = useState({
     name: '',
     amount: '',
     frequency: 'weekly' as 'weekly' | 'monthly',
+    interval_count: '1',
+    start_date: '',
+    scheduled_time: '06:00',
+    scope: 'friday_direct' as ExpenseScope,
+    category: 'אחר',
     payment_method: 'transfer' as PaymentMethod,
   });
+
+  // מתג פנימי ב-'יומן וקופה' (כרטסת תנועות | הוצאות) + מסננים + כלי דה-דופ + מודאל סמן שולם
+  const [journalSubTab, setJournalSubTab] = useState<'ledger' | 'expenses'>('ledger');
+  const [ledgerFilter, setLedgerFilter] = useState<'all' | 'income' | 'expense' | 'unpaid' | 'paid'>('all');
+  const [dedupModalOpen, setDedupModalOpen] = useState(false);
+  const [markPaidTx, setMarkPaidTx] = useState<Transaction | null>(null);
+  const [markPaidMode, setMarkPaidMode] = useState<'auto' | 'manual'>('auto');
+  const [markPaidDatetime, setMarkPaidDatetime] = useState('');
+  const [markPaidAmount, setMarkPaidAmount] = useState('');
+  const [markPaidMethod, setMarkPaidMethod] = useState<PaymentMethod>('cash');
+  const [markPaidNotes, setMarkPaidNotes] = useState('');
+  const [markPaidBusy, setMarkPaidBusy] = useState(false);
 
   // אישור מחיקת תנועה / הוצאה קבועה ללא window.confirm
   const [deleteTxId, setDeleteTxId] = useState<number | null>(null);
@@ -455,17 +477,131 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
     [computeRangeMetrics, periodBounds]
   );
 
-  const activePeriodExpensesSummary = useMemo(() => {
+  const duplicateGroups = useMemo(
+    () => findDuplicateTransactionGroups(transactions),
+    [transactions]
+  );
+
+  // סינון תנועות מדויק לפי התקופה הנבחרת (מתקן את פער 0 מול 15!) + סיכום מפריד בין תזרים לחובות פתוחים
+  const periodTransactionsAll = useMemo(() => {
     const from = periodBounds.current.from;
     const to = periodBounds.current.to;
-    const list = transactions.filter((t) => {
-      if (t.type !== 'expense') return false;
-      const eff = t.friday_date || t.date;
-      return Boolean(eff && eff >= from && eff <= to);
+    return transactions
+      .filter((t) => {
+        const eff = t.friday_date || t.date;
+        return Boolean(eff && eff >= from && eff <= to);
+      })
+      .sort((a, b) => (b.friday_date || b.date).localeCompare(a.friday_date || a.date) || b.id - a.id);
+  }, [transactions, periodBounds]);
+
+  const periodFilteredTransactions = useMemo(() => {
+    return periodTransactionsAll.filter((t) => {
+      if (ledgerFilter === 'income') return t.type === 'income';
+      if (ledgerFilter === 'expense') return t.type === 'expense';
+      if (ledgerFilter === 'unpaid') return t.type === 'expense' && (t.status === 'unpaid' || t.is_paid === false);
+      if (ledgerFilter === 'paid') return t.type === 'expense' && t.status !== 'unpaid' && t.is_paid !== false;
+      return true;
     });
+  }, [periodTransactionsAll, ledgerFilter]);
+
+  const periodCashflowSummary = useMemo(() => {
+    let actualIncome = 0;
+    let paidExpenses = 0;
+    let openDebts = 0;
+    for (const t of periodTransactionsAll) {
+      const amt = Number(t.amount) || 0;
+      if (t.type === 'income') {
+        actualIncome += amt;
+      } else if (t.status === 'unpaid' || t.is_paid === false) {
+        openDebts += amt;
+      } else {
+        paidExpenses += amt;
+      }
+    }
+    return {
+      actualIncome: Math.round(actualIncome * 100) / 100,
+      paidExpenses: Math.round(paidExpenses * 100) / 100,
+      openDebts: Math.round(openDebts * 100) / 100,
+    };
+  }, [periodTransactionsAll]);
+
+  const templateHistoryMap = useMemo(() => {
+    const map = new Map<
+      number,
+      { count: number; total: number; entries: Array<{ date: string; paid: boolean; amount: number }> }
+    >();
+    for (const t of transactions) {
+      if (t.type !== 'expense' || !t.recurring_expense_template_id) continue;
+      const tid = Number(t.recurring_expense_template_id);
+      const cur = map.get(tid) || { count: 0, total: 0, entries: [] };
+      cur.count += 1;
+      cur.total = Math.round((cur.total + (Number(t.amount) || 0)) * 100) / 100;
+      cur.entries.push({
+        date: t.date,
+        paid: t.status !== 'unpaid' && t.is_paid !== false,
+        amount: Number(t.amount) || 0,
+      });
+      map.set(tid, cur);
+    }
+    for (const v of map.values()) {
+      v.entries.sort((a, b) => b.date.localeCompare(a.date));
+    }
+    return map;
+  }, [transactions]);
+
+  const activePeriodExpensesSummary = useMemo(() => {
+    const list = periodTransactionsAll.filter((t) => t.type === 'expense');
     const sum = Math.round(list.reduce((s, t) => s + (Number(t.amount) || 0), 0) * 100) / 100;
     return { count: list.length, sum };
-  }, [transactions, periodBounds]);
+  }, [periodTransactionsAll]);
+
+  const openMarkPaidModal = (tx: Transaction) => {
+    const now = new Date();
+    const localDt = `${toLocalISODate(now)}T${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    setMarkPaidTx(tx);
+    setMarkPaidMode('auto');
+    setMarkPaidDatetime(localDt);
+    setMarkPaidAmount(String(tx.amount));
+    setMarkPaidMethod(tx.payment_method || 'cash');
+    setMarkPaidNotes(tx.notes || '');
+  };
+
+  const handleSubmitMarkPaid = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!markPaidTx) return;
+    const amt = Number(markPaidAmount);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setError('יש להזין סכום תשלום חיובי');
+      return;
+    }
+    setMarkPaidBusy(true);
+    setError('');
+    try {
+      const paidAtIso =
+        markPaidMode === 'manual' && markPaidDatetime
+          ? new Date(markPaidDatetime).toISOString()
+          : new Date().toISOString();
+      await apiFetch(`/api/transactions/${markPaidTx.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          amount: amt,
+          payment_method: markPaidMethod,
+          notes: markPaidNotes.trim(),
+          status: 'paid',
+          is_paid: true,
+          paid_at: paidAtIso,
+          paid_time_mode: markPaidMode,
+        }),
+      });
+      setMarkPaidTx(null);
+      showToast('✓ ההוצאה סומנה כשולמה בפועל (עודכנה על אותה שורה)');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה בעדכון התשלום');
+    } finally {
+      setMarkPaidBusy(false);
+    }
+  };
 
   const singleFridayOverheadInsight = useMemo(() => {
     if (periodSel.mode !== 'friday') return null;
@@ -626,19 +762,30 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
   const handleSaveFixed = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const payload = {
+        name: fixedForm.name.trim(),
+        amount: Number(fixedForm.amount),
+        frequency: fixedForm.frequency,
+        interval_count: Math.max(1, Math.floor(Number(fixedForm.interval_count) || 1)),
+        start_date: fixedForm.start_date || undefined,
+        scheduled_time: fixedForm.scheduled_time || '06:00',
+        scope: fixedForm.scope,
+        category: fixedForm.category || 'אחר',
+        payment_method: fixedForm.payment_method,
+      };
       if (editingFixed) {
         await apiFetch(`/api/finance/fixed-expenses/${editingFixed.id}`, {
           method: 'PUT',
-          body: JSON.stringify({ ...fixedForm, amount: Number(fixedForm.amount) }),
+          body: JSON.stringify(payload),
         });
       } else {
         await apiFetch('/api/finance/fixed-expenses', {
           method: 'POST',
-          body: JSON.stringify({ ...fixedForm, amount: Number(fixedForm.amount) }),
+          body: JSON.stringify(payload),
         });
       }
       setShowFixedModal(false);
-      showToast('ההוצאה הקבועה נשמרה');
+      showToast('ההוצאה המתחדשת נשמרה ✓');
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה בשמירת הוצאה קבועה');
@@ -750,16 +897,7 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {viewMode === 'journal' ? (
-            <button
-              type="button"
-              onClick={() => openExpensesLedger(periodSel.mode === 'friday' ? periodSel.fridayDate : undefined, 'all')}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white font-extrabold text-xs shadow-sm"
-            >
-              <Plus className="w-4 h-4" />
-              <span>הוצאה חדשה</span>
-            </button>
-          ) : (
+          {viewMode === 'analytics' && (
             <ReportExportBar
               title="דוח כספים וביצועים"
               periodLabel={`תקופה: ${periodBounds.current.label}`}
@@ -777,7 +915,54 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
         </div>
       </div>
 
-      {/* תגית תקופה ברורה + כפתור כרטסת הוצאות עם מונה וסכום חיים */}
+      {/* מתג פנימי נקי ב-'יומן וקופה': כרטסת תנועות | הוצאות */}
+      {viewMode === 'journal' && (
+        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] max-w-md mx-auto">
+          <button
+            type="button"
+            onClick={() => setJournalSubTab('ledger')}
+            className={`py-2 px-3 rounded-xl text-xs font-extrabold transition-colors ${
+              journalSubTab === 'ledger'
+                ? 'bg-[#1E242B] text-white shadow-sm'
+                : 'text-slate-600 hover:bg-white'
+            }`}
+          >
+            כרטסת תנועות ({periodFilteredTransactions.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setJournalSubTab('expenses')}
+            className={`py-2 px-3 rounded-xl text-xs font-extrabold transition-colors ${
+              journalSubTab === 'expenses'
+                ? 'bg-[#1E242B] text-white shadow-sm'
+                : 'text-slate-600 hover:bg-white'
+            }`}
+          >
+            הוצאות ({activePeriodExpensesSummary.count + fixedExpenses.length})
+          </button>
+        </div>
+      )}
+
+      {/* באנר ניקוי כפילויות למנהל (לא מוחק אוטומטית — פותח תצוגה מקדימה + גיבוי JSON) */}
+      {viewMode === 'journal' && duplicateGroups.length > 0 && (
+        <div className="px-3.5 py-2.5 rounded-2xl bg-amber-50 border border-amber-300 flex items-center justify-between gap-2 flex-wrap text-xs">
+          <div className="flex items-center gap-2 font-extrabold text-amber-950">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>
+              זוהו {duplicateGroups.length} קבוצות כפילויות לבדיקה (מוגנות הגנתית בחישובים עד לניקוי ידני)
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDedupModalOpen(true)}
+            className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-[11px] shrink-0"
+          >
+            בדוק ונקה כפילויות ›
+          </button>
+        </div>
+      )}
+
+      {/* תגית תקופה ברורה + מונה תואם 1:1 לרשימה */}
       <div className="px-3.5 py-2.5 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] text-xs font-extrabold text-slate-700 flex items-center justify-between gap-2 flex-wrap tabular-nums">
         <div className="flex items-center gap-2">
           <span>תקופה: {periodBounds.current.label}</span>
@@ -792,7 +977,7 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
         >
           <Wallet className="w-3.5 h-3.5" />
           <span>
-            כרטסת הוצאות ויומן ({activePeriodExpensesSummary.count} תנועות · {formatILS(activePeriodExpensesSummary.sum)})
+            כרטסת הוצאות ({activePeriodExpensesSummary.count} הוצאות · {formatILS(activePeriodExpensesSummary.sum)})
           </span>
           <ChevronLeft className="w-3.5 h-3.5" />
         </button>
@@ -807,23 +992,6 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
         }}
         availableFridays={availableFridays}
       />
-
-      {/* מצב ריק ברור ביומן וקופה כשאין תנועות הוצאה לתאריך הנבחר */}
-      {viewMode === 'journal' && activePeriodExpensesSummary.count === 0 && (
-        <div className="p-4 rounded-2xl bg-white border border-[#E8D5BE] flex items-center justify-between gap-3 flex-wrap">
-          <div className="text-xs font-bold text-slate-600">
-            אין תנועות הוצאה לתאריך זה ({periodBounds.current.label}).
-          </div>
-          <button
-            type="button"
-            onClick={() => openExpensesLedger(periodSel.mode === 'friday' ? periodSel.fridayDate : undefined, 'all')}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#1E242B] hover:bg-slate-800 text-white font-extrabold text-xs"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>הוצאה חדשה</span>
-          </button>
-        </div>
-      )}
 
       {toast && (
         <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm font-bold flex items-center gap-2">
@@ -1141,169 +1309,401 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
         </>
       )}
 
-      {/* ניהול הוצאות מתחדשות ויומן תנועות — מוצגים ב-'יומן וקופה' בלבד */}
-      {viewMode === 'journal' && (
-        <>
-      {/* ניהול הוצאות קבועות (שבועיות וחודשיות) */}
-      <section className="bg-white rounded-3xl border border-[#E8D5BE] shadow-soft p-5 space-y-4">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-2">
-            <Repeat className="w-5 h-5 text-[#C85A17]" />
-            <div>
-              <h3 className="font-serif text-xl font-bold text-slate-900">
-                הוצאות קבועות (שבועיות וחודשיות)
-              </h3>
-              <p className="text-xs text-slate-500">
-                משוקללות אוטומטית בחישוב הרווח הנקי לפי התקופה שנבחרה.
-              </p>
+      {/* תת-מסך 1 ב-'יומן וקופה': כרטסת תנועות מאוחדת (מסוננת בדיוק לפי periodBounds + סוג/סטטוס) */}
+      {viewMode === 'journal' && journalSubTab === 'ledger' && (
+        <div className="space-y-4">
+          {/* פס סיכום מפריד נקי: הכנסות בפועל | הוצאות ששולמו | חובות פתוחים */}
+          <div className="grid grid-cols-3 gap-2.5 tabular-nums">
+            <div className="p-3 rounded-2xl bg-emerald-50/70 border border-emerald-200">
+              <div className="text-[11px] font-bold text-emerald-800">הכנסות בפועל</div>
+              <div className="text-base sm:text-lg font-black text-emerald-700 mt-0.5">
+                {formatILS(periodCashflowSummary.actualIncome)}
+              </div>
+            </div>
+            <div className="p-3 rounded-2xl bg-red-50/70 border border-red-200">
+              <div className="text-[11px] font-bold text-red-800">הוצאות ששולמו</div>
+              <div className="text-base sm:text-lg font-black text-red-700 mt-0.5">
+                {formatILS(periodCashflowSummary.paidExpenses)}
+              </div>
+            </div>
+            <div className="p-3 rounded-2xl bg-orange-50/80 border border-orange-200">
+              <div className="text-[11px] font-bold text-orange-900">חובות פתוחים (טרם שולם)</div>
+              <div className="text-base sm:text-lg font-black text-orange-800 mt-0.5">
+                {formatILS(periodCashflowSummary.openDebts)}
+              </div>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setEditingFixed(null);
-              setFixedForm({ name: '', amount: '', frequency: 'weekly', payment_method: 'transfer' });
-              setShowFixedModal(true);
-            }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] hover:border-[#C85A17] text-xs font-extrabold text-[#8A330B]"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>הוצאה קבועה חדשה</span>
-          </button>
-        </div>
 
-        {fixedExpenses.length === 0 ? (
-          <div className="py-4 text-center text-xs text-slate-400">
-            אין עדיין הוצאות קבועות מוגדרות.
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {fixedExpenses.map((f) => (
-              <div
-                key={f.id}
-                className={`p-3 rounded-2xl border flex items-center justify-between gap-2 ${
-                  f.is_active ? 'bg-[#FAF6F0] border-[#E8D5BE]' : 'bg-slate-50 border-slate-200 opacity-60'
-                }`}
-              >
-                <div className="min-w-0">
-                  <div className="font-extrabold text-xs text-slate-900 truncate">{f.name}</div>
-                  <div className="text-[11px] text-slate-500 tabular-nums">
-                    {formatILS(f.amount)} · {f.frequency === 'weekly' ? 'שבועי' : 'חודשי'}
-                  </div>
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
+          <section className="bg-white rounded-3xl border border-[#E8D5BE] shadow-soft p-4 sm:p-5 space-y-3.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h3 className="font-serif text-xl font-bold text-slate-900 flex items-center gap-2">
+                <Wallet className="w-5 h-5 text-[#C85A17]" />
+                <span>כרטסת תנועות ({periodFilteredTransactions.length})</span>
+              </h3>
+              <div className="flex items-center gap-1 flex-wrap">
+                {(
+                  [
+                    { key: 'all', label: 'הכל' },
+                    { key: 'income', label: 'הכנסות' },
+                    { key: 'expense', label: 'הוצאות' },
+                    { key: 'unpaid', label: 'חובה' },
+                    { key: 'paid', label: 'שולם בפועל' },
+                  ] as const
+                ).map((flt) => (
                   <button
+                    key={flt.key}
                     type="button"
-                    onClick={() => toggleFixed(f.id)}
-                    className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold ${
-                      f.is_active ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
+                    onClick={() => setLedgerFilter(flt.key)}
+                    className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold border transition-colors ${
+                      ledgerFilter === flt.key
+                        ? 'bg-[#1E242B] text-white border-[#1E242B]'
+                        : 'bg-[#FAF6F0] text-slate-700 border-[#E8D5BE] hover:bg-amber-50'
                     }`}
                   >
-                    {f.is_active ? 'פעיל' : 'מושהה'}
+                    {flt.label}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingFixed(f);
-                      setFixedForm({
-                        name: f.name,
-                        amount: String(f.amount),
-                        frequency: f.frequency,
-                        payment_method: f.payment_method,
-                      });
-                      setShowFixedModal(true);
-                    }}
-                    className="p-1.5 text-slate-500 hover:text-slate-900"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDeleteFixedId(f.id)}
-                    className="p-1.5 text-slate-400 hover:text-red-600"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                ))}
+              </div>
+            </div>
+
+            {loading ? (
+              <div className="py-8 text-center text-sm text-slate-400">טוען כרטסת תנועות...</div>
+            ) : periodFilteredTransactions.length === 0 ? (
+              <div className="py-8 text-center space-y-2">
+                <div className="text-sm font-bold text-slate-500">
+                  אין תנועות בתאריך/סינון זה ({periodBounds.current.label}).
                 </div>
               </div>
-            ))}
-          </div>
-        )}
-      </section>
+            ) : (
+              <div className="divide-y divide-[#F3E9DC]">
+                {periodFilteredTransactions.map((t) => {
+                  const isUnpaidExpense =
+                    t.type === 'expense' && (t.status === 'unpaid' || t.is_paid === false);
+                  const isRecRow = Boolean(t.recurring_expense_template_id || t.recurring_key);
+                  const scope = t.type === 'expense' ? resolveExpenseScope(t) : null;
+                  const timeStr =
+                    t.occurred_at && t.occurred_at.length >= 16 ? t.occurred_at.slice(11, 16) : '';
+                  return (
+                    <div key={t.id} className="py-3 flex items-center justify-between gap-3 text-xs">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {isRecRow && (
+                            <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-900 text-[10px] font-extrabold">
+                              🔄
+                            </span>
+                          )}
+                          <span className="font-extrabold text-slate-900">{t.category}</span>
+                          {scope && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                scope === 'period_overhead'
+                                  ? 'bg-indigo-50 text-indigo-800 border border-indigo-200'
+                                  : 'bg-amber-50 text-amber-900 border border-amber-200'
+                              }`}
+                            >
+                              {scope === 'period_overhead' ? 'כללית' : 'שישי'}
+                            </span>
+                          )}
+                          {t.type === 'expense' && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                isUnpaidExpense
+                                  ? 'bg-orange-100 text-orange-900 border border-orange-300'
+                                  : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                              }`}
+                            >
+                              {isUnpaidExpense ? 'חובה (לא שולם)' : 'שולם ✓'}
+                            </span>
+                          )}
+                          <span className="px-2 py-0.5 rounded-full bg-[#FAF6F0] border border-[#E8D5BE] text-[10px] font-bold text-slate-600">
+                            {PAYMENT_METHOD_LABELS[t.payment_method] || t.payment_method}
+                          </span>
+                          {t.user_id && t.user_name && (
+                            <button
+                              type="button"
+                              onClick={() => openContactById(t.user_id!)}
+                              className="text-[#C85A17] font-bold hover:underline"
+                            >
+                              {t.user_name}
+                            </button>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                          <span>{formatHebrewDate(t.friday_date || t.date)}</span>
+                          {timeStr && <span dir="ltr">· {timeStr}</span>}
+                          {t.notes && <span>· {t.notes}</span>}
+                        </div>
+                      </div>
 
-      {/* יומן תנועות כספיות */}
-      <section className="bg-white rounded-3xl border border-[#E8D5BE] shadow-soft p-5 space-y-4">
-        <div className="flex items-center justify-between">
-          <h3 className="font-serif text-xl font-bold text-slate-900 flex items-center gap-2">
-            <Wallet className="w-5 h-5 text-[#C85A17]" />
-            <span>יומן תנועות והוצאות ({transactions.length})</span>
-          </h3>
+                      <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
+                        {isUnpaidExpense && (
+                          <button
+                            type="button"
+                            onClick={() => openMarkPaidModal(t)}
+                            className="px-2.5 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-extrabold"
+                          >
+                            ✓ סמן שולם
+                          </button>
+                        )}
+                        <span
+                          className={`font-extrabold text-sm ${
+                            t.type === 'income' ? 'text-emerald-700' : 'text-red-600'
+                          }`}
+                        >
+                          {t.type === 'income' ? '+' : '-'}
+                          {formatILS(t.amount)}
+                        </span>
+                        {t.type === 'expense' && (
+                          <button
+                            type="button"
+                            onClick={() => openExpenseModal('weekly', t)}
+                            className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500"
+                            title="ערוך"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTxId(t.id)}
+                          className="p-1.5 rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-600"
+                          title="מחק"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
         </div>
+      )}
 
-        {loading ? (
-          <div className="py-8 text-center text-sm text-slate-400">טוען יומן תנועות...</div>
-        ) : transactions.length === 0 ? (
-          <div className="py-8 text-center text-sm text-slate-400">אין תנועות רשומות עדיין.</div>
-        ) : (
-          <div className="divide-y divide-[#F3E9DC]">
-            {transactions.slice(0, 30).map((t) => (
-              <div key={t.id} className="py-3 flex items-center justify-between gap-3 text-xs">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-extrabold text-slate-900">{t.category}</span>
-                    <span className="px-2 py-0.5 rounded-full bg-[#FAF6F0] border border-[#E8D5BE] text-[10px] font-bold text-slate-600">
-                      {PAYMENT_METHOD_LABELS[t.payment_method]}
-                    </span>
-                    {t.user_id && t.user_name && (
-                      <button
-                        type="button"
-                        onClick={() => openContactById(t.user_id!)}
-                        className="text-[#C85A17] font-bold hover:underline"
-                      >
-                        {t.user_name}
-                      </button>
-                    )}
-                  </div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">
-                    {formatHebrewDate(t.friday_date || t.date)}
-                    {t.notes ? ` · ${t.notes}` : ''}
-                  </div>
+      {/* תת-מסך 2 ב-'יומן וקופה': הוצאות (כפתור אחד ממורכז + הזן הוצאה + תבניות מתחדשות + הוצאות בתקופה) */}
+      {viewMode === 'journal' && journalSubTab === 'expenses' && (
+        <div className="space-y-4">
+          <div className="flex justify-center">
+            <button
+              type="button"
+              onClick={() => openExpensesLedger(periodSel.mode === 'friday' ? periodSel.fridayDate : undefined, 'all')}
+              className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-2xl bg-[#1E242B] hover:bg-slate-800 text-white font-extrabold text-xs shadow-sm"
+            >
+              <Plus className="w-4 h-4" />
+              <span>הזן הוצאה</span>
+            </button>
+          </div>
+
+          {/* תבניות הוצאות קבועות / מתחדשות */}
+          <section className="bg-white rounded-3xl border border-[#E8D5BE] shadow-soft p-4 sm:p-5 space-y-3.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <Repeat className="w-5 h-5 text-purple-600" />
+                <div>
+                  <h3 className="font-serif text-lg font-bold text-slate-900">
+                    הוצאות מתחדשות אוטומטיות ({fixedExpenses.length})
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    נרשמות אוטומטית בכרטסת התנועות בכל שישי ב-06:00 כחובה עד לסימון תשלום בפועל.
+                  </p>
                 </div>
+              </div>
+            </div>
 
-                <div className="flex items-center gap-2 shrink-0 tabular-nums">
-                  <span
-                    className={`font-extrabold text-sm ${
-                      t.type === 'income' ? 'text-emerald-700' : 'text-red-600'
-                    }`}
-                  >
-                    {t.type === 'income' ? '+' : '-'}
-                    {formatILS(t.amount)}
-                  </span>
-                  {t.type === 'expense' && (
-                    <button
-                      type="button"
-                      onClick={() => openExpenseModal('weekly', t)}
-                      className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500"
-                      title="ערוך"
+            {fixedExpenses.length === 0 ? (
+              <div className="py-4 text-center text-xs text-slate-400">
+                אין עדיין הוצאות מתחדשות מוגדרות.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {fixedExpenses.map((f) => {
+                  const hist = templateHistoryMap.get(f.id) || { count: 0, total: 0, entries: [] };
+                  const interval = Math.max(1, Number(f.interval_count) || 1);
+                  const freqText =
+                    f.frequency === 'monthly'
+                      ? interval === 1
+                        ? 'כל חודש'
+                        : `כל ${interval} חודשים`
+                      : interval === 1
+                      ? 'כל שבוע'
+                      : `כל ${interval} שבועות`;
+                  const scopeVal = f.scope || (f.frequency === 'monthly' ? 'period_overhead' : 'friday_direct');
+                  const missingStart = !f.start_date;
+                  return (
+                    <div
+                      key={f.id}
+                      className={`p-3 rounded-2xl border space-y-2 ${
+                        f.is_active ? 'bg-[#FAF6F0] border-[#E8D5BE]' : 'bg-slate-50 border-slate-200 opacity-60'
+                      }`}
                     >
-                      <Edit3 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setDeleteTxId(t.id)}
-                    className="p-1.5 rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-600"
-                    title="מחק"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-extrabold text-xs text-slate-900">🔄 {f.name}</span>
+                            <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-900 text-[10px] font-bold">
+                              {freqText} · {f.scheduled_time || '06:00'}
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                scopeVal === 'period_overhead'
+                                  ? 'bg-indigo-50 text-indigo-800 border border-indigo-200'
+                                  : 'bg-amber-50 text-amber-900 border border-amber-200'
+                              }`}
+                            >
+                              {scopeVal === 'period_overhead' ? 'כללית' : 'שישי'}
+                            </span>
+                            {missingStart && (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-950 text-[10px] font-extrabold">
+                                ⚠ חסר תאריך התחלה — השלם בעריכה
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-600 tabular-nums">
+                            {f.start_date && <span>מתאריך {f.start_date} · </span>}
+                            נרשמה בפועל: <strong>{hist.count} פעמים</strong> ({formatILS(hist.total)})
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
+                          <span className="font-black text-sm text-red-700">{formatILS(f.amount)}</span>
+                          <button
+                            type="button"
+                            onClick={() => toggleFixed(f.id)}
+                            className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold ${
+                              f.is_active ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
+                            }`}
+                          >
+                            {f.is_active ? 'פעיל' : 'מושהה'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingFixed(f);
+                              setFixedForm({
+                                name: f.name,
+                                amount: String(f.amount),
+                                frequency: f.frequency,
+                                interval_count: String(f.interval_count || 1),
+                                start_date: f.start_date || '',
+                                scheduled_time: f.scheduled_time || '06:00',
+                                scope: f.scope || (f.frequency === 'monthly' ? 'period_overhead' : 'friday_direct'),
+                                category: f.category || 'אחר',
+                                payment_method: f.payment_method,
+                              });
+                              setShowFixedModal(true);
+                            }}
+                            className="p-1.5 text-slate-600 hover:text-slate-900 bg-white rounded-lg border border-[#E8D5BE]"
+                            title="עריכה"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteFixedId(f.id)}
+                            className="p-1.5 text-slate-400 hover:text-red-600"
+                            title="מחק"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      {hist.entries.length > 0 && (
+                        <div className="flex flex-wrap gap-1 pt-1.5 border-t border-[#E8D5BE]/70">
+                          {hist.entries.slice(0, 8).map((en, idx) => (
+                            <span
+                              key={`${en.date}-${idx}`}
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums border ${
+                                en.paid
+                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                  : 'bg-orange-50 border-orange-200 text-orange-800'
+                              }`}
+                            >
+                              {en.date} · {en.paid ? 'שולם ✓' : 'חובה'}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
-            ))}
-          </div>
-        )}
-      </section>
-        </>
+            )}
+          </section>
+
+          {/* רשימת הוצאות בתקופה הנבחרת */}
+          <section className="bg-white rounded-3xl border border-[#E8D5BE] shadow-soft p-4 sm:p-5 space-y-3">
+            <h3 className="font-serif text-lg font-bold text-slate-900">
+              הוצאות בתקופה ({activePeriodExpensesSummary.count} · {formatILS(activePeriodExpensesSummary.sum)})
+            </h3>
+            {periodTransactionsAll.filter((t) => t.type === 'expense').length === 0 ? (
+              <div className="py-6 text-center text-xs text-slate-400 font-semibold">
+                אין הוצאות מתועדות לתקופה זו ({periodBounds.current.label}).
+              </div>
+            ) : (
+              <div className="divide-y divide-[#F3E9DC]">
+                {periodTransactionsAll
+                  .filter((t) => t.type === 'expense')
+                  .map((t) => {
+                    const isUnpaid = t.status === 'unpaid' || t.is_paid === false;
+                    const isRec = Boolean(t.recurring_expense_template_id || t.recurring_key);
+                    const scope = resolveExpenseScope(t);
+                    return (
+                      <div key={t.id} className="py-2.5 flex items-center justify-between gap-2 text-xs tabular-nums">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {isRec && <span className="text-purple-700 font-extrabold">🔄</span>}
+                            <span className="font-extrabold text-slate-900">{t.category}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                scope === 'period_overhead'
+                                  ? 'bg-indigo-50 text-indigo-800 border border-indigo-200'
+                                  : 'bg-amber-50 text-amber-900 border border-amber-200'
+                              }`}
+                            >
+                              {scope === 'period_overhead' ? 'כללית' : 'שישי'}
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                isUnpaid
+                                  ? 'bg-orange-100 text-orange-900 border border-orange-300'
+                                  : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                              }`}
+                            >
+                              {isUnpaid ? 'חובה (לא שולם)' : 'שולם ✓'}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            {formatHebrewDate(t.friday_date || t.date)}
+                            {t.occurred_at && t.occurred_at.length >= 16 ? ` · ${t.occurred_at.slice(11, 16)}` : ''}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {isUnpaid && (
+                            <button
+                              type="button"
+                              onClick={() => openMarkPaidModal(t)}
+                              className="px-2.5 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-extrabold"
+                            >
+                              ✓ סמן שולם
+                            </button>
+                          )}
+                          <span className="font-extrabold text-red-700 text-sm">-{formatILS(t.amount)}</span>
+                          <button
+                            type="button"
+                            onClick={() => openExpenseModal('weekly', t)}
+                            className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500"
+                            title="עריכה"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
+          </section>
+        </div>
       )}
 
       {/* =====================================================================
@@ -1527,19 +1927,83 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">תדירות</label>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">יחידת תדירות</label>
                   <select
                     value={fixedForm.frequency}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const f = e.target.value as 'weekly' | 'monthly';
                       setFixedForm({
                         ...fixedForm,
-                        frequency: e.target.value as 'weekly' | 'monthly',
-                      })
-                    }
+                        frequency: f,
+                        scope: f === 'monthly' ? 'period_overhead' : 'friday_direct',
+                      });
+                    }}
                     className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm font-semibold"
                   >
-                    <option value="weekly">שבועי</option>
-                    <option value="monthly">חודשי</option>
+                    <option value="weekly">שבועות</option>
+                    <option value="monthly">חודשים</option>
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">כל כמה</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="24"
+                    dir="ltr"
+                    value={fixedForm.interval_count}
+                    onChange={(e) => setFixedForm({ ...fixedForm, interval_count: e.target.value })}
+                    className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-center font-bold text-xs tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">תאריך התחלה *</label>
+                  <input
+                    type="date"
+                    required
+                    value={fixedForm.start_date}
+                    onChange={(e) => setFixedForm({ ...fixedForm, start_date: e.target.value })}
+                    className="w-full px-2 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">שעת רישום</label>
+                  <input
+                    type="time"
+                    dir="ltr"
+                    value={fixedForm.scheduled_time}
+                    onChange={(e) => setFixedForm({ ...fixedForm, scheduled_time: e.target.value })}
+                    className="w-full px-2 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-bold text-center"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">שכבת הוצאה</label>
+                  <select
+                    value={fixedForm.scope}
+                    onChange={(e) => setFixedForm({ ...fixedForm, scope: e.target.value as ExpenseScope })}
+                    className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-bold"
+                  >
+                    <option value="friday_direct">ישירה לשישי</option>
+                    <option value="period_overhead">כללית / תקופתית</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">קטגוריה</label>
+                  <select
+                    value={fixedForm.category}
+                    onChange={(e) => setFixedForm({ ...fixedForm, category: e.target.value })}
+                    className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-bold"
+                  >
+                    <option value="מאפייה">מאפייה</option>
+                    <option value="עובד">עובד</option>
+                    <option value="דלק">דלק</option>
+                    <option value="אריזות">אריזות</option>
+                    <option value="ציוד">ציוד</option>
+                    <option value="אחר">אחר</option>
                   </select>
                 </div>
               </div>
@@ -1649,6 +2113,140 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
         }}
         onDataChanged={() => void loadAll()}
       />
+      {/* מודאל סמן שולם עם שעה ותאריך (אוטומטי עכשיו או ידני) — מעדכן אותה שורה במקום */}
+      {markPaidTx && (
+        <div
+          className="fixed inset-0 z-[105] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setMarkPaidTx(null)}
+        >
+          <div
+            dir="rtl"
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-sm w-full bg-white rounded-3xl border border-[#E8D5BE] shadow-card p-5 space-y-4 text-xs"
+          >
+            <div className="flex items-center justify-between pb-2 border-b border-[#F3E9DC]">
+              <h3 className="font-serif text-lg font-extrabold text-slate-900 flex items-center gap-1.5">
+                <Clock className="w-4 h-4 text-emerald-600" />
+                <span>סימון תשלום בפועל</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setMarkPaidTx(null)}
+                className="p-1.5 rounded-xl bg-[#FAF6F0] text-slate-600"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="px-3 py-2 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] font-bold text-slate-800">
+              {markPaidTx.category} · {markPaidTx.date}
+            </div>
+            <form onSubmit={handleSubmitMarkPaid} className="space-y-3">
+              <div className="space-y-1.5">
+                <label className="block font-bold text-slate-700">מועד תשלום בפועל:</label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setMarkPaidMode('auto')}
+                    className={`py-2 px-2 rounded-xl border font-extrabold text-[11px] ${
+                      markPaidMode === 'auto'
+                        ? 'bg-[#1E242B] text-white border-[#1E242B]'
+                        : 'bg-[#FAF6F0] text-slate-700 border-[#E8D5BE]'
+                    }`}
+                  >
+                    אוטומטי (עכשיו)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMarkPaidMode('manual')}
+                    className={`py-2 px-2 rounded-xl border font-extrabold text-[11px] ${
+                      markPaidMode === 'manual'
+                        ? 'bg-[#1E242B] text-white border-[#1E242B]'
+                        : 'bg-[#FAF6F0] text-slate-700 border-[#E8D5BE]'
+                    }`}
+                  >
+                    ידני (תאריך ושעה)
+                  </button>
+                </div>
+                {markPaidMode === 'manual' && (
+                  <input
+                    type="datetime-local"
+                    dir="ltr"
+                    required
+                    value={markPaidDatetime}
+                    onChange={(e) => setMarkPaidDatetime(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] font-bold text-left"
+                  />
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">סכום בפועל (₪)</label>
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="any"
+                    dir="ltr"
+                    required
+                    value={markPaidAmount}
+                    onChange={(e) => setMarkPaidAmount(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] font-extrabold text-left tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">אמצעי תשלום</label>
+                  <select
+                    value={markPaidMethod}
+                    onChange={(e) => setMarkPaidMethod(e.target.value as PaymentMethod)}
+                    className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] font-bold"
+                  >
+                    <option value="cash">מזומן</option>
+                    <option value="bit">ביט</option>
+                    <option value="paybox">פייבוקס</option>
+                    <option value="transfer">העברה בנקאית</option>
+                    <option value="other">אחר</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">הערה (אופציונלי)</label>
+                <input
+                  type="text"
+                  value={markPaidNotes}
+                  onChange={(e) => setMarkPaidNotes(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7]"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setMarkPaidTx(null)}
+                  className="py-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] text-slate-700 font-extrabold"
+                >
+                  ביטול
+                </button>
+                <button
+                  type="submit"
+                  disabled={markPaidBusy}
+                  className="py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-extrabold"
+                >
+                  {markPaidBusy ? 'מעדכן...' : '✓ אשר תשלום'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      <TransactionDedupModal
+        open={dedupModalOpen}
+        onClose={() => setDedupModalOpen(false)}
+        transactions={transactions}
+        onCleaned={() => void loadAll()}
+      />
+
       <ExpensesLedgerModal
         open={expensesLedgerOpen}
         onClose={() => setExpensesLedgerOpen(false)}
