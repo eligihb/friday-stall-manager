@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
-import { Plus, Minus, Search, ChevronDown, ChevronUp, LayoutGrid, List, RefreshCw, Trash2, X, Edit3, Share2, Sparkles, RotateCcw, History, CheckCircle2, SlidersHorizontal, Clock, Package, Copy, Check, Settings } from 'lucide-react';
+import { Plus, Minus, Search, ChevronDown, ChevronUp, LayoutGrid, List, RefreshCw, Trash2, X, Edit3, Share2, Sparkles, RotateCcw, History, CheckCircle2, SlidersHorizontal, Clock, Package, Copy, Check, Settings, BookOpen, Store, Repeat } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { downloadCsv } from '../lib/csvExport';
 import { TableExportActions } from '../components/TableExportActions';
@@ -101,6 +101,13 @@ export function CustomerOrdersPage() {
     return '';
   });
   const [viewOrder, setViewOrder] = useState<Order | null>(null);
+  const [ledgerInfoTarget, setLedgerInfoTarget] = useState<{
+    order: Order;
+    label: string;
+    ownerName: string;
+    ownerId: number | null;
+    balance: number | null;
+  } | null>(null);
   const [activeBundleKey, setActiveBundleKey] = useState<string | null>(null);
   const [summaryModalKind, setSummaryModalKind] = useState<'total' | 'paid' | 'unpaid' | null>(null);
   const [bulkSelectMode, setBulkSelectMode] = useState(false);
@@ -1604,12 +1611,10 @@ export function CustomerOrdersPage() {
                     <div
                       key={g.bundleKey}
                       onClick={() => setActiveBundleKey(g.bundleKey)}
-                      className={`px-3.5 py-2.5 cursor-pointer transition-colors space-y-1.5 ${
-                        allDone ? 'bg-emerald-50/40 hover:bg-emerald-50/70' : 'bg-purple-50/40 hover:bg-purple-50/70'
-                      }`}
+                      className="px-3.5 py-2.5 cursor-pointer transition-colors space-y-1.5 border-r-4 border-r-purple-500 bg-purple-50/40 hover:bg-purple-50/70"
                     >
                       <div className="flex items-center justify-between gap-2 min-w-0">
-                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 min-w-0 flex-1">
                           {bulkSelectMode && (
                             <input
                               type="checkbox"
@@ -1619,6 +1624,7 @@ export function CustomerOrdersPage() {
                               className="w-4 h-4 accent-[#C85A17] shrink-0 cursor-pointer"
                             />
                           )}
+                          <Repeat className="w-3.5 h-3.5 text-purple-600 shrink-0" aria-label="אגד מתחדש" />
                           <span className="px-2 py-0.5 rounded-full bg-purple-100 text-purple-900 text-[10px] font-extrabold shrink-0">
                             אגד · {g.orders.length}
                           </span>
@@ -1669,25 +1675,32 @@ export function CustomerOrdersPage() {
                 const effTotal = computeEffectiveOrderTotal(o);
                 const isInactive = o.status === 'cancelled' || o.status === 'deleted_by_vendor';
                 const cov = getOrderCoverage(o);
-                const isFullyPaid =
-                  !isInactive && (cov.kind === 'paid' || cov.kind === 'covered_by_ledger');
                 const prog = getOrderProgressMeta(o.status);
                 const recurring = isRecurringOrder(o);
+                const ownerUser = o.user_id ? allNonAdminUsers.find((u) => u.id === o.user_id) : undefined;
+                const payerUser = o.payer_id ? allNonAdminUsers.find((u) => u.id === o.payer_id) : undefined;
+                const isWholesale = o.order_type === 'supplier' || ownerUser?.role === 'supplier';
+                const hasLedgerIcon =
+                  !isInactive && (cov.kind === 'in_ledger_payer' || cov.kind === 'covered_by_ledger');
                 const entryTime = formatOrderEntryDateTime(o.created_at, o.updated_at);
+
+                const rowStyleCls = isInactive
+                  ? 'bg-slate-100/70 opacity-75'
+                  : isWholesale
+                  ? 'border-r-4 border-r-sky-500 bg-sky-50/40 hover:bg-sky-50/70'
+                  : recurring
+                  ? 'border-r-4 border-r-purple-500 bg-purple-50/40 hover:bg-purple-50/70'
+                  : 'bg-white hover:bg-[#FFFBF5]';
 
                 return (
                   <div
                     key={o.id}
                     onClick={() => setViewOrder(o)}
-                    className={`px-3.5 py-2.5 cursor-pointer transition-colors space-y-1.5 ${
-                      isFullyPaid
-                        ? 'bg-emerald-50/70 border border-emerald-400/80 border-r-4 border-r-emerald-500 hover:bg-emerald-50'
-                        : prog.rowCls
-                    }`}
+                    className={`px-3.5 py-2.5 cursor-pointer transition-colors space-y-1.5 ${rowStyleCls}`}
                   >
-                    {/* שורה 1: #מספר + שם הלקוח (רוחב מלא גמיש) | משמאל: סכום + כפתור מחיקה בלבד */}
-                    <div className="flex items-center justify-between gap-2 min-w-0">
-                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                    {/* שורה 1: אייקון סוג + #מספר + שם הלקוח המלא + אייקון כרטסת | משמאל: סכום + מחיקה (ללא חפיפה במובייל) */}
+                    <div className="flex items-start justify-between gap-2 min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0 flex-1 flex-wrap">
                         {bulkSelectMode && (
                           <input
                             type="checkbox"
@@ -1697,12 +1710,40 @@ export function CustomerOrdersPage() {
                             className="w-4 h-4 accent-[#C85A17] shrink-0 cursor-pointer"
                           />
                         )}
+                        {isWholesale && (
+                          <Store className="w-3.5 h-3.5 text-sky-600 shrink-0" aria-label="סיטונאי / ספק" />
+                        )}
+                        {!isWholesale && recurring && (
+                          <Repeat className="w-3.5 h-3.5 text-purple-600 shrink-0" aria-label="הזמנה קבועה / מתחדשת" />
+                        )}
                         <span className="text-[11px] font-extrabold text-slate-500 tabular-nums shrink-0">
                           {formatOrderCode(o.id)}
                         </span>
-                        <span className="font-extrabold text-sm text-slate-900 truncate">
+                        <span className="font-extrabold text-sm text-slate-900 break-words">
                           {o.recipient_name}
                         </span>
+                        {hasLedgerIcon && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const targetId = o.payer_id || o.user_id || null;
+                              const targetUser = payerUser || ownerUser;
+                              const ledgerObj = targetId ? ledgerByUserId[targetId] : undefined;
+                              setLedgerInfoTarget({
+                                order: o,
+                                label: cov.label || 'מכוסה בכרטסת ✓',
+                                ownerName: o.payer_name || targetUser?.name || o.recipient_name,
+                                ownerId: targetId,
+                                balance: ledgerObj ? ledgerObj.balance : targetUser ? targetUser.balance : null,
+                              });
+                            }}
+                            title={cov.label || 'משויך לכרטסת — לחץ לפרטים'}
+                            className="p-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 shrink-0 transition-colors"
+                          >
+                            <BookOpen className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         {(() => {
                           const fTag = formatOrderFridayTag(o.friday_date, o.delivery_date, o.status);
                           return (
@@ -1726,16 +1767,6 @@ export function CustomerOrdersPage() {
                             🧪 בדיקה
                           </span>
                         )}
-                        {!isInactive && cov.kind === 'in_ledger_payer' && (
-                          <span className="px-1.5 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-900 text-[10px] font-extrabold whitespace-nowrap shrink-0">
-                            {cov.label}
-                          </span>
-                        )}
-                        {!isInactive && cov.kind === 'covered_by_ledger' && (
-                          <span className="px-1.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-300 text-emerald-800 text-[10px] font-extrabold whitespace-nowrap shrink-0">
-                            מכוסה בכרטסת ✓
-                          </span>
-                        )}
                         {o.delivery_date && o.delivery_date !== o.friday_date && (
                           <span className="px-1.5 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-sky-900 text-[10px] font-extrabold whitespace-nowrap shrink-0">
                             {formatDeliveryDayBadge(o.delivery_date)}
@@ -1749,10 +1780,10 @@ export function CustomerOrdersPage() {
                       </div>
 
                       <div
-                        className="flex items-center gap-2 shrink-0 tabular-nums"
+                        className="flex items-center gap-1.5 shrink-0 tabular-nums"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <span className="font-extrabold text-sm text-slate-900">
+                        <span className="font-extrabold text-sm text-slate-900 whitespace-nowrap">
                           {o.order_type === 'charity' || isInactive ? '₪0' : formatILS(effTotal)}
                         </span>
                         <IconTooltipButton
@@ -2914,13 +2945,68 @@ export function CustomerOrdersPage() {
                     )}
                   </div>
                 </div>
-                <div className="p-2.5 rounded-xl bg-white border border-[#E8D5BE]">
+                <div className="p-2.5 rounded-xl bg-white border border-[#E8D5BE] space-y-1.5">
                   <div className="text-slate-500">תשלום ({payState.label})</div>
-                  <div className="font-extrabold text-[#C85A17] mt-0.5">
+                  <div className="font-extrabold text-[#C85A17]">
                     {viewOrder.order_type === 'charity'
                       ? 'מסובסד (₪0)'
                       : `${formatILS(eff)} · שולם ${formatILS(viewOrder.paid_amount)}`}
                   </div>
+                  {viewOrder.order_type !== 'charity' && (() => {
+                    const orderPayments = allTransactions.filter(
+                      (t) =>
+                        t.type === 'income' &&
+                        (t.order_id === viewOrder.id ||
+                          (t.user_id === viewOrder.user_id &&
+                            String(t.notes || '').includes(`הזמנה #${viewOrder.id}`)))
+                    );
+                    if (orderPayments.length > 0) {
+                      return (
+                        <div className="space-y-1 pt-1 border-t border-[#F3EAE0]">
+                          {orderPayments.map((tx) => {
+                            const pmLabel = PAYMENT_METHOD_LABELS[tx.payment_method] || tx.payment_method;
+                            const dtStr = tx.stall_closing_date || tx.friday_date || viewOrder.friday_date || '';
+                            const ddmm = dtStr.length >= 10 ? `${dtStr.slice(8, 10)}/${dtStr.slice(5, 7)}` : '';
+                            return (
+                              <div key={tx.id} className="flex items-center justify-between gap-1 flex-wrap text-[10px]">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded-md border font-extrabold ${
+                                    tx.included_in_stall_closing
+                                      ? 'bg-indigo-50 border-indigo-200 text-indigo-800'
+                                      : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                  }`}
+                                >
+                                  {pmLabel} · {tx.included_in_stall_closing ? `כלול בדוכן ${ddmm}` : 'תשלום נפרד'}
+                                </span>
+                                {orderPayments.length > 1 && (
+                                  <span className="font-bold text-slate-700">{formatILS(tx.amount)}</span>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    }
+                    if (viewOrder.paid_amount > 0) {
+                      const pmLabel = 'תשלום';
+                      const dtStr = viewOrder.stall_closing_date || viewOrder.friday_date || '';
+                      const ddmm = dtStr.length >= 10 ? `${dtStr.slice(8, 10)}/${dtStr.slice(5, 7)}` : '';
+                      return (
+                        <div className="pt-1 border-t border-[#F3EAE0]">
+                          <span
+                            className={`inline-block px-1.5 py-0.5 rounded-md border text-[10px] font-extrabold ${
+                              viewOrder.included_in_stall_closing
+                                ? 'bg-indigo-50 border-indigo-200 text-indigo-800'
+                                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            }`}
+                          >
+                            {pmLabel} · {viewOrder.included_in_stall_closing ? `כלול בדוכן ${ddmm}` : 'תשלום נפרד'}
+                          </span>
+                        </div>
+                      );
+                    }
+                    return null;
+                  })()}
                 </div>
               </div>
 
@@ -3198,6 +3284,94 @@ export function CustomerOrdersPage() {
       </BottomSheet>
 
       {/* חלונית תשלום מהיר */}
+      {/* חלונית מידע קצרה על שיוך לכרטסת (בלחיצה על אייקון BookOpen) */}
+      {ledgerInfoTarget && (
+        <div
+          className="fixed inset-0 z-[105] bg-black/50 flex items-center justify-center p-4"
+          onClick={() => setLedgerInfoTarget(null)}
+        >
+          <div
+            dir="rtl"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl border border-[#E8D5BE] shadow-xl max-w-sm w-full p-4 space-y-3 text-xs"
+          >
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#F1E6D8]">
+              <div className="font-extrabold text-sm text-slate-900 flex items-center gap-1.5">
+                <BookOpen className="w-4 h-4 text-indigo-600 shrink-0" />
+                <span>שיוך לכרטסת שוטפת</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLedgerInfoTarget(null)}
+                className="p-1 rounded-lg hover:bg-slate-100 text-slate-500"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-2 tabular-nums">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500 font-bold">הזמנה:</span>
+                <span className="font-extrabold text-slate-900">
+                  {formatOrderCode(ledgerInfoTarget.order.id)} · {ledgerInfoTarget.order.recipient_name}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500 font-bold">משויך לכרטסת:</span>
+                <span className="font-extrabold text-indigo-900">{ledgerInfoTarget.ownerName}</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500 font-bold">סטטוס כיסוי:</span>
+                <span className="px-2 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-900 font-extrabold text-[11px]">
+                  {ledgerInfoTarget.label}
+                </span>
+              </div>
+              {ledgerInfoTarget.balance !== null && (
+                <div className="flex items-center justify-between pt-1 border-t border-[#F3EAE0]">
+                  <span className="text-slate-500 font-bold">יתרה נוכחית בכרטסת:</span>
+                  <span
+                    className={`font-black text-sm ${
+                      ledgerInfoTarget.balance > 0.01
+                        ? 'text-emerald-700'
+                        : ledgerInfoTarget.balance < -0.01
+                        ? 'text-red-600'
+                        : 'text-slate-700'
+                    }`}
+                  >
+                    {ledgerInfoTarget.balance > 0.01
+                      ? `זכות ${formatILS(ledgerInfoTarget.balance)}`
+                      : ledgerInfoTarget.balance < -0.01
+                      ? `חוב ${formatILS(Math.abs(ledgerInfoTarget.balance))}`
+                      : 'מאוזן (₪0)'}
+                  </span>
+                </div>
+              )}
+            </div>
+            <div className="flex items-center gap-2 pt-1">
+              {ledgerInfoTarget.ownerId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const uid = ledgerInfoTarget.ownerId!;
+                    setLedgerInfoTarget(null);
+                    openContactById(uid);
+                  }}
+                  className="flex-1 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white font-extrabold"
+                >
+                  פתח כרטסת מלאה
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setLedgerInfoTarget(null)}
+                className="px-3.5 py-2 rounded-xl bg-[#FAF6F0] hover:bg-amber-50 border border-[#E8D5BE] text-slate-700 font-extrabold"
+              >
+                סגור
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <QuickPaymentSheet
         order={payOrder}
         onClose={() => setPayOrder(null)}

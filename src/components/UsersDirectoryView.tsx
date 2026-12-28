@@ -1672,13 +1672,19 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                                       reference={t.reference}
                                     />
                                   )}
-                                  {t && t.included_in_stall_closing && (
-                                    <span className="px-1.5 py-0.5 rounded-md bg-sky-50 border border-sky-200 text-sky-900 text-[10px] font-extrabold tabular-nums">
-                                      כלול בסגירת דוכן{' '}
-                                      {t.stall_closing_date && t.stall_closing_date.length >= 10
-                                        ? `${t.stall_closing_date.slice(8, 10)}/${t.stall_closing_date.slice(5, 7)}`
-                                        : ''}
-                                    </span>
+                                  {t && row.kind === 'credit' && (
+                                    t.included_in_stall_closing ? (
+                                      <span className="px-1.5 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-800 text-[10px] font-extrabold tabular-nums">
+                                        {PAYMENT_METHOD_LABELS[t.payment_method] || t.payment_method} · כלול בדוכן{' '}
+                                        {(t.stall_closing_date || t.friday_date || '').length >= 10
+                                          ? `${(t.stall_closing_date || t.friday_date || '').slice(8, 10)}/${(t.stall_closing_date || t.friday_date || '').slice(5, 7)}`
+                                          : ''}
+                                      </span>
+                                    ) : (
+                                      <span className="px-1.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold">
+                                        {PAYMENT_METHOD_LABELS[t.payment_method] || t.payment_method} · תשלום נפרד
+                                      </span>
+                                    )
                                   )}
                                   {hasHistory && t && (
                                     <button

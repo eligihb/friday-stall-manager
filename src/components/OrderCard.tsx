@@ -13,7 +13,10 @@ import {
   XCircle,
   AlertTriangle,
   RotateCcw,
+  Store,
+  Repeat,
 } from 'lucide-react';
+import { isRecurringOrder } from '../lib/orderProgress';
 import {
   computeEffectiveOrderTotal,
   formatFridayLabel,
@@ -126,6 +129,7 @@ export function OrderCard({
   const [lateOverride, setLateOverride] = useState(Boolean(order.allow_late_override));
   const [togglingOverride, setTogglingOverride] = useState(false);
   const [waSentAt, setWaSentAt] = useState<string | null>(order.whatsapp_sent_at || null);
+  const [showLedgerInfo, setShowLedgerInfo] = useState(false);
   const isPastThursdayMidnight = isCustomerEditLocked(order.friday_date, false);
 
   const toggleWhatsappSent = async (forceIso?: string | null) => {
@@ -314,24 +318,28 @@ export function OrderCard({
     setTimeout(() => setCopied(false), 1800);
   };
 
+  const isWholesaleOrder = order.order_type === 'supplier';
+  const isRecurring = isRecurringOrder(order);
+  const hasLedgerIcon =
+    !isInactiveOrder &&
+    (ledgerCoverage?.kind === 'in_ledger_payer' || ledgerCoverage?.kind === 'covered_by_ledger');
+
   return (
     <div
       onClick={handleCardBodyClick}
       title={isPendingStatus ? 'לחץ על הכרטיס לאישור מהיר של ההזמנה' : undefined}
-      className={`bg-white rounded-2xl border shadow-soft p-4 flex flex-col justify-between transition-all ${
+      className={`rounded-2xl border shadow-soft p-4 flex flex-col justify-between transition-all ${
         isPendingStatus ? 'cursor-pointer hover:border-blue-400' : ''
       } ${
         isInactiveOrder
           ? 'border-slate-300 bg-slate-100/80 opacity-75 grayscale'
           : order.status === 'cancel_requested'
           ? 'border-orange-400 border-r-4 border-r-orange-500 bg-orange-50/30 ring-1 ring-orange-300'
-          : order.status === 'delivered'
-          ? 'border-emerald-300 border-r-4 border-r-emerald-600 bg-emerald-50/20'
-          : order.status === 'ready'
-          ? 'border-purple-300 border-r-4 border-r-purple-600 bg-purple-50/15'
-          : order.status === 'received'
-          ? 'border-blue-300 border-r-4 border-r-blue-600 bg-blue-50/15'
-          : 'border-amber-300 border-r-4 border-r-amber-500 bg-amber-50/10'
+          : isWholesaleOrder
+          ? 'border-sky-200 border-r-4 border-r-sky-500 bg-sky-50/40'
+          : isRecurring
+          ? 'border-purple-200 border-r-4 border-r-purple-500 bg-purple-50/40'
+          : 'bg-white border-[#E8D5BE]'
       }`}
     >
       <div>
@@ -343,9 +351,15 @@ export function OrderCard({
         )}
 
         {/* כותרת הכרטיסייה — לחיצה על שם לקוח פותחת כרטסת, לחיצה על גוף ההזמנה במצב ממתין מאשרת מיד */}
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="flex items-start justify-between gap-2 min-w-0">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+              {isWholesaleOrder && (
+                <Store className="w-4 h-4 text-sky-600 shrink-0" aria-label="סיטונאי / ספק" />
+              )}
+              {!isWholesaleOrder && isRecurring && (
+                <Repeat className="w-4 h-4 text-purple-600 shrink-0" aria-label="הזמנה קבועה / מתחדשת" />
+              )}
               {order.user_id ? (
                 <button
                   type="button"
@@ -353,13 +367,26 @@ export function OrderCard({
                     e.stopPropagation();
                     openContactById(order.user_id!);
                   }}
-                  className="font-bold text-base text-slate-900 hover:text-[#C85A17] hover:underline truncate text-right"
+                  className="font-bold text-base text-slate-900 hover:text-[#C85A17] hover:underline truncate text-right max-w-full"
                   title="פתח וערוך כרטיס לקוח/ספק"
                 >
                   {order.recipient_name}
                 </button>
               ) : (
-                <span className="font-bold text-base text-slate-900 truncate">{order.recipient_name}</span>
+                <span className="font-bold text-base text-slate-900 truncate max-w-full">{order.recipient_name}</span>
+              )}
+              {hasLedgerIcon && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShowLedgerInfo((v) => !v);
+                  }}
+                  title={ledgerCoverage?.label || 'משויך לכרטסת'}
+                  className="p-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 shrink-0 transition-colors"
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                </button>
               )}
               <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${typeBadgeCls(order.order_type)}`}>
                 {order.order_type === 'charity'
@@ -467,6 +494,29 @@ export function OrderCard({
                 )}
               </div>
             )}
+            {showLedgerInfo && hasLedgerIcon && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="mt-1.5 p-2 rounded-xl bg-indigo-50 border border-indigo-200 text-[11px] text-indigo-950 flex items-center justify-between gap-2"
+              >
+                <div className="font-bold min-w-0">
+                  <div>{ledgerCoverage?.label || 'משויך לכרטסת שוטפת'}</div>
+                </div>
+                {(order.payer_id || order.user_id) && onOpenLedger && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetUid = order.payer_id || order.user_id;
+                      if (targetUid) onOpenLedger(targetUid);
+                      setShowLedgerInfo(false);
+                    }}
+                    className="px-2 py-1 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-[10px] font-extrabold shrink-0"
+                  >
+                    פתח כרטסת
+                  </button>
+                )}
+              </div>
+            )}
             {order.delivery_date && order.delivery_date !== order.friday_date && (
               <span className="inline-block mt-1 px-2 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-sky-900 text-[10px] font-extrabold">
                 {formatDeliveryDayBadge(order.delivery_date)}
@@ -501,32 +551,13 @@ export function OrderCard({
               {isCharity || isInactiveOrder ? '₪0.00' : formatILS(effectiveTotal)}
             </div>
             {!isInactiveOrder && ledgerCoverage?.kind === 'in_ledger_payer' ? (
-              <div className="flex flex-col items-end gap-1">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    const targetUid = order.payer_id || order.user_id;
-                    if (targetUid && onOpenLedger) onOpenLedger(targetUid);
-                  }}
-                  className="inline-block px-2 py-0.5 rounded-full text-[11px] font-extrabold border bg-indigo-50 text-indigo-900 border-indigo-200 hover:bg-indigo-100 transition-colors"
-                >
-                  {ledgerCoverage.label}
-                </button>
-              </div>
+              <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-indigo-50 text-indigo-800 border border-indigo-200">
+                בכרטסת
+              </span>
             ) : !isCharity && !isInactiveOrder && ledgerCoverage?.kind === 'covered_by_ledger' ? (
-              <div className="flex flex-col items-end gap-1">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (order.user_id && onOpenLedger) onOpenLedger(order.user_id);
-                  }}
-                  className="inline-block px-2 py-0.5 rounded-full text-[11px] font-extrabold border bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100 transition-colors"
-                >
-                  מכוסה בכרטסת ✓
-                </button>
-              </div>
+              <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                שולם ✓
+              </span>
             ) : !isCharity && !isInactiveOrder ? (
               <div className="flex flex-col items-end gap-1">
                 <button
