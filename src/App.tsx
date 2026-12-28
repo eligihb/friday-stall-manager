@@ -302,30 +302,82 @@ function AppRouter() {
     return <ForcePasswordChangeScreen />;
   }
 
+  const [creatingTestOrder, setCreatingTestOrder] = useState(false);
+  const [lastTestOrderId, setLastTestOrderId] = useState<number | null>(null);
+
   const handleExitImpersonation = () => {
+    setLastTestOrderId(null);
     stopImpersonation();
     setAdminTab('settings');
   };
 
+  const handleCreateTestOrder = async () => {
+    setCreatingTestOrder(true);
+    try {
+      const res = await apiFetch<{ id: number }>('/api/test-orders', {
+        method: 'POST',
+        body: JSON.stringify({ quantity: 2 }),
+      });
+      setLastTestOrderId(res.id);
+    } catch {
+      // ignore
+    } finally {
+      setCreatingTestOrder(false);
+    }
+  };
+
+  const handleDeleteLastTestOrder = async () => {
+    if (!lastTestOrderId) return;
+    await apiFetch(`/api/test-orders/${lastTestOrderId}`, { method: 'DELETE' }).catch(() => {});
+    setLastTestOrderId(null);
+  };
+
   const impersonationBanner = impersonatedUser ? (
-    <div
-      dir="rtl"
-      className="sticky top-0 z-50 bg-indigo-950 text-white px-3 py-2 flex items-center justify-between gap-2 text-xs shadow-md border-b border-indigo-700"
-    >
-      <div className="font-extrabold truncate flex items-center gap-1.5">
-        <span>👁️</span>
-        <span className="truncate">
-          צופה כ: {impersonatedUser.name} ({ROLE_LABELS[impersonatedUser.role] || impersonatedUser.role})
-        </span>
-      </div>
-      <button
-        type="button"
-        onClick={handleExitImpersonation}
-        className="px-3 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold shrink-0 transition-colors"
+    <>
+      <div
+        dir="rtl"
+        className="sticky top-0 z-50 bg-indigo-950 text-white px-3 py-2 flex items-center justify-between gap-2 text-xs shadow-md border-b border-indigo-700"
       >
-        חזור למנהל
-      </button>
-    </div>
+        <div className="font-extrabold truncate flex items-center gap-1.5">
+          <span>👁️</span>
+          <span className="truncate">
+            צופה כ: {impersonatedUser.name} ({ROLE_LABELS[impersonatedUser.role] || impersonatedUser.role})
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={handleExitImpersonation}
+          className="px-3 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold shrink-0 transition-colors"
+        >
+          חזור למנהל
+        </button>
+      </div>
+
+      {/* כפתור צף ליצירת הזמנת בדיקה (דמה) מוחרגת לחלוטין מכספים ומאפייה */}
+      <div dir="rtl" className="fixed bottom-4 left-4 z-50 flex flex-col items-end gap-1.5">
+        {lastTestOrderId && (
+          <div className="px-3 py-2 rounded-xl bg-fuchsia-950 text-white text-xs font-bold shadow-lg border border-fuchsia-400 flex items-center gap-2">
+            <span>🧪 נוצרה הזמנת בדיקה #{lastTestOrderId} (מוחרגת מדוחות)</span>
+            <button
+              type="button"
+              onClick={() => void handleDeleteLastTestOrder()}
+              className="px-2 py-0.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-extrabold"
+            >
+              🗑️ מחק בדיקה
+            </button>
+          </div>
+        )}
+        <button
+          type="button"
+          disabled={creatingTestOrder}
+          onClick={() => void handleCreateTestOrder()}
+          className="px-3.5 py-2.5 rounded-full bg-fuchsia-700 hover:bg-fuchsia-800 disabled:opacity-60 text-white text-xs font-extrabold shadow-xl border-2 border-fuchsia-300 inline-flex items-center gap-1.5 cursor-pointer transition-transform active:scale-95"
+        >
+          <span>🧪</span>
+          <span>{creatingTestOrder ? 'יוצר בדיקה...' : 'הזמנת בדיקה (דמה)'}</span>
+        </button>
+      </div>
+    </>
   ) : null;
 
   // פורטל ספק עצמאי ומופרד לגמרי (#/vendor או התחברות ספק) — ללא תפריטי ניהול

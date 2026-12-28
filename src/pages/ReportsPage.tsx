@@ -10,6 +10,7 @@ import {
   TrendingDown,
   HeartHandshake,
   AlertOctagon,
+  ChevronLeft,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatILS, formatPercent, getNextFridayISO, ROLE_LABELS } from '../lib/format';
@@ -25,9 +26,11 @@ import {
 } from '../components/PeriodSelector';
 import { WasteTrackingSheet } from '../components/WasteTrackingSheet';
 import { AnalyticsSection } from '../components/AnalyticsSection';
+import { PnLDrilldownModal, type PnLDrilldownTrack } from '../components/PnLDrilldownModal';
 import type { Order, PnlReportResponse } from '../types';
 
 export function ReportsPage() {
+  const [drillTrack, setDrillTrack] = useState<PnLDrilldownTrack | null>(null);
   const [periodSel, setPeriodSel] = useState<PeriodSelection>(() =>
     createDefaultPeriodSelection(getNextFridayISO())
   );
@@ -216,16 +219,30 @@ export function ReportsPage() {
         </div>
       ) : (
         <>
-          {/* כרטיסי שורה תחתונה */}
+          {/* כרטיסי שורה תחתונה — כל כרטיס לחיץ לפירוט המקור */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 tabular-nums">
-            <div className="bg-white rounded-2xl p-4 sm:p-5 border border-[#E8D5BE] shadow-soft">
-              <div className="text-xs font-bold text-slate-500">הכנסות מסחריות</div>
+            <button
+              type="button"
+              onClick={() => setDrillTrack('revenue')}
+              className="text-right bg-white rounded-2xl p-4 sm:p-5 border border-[#E8D5BE] hover:border-emerald-400 hover:bg-emerald-50/20 shadow-soft cursor-pointer transition-colors"
+            >
+              <div className="flex items-center justify-between text-xs font-bold text-slate-500">
+                <span>הכנסות מסחריות</span>
+                <ChevronLeft className="w-3.5 h-3.5 text-slate-400" />
+              </div>
               <div className="text-xl sm:text-2xl font-extrabold text-slate-900 mt-2">
                 {formatILS(report.pnl.total_revenue)}
               </div>
-            </div>
-            <div className="bg-white rounded-2xl p-4 sm:p-5 border border-[#E8D5BE] shadow-soft">
-              <div className="text-xs font-bold text-slate-500">רווח גולמי מסחרי</div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDrillTrack('expenses')}
+              className="text-right bg-white rounded-2xl p-4 sm:p-5 border border-[#E8D5BE] hover:border-amber-400 hover:bg-amber-50/20 shadow-soft cursor-pointer transition-colors"
+            >
+              <div className="flex items-center justify-between text-xs font-bold text-slate-500">
+                <span>רווח גולמי מסחרי</span>
+                <ChevronLeft className="w-3.5 h-3.5 text-slate-400" />
+              </div>
               <div className="text-xl sm:text-2xl font-extrabold text-amber-800 mt-2">
                 {formatILS(report.pnl.gross_profit)}
               </div>
@@ -233,15 +250,22 @@ export function ReportsPage() {
                 מרווח: {formatPercent(report.pnl.gross_margin_pct)}
                 {report.pnl.waste_cost > 0 && ` · פחת ${formatILS(report.pnl.waste_cost)}`}
               </div>
-            </div>
-            <div className="bg-white rounded-2xl p-4 sm:p-5 border border-[#E8D5BE] shadow-soft">
+            </button>
+            <button
+              type="button"
+              onClick={() => setDrillTrack('revenue')}
+              className="text-right bg-white rounded-2xl p-4 sm:p-5 border border-[#E8D5BE] hover:border-emerald-400 hover:bg-emerald-50/20 shadow-soft cursor-pointer transition-colors"
+            >
               <div className="flex items-center justify-between text-xs font-bold text-slate-500">
                 <span>רווח נקי מסחרי</span>
-                {report.pnl.net_profit >= 0 ? (
-                  <TrendingUp className="w-4 h-4 text-emerald-600" />
-                ) : (
-                  <TrendingDown className="w-4 h-4 text-red-600" />
-                )}
+                <span className="inline-flex items-center gap-1">
+                  {report.pnl.net_profit >= 0 ? (
+                    <TrendingUp className="w-4 h-4 text-emerald-600" />
+                  ) : (
+                    <TrendingDown className="w-4 h-4 text-red-600" />
+                  )}
+                  <ChevronLeft className="w-3.5 h-3.5 text-slate-400" />
+                </span>
               </div>
               <div
                 className={`text-xl sm:text-2xl font-extrabold mt-2 ${
@@ -253,16 +277,23 @@ export function ReportsPage() {
               <div className="text-xs text-slate-500 mt-0.5">
                 שיעור רווח נקי: {formatPercent(report.pnl.net_margin_pct)}
               </div>
-            </div>
-            <div className="bg-purple-50/70 rounded-2xl p-4 sm:p-5 border border-purple-200 shadow-soft">
-              <div className="text-xs font-bold text-purple-900">נטו הוצאת סבסוד (נפרד)</div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDrillTrack('expenses')}
+              className="text-right bg-purple-50/70 rounded-2xl p-4 sm:p-5 border border-purple-200 hover:border-purple-400 shadow-soft cursor-pointer transition-colors"
+            >
+              <div className="flex items-center justify-between text-xs font-bold text-purple-900">
+                <span>נטו הוצאת סבסוד (נפרד)</span>
+                <ChevronLeft className="w-3.5 h-3.5 text-purple-500" />
+              </div>
               <div className="text-xl sm:text-2xl font-extrabold text-purple-900 mt-2">
                 {formatILS(report.subsidized.period_net_expense)}
               </div>
               <div className="text-xs text-purple-700 mt-0.5">
                 מצטבר כולל: {formatILS(report.subsidized.cumulative_net_expense)}
               </div>
-            </div>
+            </button>
           </div>
 
           {/* 1. דוח רווח והפסד מסחרי (P&L) */}
@@ -712,6 +743,14 @@ export function ReportsPage() {
         initialFriday={periodSel.fridayDate}
         onClose={() => setWasteOpen(false)}
         onSaved={loadReport}
+      />
+
+      <PnLDrilldownModal
+        open={drillTrack !== null}
+        onClose={() => setDrillTrack(null)}
+        track={drillTrack || 'revenue'}
+        fridayDate={periodSel.fridayDate}
+        onDataChanged={() => void loadReport()}
       />
     </div>
   );

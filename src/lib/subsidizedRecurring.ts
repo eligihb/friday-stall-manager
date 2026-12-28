@@ -158,20 +158,19 @@ export const DEFAULT_RECURRING_TEMPLATES: RecurringSubsidizedTemplate[] = [
       { productName: 'פיתה זעתר / שום', quantity: 2 },
     ],
   },
-  ...Array.from({ length: 10 }, (_, i) => {
-    const code = String(i + 1).padStart(3, '0');
-    return {
-      id: `kollel-${code}`,
-      recipientName: code,
-      group: 'kollel' as RecurringGroupType,
-      payerName: 'יאיר שרפי',
-      isRecurring: true,
-      isActive: true,
-      billingCycle: 'monthly' as const,
-      defaultItems: DEFAULT_KOLLEL_ITEMS,
-    };
-  }),
+  {
+    id: 'kollel-bundle-yair',
+    recipientName: 'כולל — אגד מארזים (10)',
+    group: 'kollel',
+    payerName: 'יאיר שרפי',
+    isRecurring: true,
+    isActive: true,
+    billingCycle: 'monthly',
+    defaultItems: DEFAULT_KOLLEL_ITEMS,
+  },
 ];
+
+const CLEAN_TEMPLATES_FLAG = 'fsm_recurring_templates_clean_v320';
 
 /** שורת כותרת/פתיחה (לא שם אברך) — למשל "ואלה שמות האברכים:" / "להלן השמות" */
 function isKollelHeaderLine(line: string): boolean {
@@ -205,6 +204,13 @@ export function kollelNamesOrPlaceholders(raw: string, count: number): string[] 
 
 export function loadRecurringTemplates(): RecurringSubsidizedTemplate[] {
   try {
+    // ניקוי חד-פעמי של טבלת הזכאים הכפולה (24 רשומות ישנות + 001..010) ל-3 ההזמנות הנקיות של יאיר שרפי בלבד
+    if (!localStorage.getItem(CLEAN_TEMPLATES_FLAG)) {
+      localStorage.setItem(CLEAN_TEMPLATES_FLAG, '1');
+      saveRecurringTemplates(DEFAULT_RECURRING_TEMPLATES, true);
+      return DEFAULT_RECURRING_TEMPLATES;
+    }
+
     const raw = localStorage.getItem(RECURRING_SUBSIDIZED_KEY);
     if (!raw) {
       saveRecurringTemplates(DEFAULT_RECURRING_TEMPLATES, false);
@@ -215,7 +221,9 @@ export function loadRecurringTemplates(): RecurringSubsidizedTemplate[] {
       saveRecurringTemplates(DEFAULT_RECURRING_TEMPLATES, false);
       return DEFAULT_RECURRING_TEMPLATES;
     }
-    const normalized: RecurringSubsidizedTemplate[] = parsed.map((t, idx) => ({
+    // סנן כל שארית ישנה של kollel-001..010
+    const cleaned = parsed.filter((t) => !/^kollel-\d{3}$/.test(String(t.id || '')));
+    const normalized: RecurringSubsidizedTemplate[] = cleaned.map((t, idx) => ({
       id: t.id || `rec-tpl-${idx}`,
       recipientName: String(t.recipientName || '').trim() || 'זכאי',
       group:
@@ -234,19 +242,7 @@ export function loadRecurringTemplates(): RecurringSubsidizedTemplate[] {
       orderKind: t.orderKind === 'regular' ? 'regular' : 'subsidized',
       defaultItems: Array.isArray(t.defaultItems) ? t.defaultItems : [],
     }));
-
-    const existingIds = new Set(normalized.map((t) => t.id));
-    let added = false;
-    for (const def of DEFAULT_RECURRING_TEMPLATES) {
-      if (!existingIds.has(def.id)) {
-        normalized.push(def);
-        added = true;
-      }
-    }
-    if (added) {
-      saveRecurringTemplates(normalized, false);
-    }
-    return normalized;
+    return normalized.length > 0 ? normalized : DEFAULT_RECURRING_TEMPLATES;
   } catch {
     return DEFAULT_RECURRING_TEMPLATES;
   }

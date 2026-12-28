@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Calendar, ClipboardPlus, Layers, RefreshCw } from 'lucide-react';
+import { Calendar, ChevronLeft, ClipboardPlus, Layers, RefreshCw } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { downloadCsv } from '../lib/csvExport';
-import { computeEffectiveOrderTotal, formatFridayLabel, formatILS } from '../lib/format';
+import { computeEffectiveOrderTotal, formatFridayLabel, formatILS, formatOrderCode } from '../lib/format';
 import { useFriday } from '../context/FridayContext';
 import { FridaySelector } from './FridaySelector';
 import { TableExportActions } from './TableExportActions';
 import { PastFridayQuickSummaryModal } from './PastFridayQuickSummaryModal';
+import { BottomSheet } from './BottomSheet';
 import type { AdminProduct, Order } from '../types';
 
 function round2(n: number): number {
@@ -58,6 +59,15 @@ export function FridayChannelProfitCard({ externalFridayDate }: FridayChannelPro
   const [selectedFriday, setSelectedFriday] = useState<string>(externalFridayDate || globalFriday);
   const [orders, setOrders] = useState<Order[]>([]);
   const [products, setProducts] = useState<AdminProduct[]>([]);
+  const [walkinSummary, setWalkinSummary] = useState<{
+    revenue: number;
+    cash: number;
+    paybox: number;
+    transfer: number;
+    cogs: number;
+    units: number;
+  }>({ revenue: 0, cash: 0, paybox: 0, transfer: 0, cogs: 0, units: 0 });
+  const [drillChannel, setDrillChannel] = useState<ChannelKey | null>(null);
   const [loading, setLoading] = useState(true);
   const [quickSummaryOpen, setQuickSummaryOpen] = useState(false);
 
@@ -70,18 +80,37 @@ export function FridayChannelProfitCard({ externalFridayDate }: FridayChannelPro
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [ordRes, prodRes] = await Promise.all([
+      const [ordRes, prodRes, pnlRes] = await Promise.all([
         apiFetch<{ orders: Order[] }>(
           `/api/orders?friday_date=${encodeURIComponent(selectedFriday)}`
         ).catch(() => ({ orders: [] as Order[] })),
         apiFetch<{ products: AdminProduct[] }>('/api/products').catch(() => ({ products: [] as AdminProduct[] })),
+        apiFetch<{
+          pnl?: {
+            walkin_stall_revenue?: number;
+            walkin_stall_cash?: number;
+            walkin_stall_paybox?: number;
+            walkin_stall_transfer?: number;
+            extra_stall_cogs?: number;
+            extra_stall_units?: number;
+          };
+        }>(`/api/finance/pnl?mode=friday&friday_date=${encodeURIComponent(selectedFriday)}`).catch(() => ({ pnl: undefined })),
       ]);
       setOrders(
         (ordRes.orders || []).filter(
-          (o) => o.status !== 'cancelled' && o.status !== 'deleted_by_vendor'
+          (o) => !o.is_test_order && o.status !== 'cancelled' && o.status !== 'deleted_by_vendor' && o.status !== 'awaiting_approval'
         )
       );
       setProducts(prodRes.products || []);
+      const p = pnlRes?.pnl;
+      setWalkinSummary({
+        revenue: round2(Number(p?.walkin_stall_revenue) || 0),
+        cash: round2(Number(p?.walkin_stall_cash) || 0),
+        paybox: round2(Number(p?.walkin_stall_paybox) || 0),
+        transfer: round2(Number(p?.walkin_stall_transfer) || 0),
+        cogs: round2(Number(p?.extra_stall_cogs) || 0),
+        units: Math.max(0, Number(p?.extra_stall_units) || 0),
+      });
     } finally {
       setLoading(false);
     }
@@ -135,6 +164,13 @@ export function FridayChannelProfitCard({ externalFridayDate }: FridayChannelPro
       b.cost = round2(b.cost + ordCost);
     }
 
+    // שילוב מכירות מזדמנים/דוכן מתוך קופת השישי (מיישר 1:1 מול דוח P&L וכרטיס הכנסות מסחריות)
+    if (walkinSummary.revenue > 0 || walkinSummary.cogs > 0 || walkinSummary.units > 0) {
+      buckets.retail.revenue = round2(buckets.retail.revenue + walkinSummary.revenue);
+      buckets.retail.cost = round2(buckets.retail.cost + walkinSummary.cogs);
+      buckets.retail.units += walkinSummary.units;
+    }
+
     for (const b of Object.values(buckets)) {
       b.profit = chProfit(b);
       b.marginPct = b.revenue > 0 ? Math.round((b.profit / b.revenue) * 100) : 0;
@@ -160,7 +196,7 @@ export function FridayChannelProfitCard({ externalFridayDate }: FridayChannelPro
       charityCost,
       netAfterCharity,
     };
-  }, [orders, products]);
+  }, [orders, products, walkinSummary]);
 
   function chProfit(b: ChannelBucket): number {
     return b.key === 'charity' ? round2(-b.cost) : round2(b.revenue - b.cost);
@@ -269,16 +305,20 @@ export function FridayChannelProfitCard({ externalFridayDate }: FridayChannelPro
               {breakdown.commercial.map((b) => (
                 <tr
                   key={b.key}
-                  className={
+                  onClick={() => setDrillChannel(b.key)}
+                  className={`cursor-pointer transition-colors hover:bg-[#FFF7ED] ${
                     b.key === 'preorder'
                       ? 'bg-teal-50/45'
                       : b.key === 'retail'
                       ? 'bg-emerald-50/45'
                       : 'bg-white'
-                  }
+                  }`}
                 >
                   <td className="py-2.5 px-3">
-                    <div className="font-extrabold text-slate-900">{b.label}</div>
+                    <div className="font-extrabold text-slate-900 flex items-center gap-1">
+                      <span>{b.label}</span>
+                      <ChevronLeft className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    </div>
                     <div className="text-[10px] text-slate-500">{b.subtitle}</div>
                   </td>
                   <td className="py-2.5 px-2 text-center font-bold text-slate-700">
@@ -362,6 +402,71 @@ export function FridayChannelProfitCard({ externalFridayDate }: FridayChannelPro
           void loadData();
         }}
       />
+
+      <BottomSheet
+        open={drillChannel !== null}
+        onClose={() => setDrillChannel(null)}
+        title={
+          drillChannel === 'retail'
+            ? 'פירוט מקור — קונים מזדמנים / דוכן'
+            : drillChannel === 'preorder'
+            ? 'פירוט מקור — הזמנות מוקדמות'
+            : drillChannel === 'wholesale'
+            ? 'פירוט מקור — ספקים ולקוחות גדולים'
+            : drillChannel === 'special'
+            ? 'פירוט מקור — מכירות מיוחדות'
+            : 'פירוט מקור — כולל ומשפחות'
+        }
+        subtitle={`תקופה: ${formatFridayLabel(selectedFriday)}`}
+        maxWidthClass="md:max-w-xl"
+      >
+        {drillChannel && (() => {
+          const prodMap = new Map(products.map((p) => [p.id, p]));
+          const matchedOrders = orders.filter((o) => classifyOrderChannel(o, prodMap) === drillChannel);
+          return (
+            <div dir="rtl" className="space-y-3 text-xs tabular-nums">
+              {drillChannel === 'retail' && (walkinSummary.revenue > 0 || walkinSummary.cogs > 0) && (
+                <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-1">
+                  <div className="font-extrabold text-emerald-900">מכירות דוכן חופשי (קופה)</div>
+                  <div className="text-emerald-800 flex flex-wrap gap-3">
+                    <span>מזומן: <strong>{formatILS(walkinSummary.cash)}</strong></span>
+                    <span>פייבוקס/ביט: <strong>{formatILS(walkinSummary.paybox)}</strong></span>
+                    {walkinSummary.transfer > 0 && (
+                      <span>העברה: <strong>{formatILS(walkinSummary.transfer)}</strong></span>
+                    )}
+                    <span>סה״כ דוכן: <strong>{formatILS(walkinSummary.revenue)}</strong></span>
+                  </div>
+                </div>
+              )}
+              {matchedOrders.length === 0 ? (
+                <div className="py-4 text-center text-slate-400">
+                  {drillChannel === 'retail' && walkinSummary.revenue > 0
+                    ? 'כל המכירות במסלול זה הן מכירות דוכן חופשי בקופה.'
+                    : 'אין הזמנות במסלול זה ליום השישי הנבחר.'}
+                </div>
+              ) : (
+                <div className="border border-[#E8D5BE] rounded-2xl divide-y divide-[#F1E6D8] overflow-hidden max-h-[55vh] overflow-y-auto">
+                  {matchedOrders.map((o) => (
+                    <div key={o.id} className="p-3 bg-white flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-extrabold text-slate-900 truncate">
+                          {formatOrderCode(o.id)} · {o.recipient_name}
+                        </div>
+                        <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                          {(o.items || []).map((it) => `${it.product_name} ×${it.quantity}`).join(' · ')}
+                        </div>
+                      </div>
+                      <div className="font-extrabold text-slate-900 shrink-0">
+                        {formatILS(computeEffectiveOrderTotal(o))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+      </BottomSheet>
     </div>
   );
 }

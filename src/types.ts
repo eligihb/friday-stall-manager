@@ -196,6 +196,12 @@ export interface Order {
   created_by?: UserAuditRef | null;
   updated_by?: UserAuditRef | null;
   updated_at?: string | null;
+  /** הזמנת בדיקה (דמה) ממצב "צפה כמשתמש" — מוחרגת לחלוטין ממאפייה, כרטסות ו-P&L */
+  is_test_order?: boolean;
+  /** צילום מסך אסמכתא (דחוס, data URL) לתשלום דיגיטלי */
+  payment_proof_image?: string | null;
+  /** מספר אסמכתא אופציונלי */
+  payment_reference?: string | null;
 }
 
 export interface OrderItemSnapshot {
@@ -205,7 +211,7 @@ export interface OrderItemSnapshot {
   unit_price: number;
 }
 
-export type PaymentMethod = 'cash' | 'bit' | 'paybox' | 'transfer' | 'check' | 'other';
+export type PaymentMethod = 'cash' | 'bit' | 'paybox' | 'transfer' | 'credit_card' | 'check' | 'other';
 
 export interface SupplierPaymentReport {
   id: number;
@@ -249,6 +255,8 @@ export interface Transaction {
   split_group_id?: string | null;
   /** תיעוד היסטורי של עריכות תשלום בדיעבד */
   edit_history?: TransactionEditHistoryEntry[];
+  /** צילום מסך אסמכתא/קבלה (דחוס, data URL) */
+  payment_proof_image?: string | null;
 }
 
 export interface FixedExpense {

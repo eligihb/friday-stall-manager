@@ -38,6 +38,7 @@ import { computeOrderFinancials, computeUserLedger } from '../lib/accountingEngi
 import { filterUsersByNameOrPhone } from '../lib/whatsappParser';
 import { BottomSheet } from './BottomSheet';
 import { QuickAdminOrderModal } from './QuickAdminOrderModal';
+import { PaymentProofUpload, PaymentProofViewerButton, isDigitalPaymentMethod } from './PaymentProofUpload';
 import { PayerRecurringPackagesPanel } from './PayerRecurringPackagesPanel';
 import { PRICING_MODE_LABELS } from '../lib/payerRecurring';
 import { isOrderBillableInLedger } from '../lib/orderLifecycle';
@@ -126,6 +127,7 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
     Array<{ id: string; payment_method: PaymentMethod; amount: string; reference: string; due_date: string }>
   >([{ id: 's1', payment_method: 'paybox', amount: '', reference: '', due_date: '' }]);
   const [payNotes, setPayNotes] = useState('');
+  const [payProofImage, setPayProofImage] = useState<string | null>(null);
   const [payError, setPayError] = useState('');
   const [savingPay, setSavingPay] = useState(false);
 
@@ -540,6 +542,7 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
           friday_date: payAllocationType === 'friday' ? payFridayDate : null,
           order_id: payAllocationType === 'order' && payOrderId ? Number(payOrderId) : null,
           notes: payNotes.trim(),
+          payment_proof_image: payProofImage || undefined,
           splits: validSplits,
         }),
       });
@@ -549,6 +552,7 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
       setPayAllocationType('general');
       setPayOrderId('');
       setPayNotes('');
+      setPayProofImage(null);
       setPayError('');
       showToast(
         validSplits.length > 1
@@ -1634,6 +1638,12 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                                       אסמכתא: {t.reference}
                                     </span>
                                   )}
+                                  {t && (
+                                    <PaymentProofViewerButton
+                                      proofImage={t.payment_proof_image}
+                                      reference={t.reference}
+                                    />
+                                  )}
                                   {hasHistory && t && (
                                     <button
                                       type="button"
@@ -2511,6 +2521,14 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                 </div>
               ))}
             </div>
+
+            {paySplits.some((s) => isDigitalPaymentMethod(s.payment_method)) && (
+              <PaymentProofUpload
+                compact
+                proofImage={payProofImage}
+                onChangeProofImage={setPayProofImage}
+              />
+            )}
 
             <div className="px-3.5 py-2.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between text-xs font-extrabold text-emerald-950 tabular-nums">
               <span>סה״כ תשלום לתיעוד ({paySplits.length} שורות)</span>

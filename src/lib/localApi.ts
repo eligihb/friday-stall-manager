@@ -142,6 +142,7 @@ function normalizePM(raw: unknown, fallback: PaymentMethod = 'cash'): PaymentMet
   if (s === 'bit') return 'bit';
   if (s === 'paybox') return 'paybox';
   if (s === 'transfer') return 'transfer';
+  if (s === 'credit_card') return 'credit_card';
   if (s === 'check') return 'check';
   if (s === 'other') return 'other';
   return fallback;
@@ -3164,6 +3165,77 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     }
   }
 
+  // --- TEST ORDERS (הזמנת בדיקה / דמה ממצב צפה כמשתמש — מוחרגת לחלוטין מכספים ומאפייה) ---
+  if (path === '/api/test-orders' && method === 'POST') {
+    if (realMe.role !== 'admin') throwErr('הרשאת מנהל ראשי נדרשת ליצירת הזמנת בדיקה', 403);
+    const activeProds = db.products.filter((p) => p.is_active);
+    const sampleProd = activeProds[0] || db.products[0];
+    if (!sampleProd) throwErr('אין מוצרים במחירון', 400);
+    const fri = String(body.friday_date || getNextFridayISO()).slice(0, 10);
+    const orderId = Math.max(
+      Number(db.nextIds.orders) || 1,
+      db.orders.reduce((m, o) => Math.max(m, Number(o.id) || 0), 0) + 1,
+      ...(db.deleted_order_notices || []).map((n) => Number(n.id) || 0)
+    );
+    db.nextIds.orders = orderId + 1;
+    const qty = Math.max(1, Number(body.quantity) || 2);
+    const unitPrice = me.role === 'supplier' ? sampleProd.supplier_price : sampleProd.preorder_price;
+    const total = round2(unitPrice * qty);
+    db.order_items.push({
+      id: db.nextIds.order_items++,
+      order_id: orderId,
+      product_id: sampleProd.id,
+      quantity: qty,
+      unit_price_snapshot: unitPrice,
+      cost_price_snapshot: sampleProd.cost_price,
+    });
+    db.orders.push({
+      id: orderId,
+      user_id: me.id,
+      recipient_name: `${me.name} (בדיקה)`,
+      friday_date: fri,
+      order_type: me.role === 'supplier' ? 'supplier' : 'customer',
+      price_tier: me.role === 'supplier' ? 'supplier_price' : 'preorder_price',
+      source: 'manual',
+      is_test_order: true,
+      delivery_fee: 0,
+      credit_discount: 0,
+      total_amount: total,
+      paid_amount: 0,
+      status: 'pending',
+      notes: '🧪 הזמנת בדיקה (דמה) — לא נכנסת למאפייה, לכרטסות או ל-P&L',
+      created_at: new Date().toISOString(),
+      created_by: { id: realMe.id, name: realMe.name, role: realMe.role },
+      updated_at: new Date().toISOString(),
+    });
+    saveDb(db);
+    return { id: orderId, ok: true } as T;
+  }
+
+  const testDelMatch = path.match(/^\/api\/test-orders\/(\d+)\/?$/);
+  if (testDelMatch && method === 'DELETE') {
+    if (realMe.role !== 'admin') throwErr('הרשאת מנהל ראשי נדרשת', 403);
+    const tid = Number(testDelMatch[1]);
+    const target = db.orders.find((o) => Number(o.id) === tid);
+    if (!target || !target.is_test_order) throwErr('הזמנת הבדיקה לא נמצאה', 404);
+    db.orders = db.orders.filter((o) => Number(o.id) !== tid);
+    db.order_items = db.order_items.filter((it) => Number(it.order_id) !== tid);
+    if (!db.deleted_order_notices) db.deleted_order_notices = [];
+    if (!db.deleted_order_notices.some((n) => Number(n.id) === tid)) {
+      db.deleted_order_notices.push({
+        id: tid,
+        user_id: target.user_id,
+        recipient_name: target.recipient_name,
+        friday_date: target.friday_date,
+        cancelled_by: 'vendor',
+        deleted_at: new Date().toISOString(),
+      });
+    }
+    saveDb(db, false);
+    await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+    return { ok: true } as T;
+  }
+
   // --- ORDERS ---
   const prodMap = new Map(db.products.map((p) => [p.id, p]));
   const userMap = new Map(db.users.map((u) => [u.id, u]));
@@ -3476,6 +3548,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     const resolvedPayerId = body.payer_id ? Number(body.payer_id) : null;
     const resolvedStatus: OrderStatus =
       body.status === 'awaiting_approval' ? 'awaiting_approval' : 'pending';
+    const isTestOrder = Boolean(body.is_test_order);
     db.orders.push({
       id: orderId,
       user_id,
@@ -3496,6 +3569,9 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       ...(body.allow_late_override !== undefined ? { allow_late_override: Boolean(body.allow_late_override) } : {}),
       ...(body.payer_id !== undefined ? { payer_id: resolvedPayerId } : {}),
       ...(body.payer_name !== undefined ? { payer_name: String(body.payer_name || '').trim() || null } : {}),
+      ...(isTestOrder ? { is_test_order: true } : {}),
+      ...(body.payment_proof_image ? { payment_proof_image: String(body.payment_proof_image) } : {}),
+      ...(body.payment_reference ? { payment_reference: String(body.payment_reference).trim() } : {}),
       delivery_fee,
       credit_discount: finalDiscount,
       fixed_discount,
@@ -3517,12 +3593,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       actorId: me.id,
       actorName: me.name,
       actorRole: me.role,
-      action: order_type === 'special' ? 'יצירת מכירה מיוחדת' : 'יצירת הזמנה',
+      action: isTestOrder ? 'יצירת הזמנת בדיקה (דמה)' : order_type === 'special' ? 'יצירת מכירה מיוחדת' : 'יצירת הזמנה',
       targetLabel: `הזמנה #${orderId} — ${recipient_name}`,
-      details: order_type === 'charity' ? 'מסובסד' : `₪${total_amount}`,
+      details: isTestOrder ? 'בדיקה / דמה' : order_type === 'charity' ? 'מסובסד' : `₪${total_amount}`,
     }, false);
 
-    if (resolvedStatus !== 'awaiting_approval' && order_type !== 'charity') {
+    if (!isTestOrder && resolvedStatus !== 'awaiting_approval' && order_type !== 'charity') {
       const chargeTargetId = resolvedPayerId || user_id;
       if (chargeTargetId) {
         const u = userMap.get(chargeTargetId);
@@ -3682,11 +3758,17 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         }
       }
       if (body.notes !== undefined) ord.notes = String(body.notes);
+      if (body.payment_proof_image !== undefined) {
+        ord.payment_proof_image = body.payment_proof_image ? String(body.payment_proof_image) : null;
+      }
+      if (body.payment_reference !== undefined) {
+        ord.payment_reference = body.payment_reference ? String(body.payment_reference).trim() : null;
+      }
       if (body.paid_amount !== undefined) {
         const nextPaid = Math.max(0, Number(body.paid_amount));
         const diff = round2(nextPaid - ord.paid_amount);
         ord.paid_amount = nextPaid;
-        if (diff !== 0) {
+        if (diff !== 0 && !ord.is_test_order) {
           if (ord.user_id) {
             const u = userMap.get(ord.user_id);
             if (u) u.balance = round2(u.balance + diff);
@@ -3702,7 +3784,10 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
               payment_method: pm,
               amount: diff,
               user_id: ord.user_id,
+              order_id: ord.id,
               notes: `עדכון תשלום להזמנה #${oid} — ${ord.recipient_name}`,
+              ...(body.payment_reference ? { reference: String(body.payment_reference).trim() } : {}),
+              ...(body.payment_proof_image ? { payment_proof_image: String(body.payment_proof_image) } : {}),
             });
           }
         }
@@ -4448,6 +4533,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
           notes: baseNotes || autoLabel,
           ...(r.reference ? { reference: r.reference } : {}),
           ...(r.due_date ? { due_date: r.due_date } : {}),
+          ...(body.payment_proof_image ? { payment_proof_image: String(body.payment_proof_image) } : {}),
           allocation_type: allocationType,
           ...(orderIdVal ? { order_id: orderIdVal } : {}),
           ...(splitGroupId ? { split_group_id: splitGroupId } : {}),
@@ -4482,7 +4568,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       const uNameNorm = String(u.name || '').trim().toLowerCase();
       const orders = db.orders
         .filter((o) => {
-          if (o.status === 'deleted_by_vendor') return false;
+          if (o.status === 'deleted_by_vendor' || o.is_test_order) return false;
           if (Number(o.user_id) === uid) return true;
           if (o.payer_id != null && Number(o.payer_id) === uid) return true;
           // תאימות לאחור להזמנות ישנות שנוצרו לפני payer_id
@@ -5483,6 +5569,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         amount: round2(Number(body.amount || 0)),
         user_id: body.user_id ? Number(body.user_id) : null,
         notes: String(body.notes || '').trim(),
+        ...(body.reference ? { reference: String(body.reference).trim() } : {}),
+        ...(body.payment_proof_image ? { payment_proof_image: String(body.payment_proof_image) } : {}),
       });
       saveDb(db);
       return { id } as T;

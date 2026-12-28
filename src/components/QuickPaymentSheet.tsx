@@ -8,6 +8,8 @@ import {
   type PaymentMethodLabel,
 } from '../lib/paymentMeta';
 import { BottomSheet } from './BottomSheet';
+import { PaymentProofUpload, isDigitalPaymentMethod } from './PaymentProofUpload';
+import { apiFetch } from '../lib/api';
 import type { Order, PaymentMethod } from '../types';
 
 interface QuickPaymentSheetProps {
@@ -29,12 +31,16 @@ export function QuickPaymentSheet({ order, onClose, onConfirm }: QuickPaymentShe
   const [partialAmount, setPartialAmount] = useState('');
   const [methodChoice, setMethodChoice] = useState<PaymentMethodChoice>('paybox');
   const [paidTime, setPaidTime] = useState(() => getCurrentHHMM());
+  const [proofImage, setProofImage] = useState<string | null>(null);
+  const [paymentRef, setPaymentRef] = useState('');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (order) {
       const existingMeta = getOrderPaymentMeta(order.id);
       setPartialAmount(order.paid_amount > 0 ? String(order.paid_amount) : '');
+      setProofImage(order.payment_proof_image || null);
+      setPaymentRef(order.payment_reference || '');
       if (existingMeta) {
         const found = (
           Object.entries(CHOICE_TO_LABEL) as Array<[PaymentMethodChoice, PaymentMethodLabel]>
@@ -52,12 +58,21 @@ export function QuickPaymentSheet({ order, onClose, onConfirm }: QuickPaymentShe
     if (!order) return;
     setSaving(true);
     try {
-      const apiMethod: PaymentMethod = methodChoice === 'bit' ? 'paybox' : methodChoice;
+      const apiMethod: PaymentMethod = methodChoice;
       if (finalAmount > 0) {
         saveOrderPaymentMeta(order.id, {
           methodLabel: CHOICE_TO_LABEL[methodChoice],
           paidTime: paidTime || getCurrentHHMM(),
         });
+      }
+      if (proofImage || paymentRef.trim()) {
+        await apiFetch(`/api/orders/${order.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            payment_proof_image: proofImage || null,
+            payment_reference: paymentRef.trim() || null,
+          }),
+        }).catch(() => {});
       }
       await onConfirm(order.id, Math.max(0, finalAmount), apiMethod);
       onClose();
@@ -126,6 +141,16 @@ export function QuickPaymentSheet({ order, onClose, onConfirm }: QuickPaymentShe
               className="w-full px-3.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left tabular-nums font-bold text-sm"
             />
           </div>
+
+          {isDigitalPaymentMethod(methodChoice) && (
+            <PaymentProofUpload
+              compact
+              proofImage={proofImage}
+              onChangeProofImage={setProofImage}
+              reference={paymentRef}
+              onChangeReference={setPaymentRef}
+            />
+          )}
 
           {/* כפתור ראשי אחד: שולם הכל */}
           <button

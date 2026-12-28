@@ -190,9 +190,68 @@ export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   bit: 'ביט',
   paybox: 'פייבוקס',
   transfer: 'העברה בנקאית',
+  credit_card: 'אשראי',
   check: 'צ׳ק',
   other: 'אחר',
 };
+
+/**
+ * מספור תצוגה קצר, נקי וייחודי לעולם (ללא התנגשות):
+ * 1..999 -> #1..#999
+ * 1000+  -> #A01..#A99, #B01..#Z99, #AA01... (לעולם לא מגיע ל-6 ספרות)
+ */
+export function formatOrderCode(id: number): string {
+  const n = Math.max(1, Math.floor(Number(id) || 0));
+  if (n <= 999) return `#${n}`;
+  const offset = n - 1000;
+  const block = Math.floor(offset / 99);
+  const num = (offset % 99) + 1;
+  const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  let prefix = '';
+  let b = block;
+  do {
+    prefix = letters[b % 26] + prefix;
+    b = Math.floor(b / 26) - 1;
+  } while (b >= 0);
+  return `#${prefix}${String(num).padStart(2, '0')}`;
+}
+
+/**
+ * תגית שישי קומפקטית (שישי DD/MM) + מצב ברור:
+ * עתידית / ישנה / נמסרה מוקדם (שויך לשישי DD/MM)
+ */
+export function formatOrderFridayTag(
+  fridayDate: string,
+  deliveryDate?: string | null,
+  status?: string
+): {
+  shortLabel: string;
+  stateTag: string | null;
+  tone: 'current' | 'future' | 'past' | 'early';
+} {
+  const cleanFri = String(fridayDate || '').slice(0, 10);
+  const parts = cleanFri.split('-');
+  const ddmm = parts.length === 3 ? `${parts[2]}/${parts[1]}` : cleanFri;
+  const shortLabel = `שישי ${ddmm}`;
+
+  const cleanDel = String(deliveryDate || '').slice(0, 10);
+  if (cleanDel && cleanDel !== cleanFri && cleanDel < cleanFri && status === 'delivered') {
+    return {
+      shortLabel,
+      stateTag: `נמסרה מוקדם (שויך לשישי ${ddmm})`,
+      tone: 'early',
+    };
+  }
+
+  const activeFri = getActiveWeekRange().fridayDate;
+  if (cleanFri > activeFri) {
+    return { shortLabel, stateTag: 'עתידית', tone: 'future' };
+  }
+  if (cleanFri < activeFri) {
+    return { shortLabel, stateTag: 'ישנה', tone: 'past' };
+  }
+  return { shortLabel, stateTag: null, tone: 'current' };
+}
 
 export function getFridayTimeframeStyle(fridayDate: string): {
   kind: 'past' | 'current' | 'future';

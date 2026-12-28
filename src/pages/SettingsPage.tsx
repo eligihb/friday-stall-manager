@@ -17,7 +17,9 @@ import {
   HeartHandshake,
   Repeat,
   Eye,
+  ChefHat,
 } from 'lucide-react';
+import { SaveButton } from '../components/ui/SaveButton';
 import { apiFetch } from '../lib/api';
 import { APP_VERSION } from '../lib/version';
 import { useAuth } from '../context/AuthContext';
@@ -56,7 +58,7 @@ type SettingsMenuKey =
   | 'home'
   | 'profile'
   | 'permanent-users'
-  | 'recurring-subsidized'
+  | 'bakery'
   | 'recurring-expenses'
   | 'business'
   | 'users'
@@ -106,6 +108,8 @@ export function SettingsPage() {
   const [bakeryContact, setBakeryContact] = useState(() => loadStallOpsState().suppliers.bakery?.notes || '');
   const [bakeryPhone, setBakeryPhone] = useState(() => loadStallOpsState().suppliers.bakery?.phone || '');
   const [savingBakery, setSavingBakery] = useState(false);
+  const [bakerySaved, setBakerySaved] = useState(false);
+  const [businessSaved, setBusinessSaved] = useState(false);
 
   const handleSaveBakerySettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -121,6 +125,7 @@ export function SettingsPage() {
       };
       saveStallOpsState(st, true);
       await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+      setBakerySaved(true);
       notify('✓ הגדרות המאפייה נשמרו וסונכרנו לענן (כפתור הוואטסאפ ישאב מספר זה אוטומטית)');
     } finally {
       setSavingBakery(false);
@@ -391,6 +396,7 @@ export function SettingsPage() {
         free_delivery_threshold: settings.free_delivery_threshold ?? res.settings.free_delivery_threshold ?? 0,
       });
       await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+      setBusinessSaved(true);
       notify('✓ הגדרות העסק נשמרו');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה בשמירת הגדרות העסק');
@@ -467,10 +473,10 @@ export function SettingsPage() {
       lockedForStaff: true,
     },
     {
-      key: 'recurring-subsidized',
-      title: 'הזמנות קבועות וסבסוד',
-      subtitle: '10 אברכים + 2 משפחות (יאיר שרפי), תעריף סבסוד וקיזוז מול אליה',
-      icon: HeartHandshake,
+      key: 'bakery',
+      title: 'הגדרות מאפייה',
+      subtitle: 'שם המאפייה, איש קשר ומספר וואטסאפ להזמנת הרכש',
+      icon: ChefHat,
       lockedForStaff: true,
     },
     {
@@ -508,7 +514,7 @@ export function SettingsPage() {
   const sectionTitles: Record<Exclude<SettingsMenuKey, 'home'>, string> = {
     profile: 'ניהול פרופיל מנהל',
     'permanent-users': 'משתמשים קבועים והרשאות',
-    'recurring-subsidized': 'הזמנות קבועות וסבסוד',
+    bakery: 'הגדרות מאפייה',
     'recurring-expenses': 'הוצאות קבועות',
     business: 'הגדרות עסק',
     users: 'לקוחות וספקים',
@@ -932,8 +938,80 @@ export function SettingsPage() {
       {/* תת-מסך: משתמשים קבועים והרשאות */}
       {menu === 'permanent-users' && <PermanentUsersView />}
 
-      {/* תת-מסך: הזמנות קבועות וסבסוד */}
-      {menu === 'recurring-subsidized' && <RecurringSubsidizedSettingsView />}
+      {/* תת-מסך: הגדרות מאפייה (קטגוריה ייעודית ללא גלילה וללא כפילות כפתורי שמירה) */}
+      {menu === 'bakery' && (
+        <div className="space-y-3">
+          {!isSuperAdmin && (
+            <div className="px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-bold flex items-center gap-2">
+              <Lock className="w-4 h-4 shrink-0 text-amber-700" />
+              <span>הגדרות המאפייה נעולות לעריכה עבור משתמש (צפייה בלבד).</span>
+            </div>
+          )}
+          <form
+            onSubmit={handleSaveBakerySettings}
+            onChange={() => setBakerySaved(false)}
+            className="bg-white rounded-2xl border border-[#E8D5BE] p-4 space-y-3"
+          >
+            <div>
+              <div className="text-sm font-extrabold text-slate-900">הגדרות מאפייה</div>
+              <div className="text-[11px] text-slate-500">
+                כפתור הוואטסאפ במסך הזמנת הרכש למאפייה שואב אוטומטית את המספר שמוגדר כאן
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">שם המאפייה</label>
+                <input
+                  type="text"
+                  disabled={!isSuperAdmin}
+                  value={bakeryName}
+                  onChange={(e) => {
+                    setBakeryName(e.target.value);
+                    setBakerySaved(false);
+                  }}
+                  placeholder="לדוגמה: מאפיית תימן"
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:bg-slate-100 text-xs font-bold"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">שם איש קשר</label>
+                <input
+                  type="text"
+                  disabled={!isSuperAdmin}
+                  value={bakeryContact}
+                  onChange={(e) => {
+                    setBakeryContact(e.target.value);
+                    setBakerySaved(false);
+                  }}
+                  placeholder="לדוגמה: יוסי / מאפייה"
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:bg-slate-100 text-xs font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">מספר טלפון (לוואטסאפ)</label>
+                <input
+                  type="tel"
+                  inputMode="tel"
+                  dir="ltr"
+                  disabled={!isSuperAdmin}
+                  value={bakeryPhone}
+                  onChange={(e) => {
+                    setBakeryPhone(e.target.value);
+                    setBakerySaved(false);
+                  }}
+                  placeholder="050-0000000"
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:bg-slate-100 text-left text-xs font-bold tabular-nums"
+                />
+              </div>
+            </div>
+            {isSuperAdmin && (
+              <div className="flex justify-end pt-1">
+                <SaveButton saving={savingBakery} saved={bakerySaved} label="שמור" />
+              </div>
+            )}
+          </form>
+        </div>
+      )}
 
       {/* תת-מסך: הוצאות קבועות */}
       {menu === 'recurring-expenses' && <RecurringExpensesSettingsView />}
@@ -948,70 +1026,9 @@ export function SettingsPage() {
             </div>
           )}
 
-          {/* כרטיס ייעודי: הגדרות מאפייה (נשאב אוטומטית בכפתור הוואטסאפ של הזמנת הרכש) */}
-          <form
-            onSubmit={handleSaveBakerySettings}
-            className="bg-white rounded-2xl border border-[#E8D5BE] p-4 space-y-3"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <div className="text-sm font-extrabold text-slate-900">הגדרות מאפייה</div>
-                <div className="text-[11px] text-slate-500">
-                  כפתור הוואטסאפ במסך הזמנת הרכש למאפייה שואב אוטומטית את המספר שמוגדר כאן
-                </div>
-              </div>
-              {isSuperAdmin && (
-                <button
-                  type="submit"
-                  disabled={savingBakery}
-                  className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-60 text-white text-xs font-extrabold shrink-0"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>{savingBakery ? 'שומר...' : 'שמור מאפייה'}</span>
-                </button>
-              )}
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">שם המאפייה</label>
-                <input
-                  type="text"
-                  disabled={!isSuperAdmin}
-                  value={bakeryName}
-                  onChange={(e) => setBakeryName(e.target.value)}
-                  placeholder="לדוגמה: מאפיית תימן"
-                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:bg-slate-100 text-xs font-bold"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">שם איש קשר</label>
-                <input
-                  type="text"
-                  disabled={!isSuperAdmin}
-                  value={bakeryContact}
-                  onChange={(e) => setBakeryContact(e.target.value)}
-                  placeholder="לדוגמה: יוסי / מאפייה"
-                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:bg-slate-100 text-xs font-semibold"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">מספר טלפון (לוואטסאפ)</label>
-                <input
-                  type="tel"
-                  inputMode="tel"
-                  dir="ltr"
-                  disabled={!isSuperAdmin}
-                  value={bakeryPhone}
-                  onChange={(e) => setBakeryPhone(e.target.value)}
-                  placeholder="050-0000000"
-                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:bg-slate-100 text-left text-xs font-bold tabular-nums"
-                />
-              </div>
-            </div>
-          </form>
-
           <form
             onSubmit={handleSaveBusiness}
+            onChange={() => setBusinessSaved(false)}
             className="bg-white rounded-2xl border border-[#E8D5BE] p-4 space-y-3"
           >
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1256,14 +1273,7 @@ export function SettingsPage() {
 
             {isSuperAdmin && (
               <div className="flex justify-end pt-1">
-                <button
-                  type="submit"
-                  disabled={savingBusiness}
-                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-60 text-white text-xs font-extrabold"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>{savingBusiness ? 'שומר...' : 'שמור הגדרות עסק'}</span>
-                </button>
+                <SaveButton saving={savingBusiness} saved={businessSaved} label="שמור" />
               </div>
             )}
           </form>

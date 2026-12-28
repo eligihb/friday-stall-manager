@@ -18,10 +18,13 @@ import {
   computeEffectiveOrderTotal,
   formatFridayLabel,
   formatILS,
+  formatOrderCode,
+  formatOrderFridayTag,
   isOrderPrepayPendingVerification,
   ORDER_STATUS_LABELS,
   ORDER_TYPE_LABELS,
 } from '../lib/format';
+import { PaymentProofViewerButton } from './PaymentProofUpload';
 import { isCustomerEditLocked } from '../lib/orderLifecycle';
 import { formatDeliveryDayBadge } from '../lib/accountingEngine';
 import { apiFetch } from '../lib/api';
@@ -369,9 +372,49 @@ export function OrderCard({
               </span>
             </div>
             <div className="text-xs text-slate-500 mt-0.5 tabular-nums flex items-center gap-1.5 flex-wrap">
-              <span>#{order.id}</span>
-              {showFridayDate && <span>· {formatFridayLabel(order.friday_date)}</span>}
+              <span className="font-extrabold text-slate-700">{formatOrderCode(order.id)}</span>
+              {(() => {
+                const fTag = formatOrderFridayTag(order.friday_date, order.delivery_date, order.status);
+                return (
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md text-[10px] font-extrabold border ${
+                      fTag.tone === 'future'
+                        ? 'bg-sky-50 text-sky-800 border-sky-200'
+                        : fTag.tone === 'past'
+                        ? 'bg-slate-100 text-slate-600 border-slate-300'
+                        : fTag.tone === 'early'
+                        ? 'bg-teal-50 text-teal-800 border-teal-200'
+                        : 'bg-[#FAF6F0] text-slate-700 border-[#E8D5BE]'
+                    }`}
+                  >
+                    {fTag.stateTag ? `${fTag.shortLabel} · ${fTag.stateTag}` : fTag.shortLabel}
+                  </span>
+                );
+              })()}
+              {order.is_test_order && (
+                <span className="px-2 py-0.5 rounded-full bg-fuchsia-100 border border-fuchsia-300 text-fuchsia-900 text-[10px] font-black">
+                  🧪 בדיקה / דמה
+                </span>
+              )}
+              <PaymentProofViewerButton
+                proofImage={order.payment_proof_image}
+                reference={order.payment_reference}
+              />
+              {showFridayDate && <span className="hidden">· {formatFridayLabel(order.friday_date)}</span>}
               <span className="font-semibold text-slate-700">· {ORDER_STATUS_LABELS[order.status]}</span>
+              {order.is_test_order && (
+                <button
+                  type="button"
+                  onClick={async (e) => {
+                    e.stopPropagation();
+                    await apiFetch(`/api/test-orders/${order.id}`, { method: 'DELETE' }).catch(() => {});
+                    await onPermanentDelete?.(order.id, order);
+                  }}
+                  className="px-2 py-0.5 rounded-md bg-red-600 hover:bg-red-700 text-white text-[10px] font-extrabold"
+                >
+                  🗑️ מחק בדיקה
+                </button>
+              )}
               {isPendingStatus && (
                 <span className="text-[10px] font-extrabold text-blue-700 bg-blue-50 border border-blue-200 px-1.5 py-0.2 rounded-md">
                   לחץ לאישור מהיר

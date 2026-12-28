@@ -13,6 +13,7 @@ import {
   ShoppingBag,
   Users,
   Wallet,
+  ChevronLeft,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import {
@@ -26,6 +27,7 @@ import {
 import { downloadCsv } from '../lib/csvExport';
 import { ReportExportBar } from '../components/ReportExportBar';
 import { BakeryLedgerModal } from '../components/BakeryLedgerModal';
+import { ExpensesLedgerModal } from '../components/ExpensesLedgerModal';
 import { PnLDrilldownModal, type PnLDrilldownTrack } from '../components/PnLDrilldownModal';
 import {
   PeriodSelector,
@@ -152,6 +154,7 @@ export function FinancePage() {
   const [deleteTxId, setDeleteTxId] = useState<number | null>(null);
   const [deleteFixedId, setDeleteFixedId] = useState<number | null>(null);
   const [bakeryLedgerOpen, setBakeryLedgerOpen] = useState(false);
+  const [expensesLedgerOpen, setExpensesLedgerOpen] = useState(false);
   const [pnlDrilldownTrack, setPnlDrilldownTrack] = useState<PnLDrilldownTrack | null>(null);
 
   const showToast = (msg: string) => {
@@ -696,12 +699,23 @@ export function FinancePage() {
         </div>
       </div>
 
-      {/* תגית תקופה ברורה */}
-      <div className="px-3.5 py-2 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] text-xs font-extrabold text-slate-700 flex items-center justify-between gap-2">
-        <span>תקופה: {periodBounds.current.label}</span>
-        <span className="text-[11px] text-slate-500 tabular-nums" dir="ltr">
-          {periodBounds.current.from} → {periodBounds.current.to}
-        </span>
+      {/* תגית תקופה ברורה + כפתור כרטסת הוצאות */}
+      <div className="px-3.5 py-2 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] text-xs font-extrabold text-slate-700 flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-2">
+          <span>תקופה: {periodBounds.current.label}</span>
+          <span className="text-[11px] text-slate-500 tabular-nums" dir="ltr">
+            ({periodBounds.current.from} → {periodBounds.current.to})
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setExpensesLedgerOpen(true)}
+          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-red-800 font-extrabold text-xs cursor-pointer transition-colors"
+        >
+          <Wallet className="w-3.5 h-3.5" />
+          <span>כרטסת הוצאות ויומן</span>
+          <ChevronLeft className="w-3.5 h-3.5" />
+        </button>
       </div>
 
       {/* בורר תקופה אחיד: שישי בודד | חודש | בחירת שבועות | הכל */}
@@ -851,19 +865,35 @@ export function FinancePage() {
           </div>
         </div>
 
-        {/* פירוט העמודה הנבחרת */}
+        {/* פירוט העמודה הנבחרת — כל מדד לחיץ לפירוט המקור */}
         {activeChartPoint && (
-          <div className="p-3 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] flex flex-wrap items-center justify-between gap-3 text-xs tabular-nums">
+          <div className="p-3 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
             <span className="font-extrabold text-slate-900">{activeChartPoint.fullLabel}</span>
-            <div className="flex flex-wrap items-center gap-4">
-              <span>
-                הכנסות: <strong className="text-[#C85A17]">{formatILS(activeChartPoint.revenue)}</strong>
-              </span>
-              <span>
-                הוצאות: <strong className="text-red-600">{formatILS(activeChartPoint.expenses)}</strong>
-              </span>
-              <span>
-                רווח נקי:{' '}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPnlDrilldownTrack('revenue')}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white hover:bg-[#FFF7ED] border border-[#E8D5BE] cursor-pointer transition-colors"
+              >
+                <span>הכנסות:</span>
+                <strong className="text-[#C85A17]">{formatILS(activeChartPoint.revenue)}</strong>
+                <ChevronLeft className="w-3 h-3 text-slate-400" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setExpensesLedgerOpen(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white hover:bg-red-50 border border-red-200 cursor-pointer transition-colors"
+              >
+                <span>הוצאות:</span>
+                <strong className="text-red-600">{formatILS(activeChartPoint.expenses)}</strong>
+                <ChevronLeft className="w-3 h-3 text-red-400" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setPnlDrilldownTrack('revenue')}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white hover:bg-emerald-50 border border-emerald-200 cursor-pointer transition-colors"
+              >
+                <span>רווח נקי:</span>
                 <strong
                   className={
                     activeChartPoint.netProfit >= 0 ? 'text-emerald-700' : 'text-red-600'
@@ -871,10 +901,18 @@ export function FinancePage() {
                 >
                   {formatILS(activeChartPoint.netProfit)}
                 </strong>
-              </span>
-              <span>
-                מוצרים: <strong>{activeChartPoint.unitsOrdered} יח׳</strong> ({activeChartPoint.uniqueCustomers} לקוחות)
-              </span>
+                <ChevronLeft className="w-3 h-3 text-slate-400" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setPnlDrilldownTrack('revenue')}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white hover:bg-slate-50 border border-[#E8D5BE] cursor-pointer transition-colors"
+              >
+                <span>מוצרים:</span>
+                <strong>{activeChartPoint.unitsOrdered} יח׳</strong>
+                <span className="text-slate-500">({activeChartPoint.uniqueCustomers} לקוחות)</span>
+                <ChevronLeft className="w-3 h-3 text-slate-400" />
+              </button>
             </div>
           </div>
         )}
@@ -947,7 +985,7 @@ export function FinancePage() {
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] hover:border-[#C85A17] text-xs font-extrabold text-[#8A330B]"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>+ הוצאה קבועה חדשה</span>
+            <span>הוצאה קבועה חדשה</span>
           </button>
         </div>
 
@@ -1421,6 +1459,13 @@ export function FinancePage() {
           setBakeryLedgerOpen(true);
         }}
         onDataChanged={() => void loadAll()}
+      />
+      <ExpensesLedgerModal
+        open={expensesLedgerOpen}
+        onClose={() => setExpensesLedgerOpen(false)}
+        transactions={transactions}
+        defaultFridayDate={globalFriday}
+        onChanged={() => void loadAll()}
       />
     </div>
   );

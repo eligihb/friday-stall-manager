@@ -153,6 +153,7 @@ export function computeOrderFinancials(params: {
     | 'total_amount'
     | 'paid_amount'
     | 'total_subsidy_amount'
+    | 'is_test_order'
     | 'items'
   >;
   items?: OrderItemLike[];
@@ -185,7 +186,9 @@ export function computeOrderFinancials(params: {
   costAmount = round2(costAmount);
 
   const st = String(order.status || '');
+  const isTest = Boolean(order.is_test_order);
   const isInactive =
+    isTest ||
     st === 'cancelled' ||
     st === 'deleted_by_vendor' ||
     st === 'awaiting_approval' ||
@@ -202,7 +205,7 @@ export function computeOrderFinancials(params: {
   }
 
   let billedAmount = 0;
-  if (st !== 'cancelled' && st !== 'deleted_by_vendor') {
+  if (!isTest && st !== 'cancelled' && st !== 'deleted_by_vendor') {
     if (order.order_type === 'charity') {
       if (Number(order.total_amount) > 0) {
         billedAmount = round2(Number(order.total_amount));
@@ -516,6 +519,7 @@ export function computeFridayPnL(params: {
       o.friday_date || (o.delivery_date ? resolveAccountingFriday(o.delivery_date) : '');
     return (
       effectiveFri === fridayDate &&
+      !o.is_test_order &&
       o.status !== 'cancelled' &&
       o.status !== 'deleted_by_vendor' &&
       o.status !== 'awaiting_approval'

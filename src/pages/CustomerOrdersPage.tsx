@@ -1257,6 +1257,25 @@ export function CustomerOrdersPage() {
                 ] as const
               ).map(({ key, label, count, icon: Icon }) => {
                 const isActive = statusFilter === key && quickFilter !== 'deleted';
+                const btnColors = (() => {
+                  if (key === 'pending') {
+                    if (isActive) return 'bg-red-600 text-white shadow-sm border border-red-600';
+                    if (count > 0) return 'bg-orange-50 border border-red-300 text-red-700 hover:bg-red-100/70';
+                    return 'bg-[#FAF6F0] border border-[#E8D5BE] text-slate-600 hover:bg-[#FFF7ED]';
+                  }
+                  if (key === 'in_progress') {
+                    if (isActive) return 'bg-amber-600 text-white shadow-sm border border-amber-600';
+                    if (count > 0) return 'bg-amber-50 border border-amber-300 text-amber-900 hover:bg-amber-100/70';
+                    return 'bg-[#FAF6F0] border border-[#E8D5BE] text-slate-600 hover:bg-[#FFF7ED]';
+                  }
+                  if (key === 'delivered') {
+                    if (isActive) return 'bg-emerald-600 text-white shadow-sm border border-emerald-600';
+                    return 'bg-emerald-50/60 border border-emerald-200 text-emerald-800 hover:bg-emerald-100/60';
+                  }
+                  return isActive
+                    ? 'bg-[#1E242B] text-white shadow-sm border border-[#1E242B]'
+                    : 'bg-[#FAF6F0] border border-[#E8D5BE] text-slate-700 hover:bg-[#FFF7ED]';
+                })();
                 return (
                   <button
                     key={key || 'all'}
@@ -1265,17 +1284,16 @@ export function CustomerOrdersPage() {
                       if (quickFilter === 'deleted') setQuickFilter('all');
                       setStatusFilter(key);
                     }}
-                    className={`px-2 py-2 rounded-xl text-[11px] font-extrabold transition-colors flex items-center justify-center gap-1 tabular-nums ${
-                      isActive
-                        ? 'bg-[#1E242B] text-white shadow-sm'
-                        : 'bg-[#FAF6F0] border border-[#E8D5BE] text-slate-700 hover:bg-[#FFF7ED]'
-                    }`}
+                    className={`relative px-2 py-2 rounded-xl text-[11px] font-extrabold transition-colors flex items-center justify-center gap-1 tabular-nums ${btnColors}`}
                   >
+                    {key === 'pending' && count > 0 && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse shrink-0" />
+                    )}
                     <Icon className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
                     <span className="truncate">{label}</span>
                     <span
                       className={`px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none ${
-                        isActive ? 'bg-white/20 text-amber-200' : 'bg-white text-slate-600'
+                        isActive ? 'bg-white/20 text-white' : 'bg-white/80 text-slate-700'
                       }`}
                     >
                       {count}
