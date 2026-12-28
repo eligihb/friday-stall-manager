@@ -3621,6 +3621,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       ...(isTestOrder ? { is_test_order: true } : {}),
       ...(body.payment_proof_image ? { payment_proof_image: String(body.payment_proof_image) } : {}),
       ...(body.payment_reference ? { payment_reference: String(body.payment_reference).trim() } : {}),
+      ...(body.included_in_stall_closing
+        ? {
+            included_in_stall_closing: true,
+            stall_closing_date: String(body.stall_closing_date || friday_date).slice(0, 10),
+          }
+        : {}),
       delivery_fee,
       credit_discount: finalDiscount,
       fixed_discount,

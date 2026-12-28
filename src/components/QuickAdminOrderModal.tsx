@@ -31,6 +31,7 @@ import { SensitiveEditConfirmModal } from './SensitiveEditConfirmModal';
 import { FridaySelector } from './FridaySelector';
 import { SaveButton } from './ui/SaveButton';
 import { PaymentProofUpload, isDigitalPaymentMethod } from './PaymentProofUpload';
+import { StallClosingToggle } from './StallClosingToggle';
 import type { AdminProduct, DefaultPricingMode, Order, OrderType, PaymentMethod, SpecialSaleHistorySuggestion, User } from '../types';
 
 type QuickOrderTab = 'products' | 'date_status' | 'pricing' | 'recurring' | 'payment';
@@ -81,6 +82,8 @@ export function QuickAdminOrderModal({
   const [justSaved, setJustSaved] = useState(false);
   const [paymentProofImage, setPaymentProofImage] = useState<string | null>(null);
   const [paymentRef, setPaymentRef] = useState('');
+  const [includedInClosing, setIncludedInClosing] = useState(false);
+  const [stallClosingDate, setStallClosingDate] = useState('');
   const [orderFridayDate, setOrderFridayDate] = useState<string>(fridayDate);
   const [midweekDeliveryEnabled, setMidweekDeliveryEnabled] = useState(false);
   const [deliveryDate, setDeliveryDate] = useState<string>('');
@@ -513,6 +516,10 @@ export function QuickAdminOrderModal({
             credit_discount: orderType === 'charity' ? 0 : Math.max(0, Number(fixedDiscount) || 0),
             paid_amount: resolvedPaidAmt,
             payment_method: apiMethod,
+            ...(paymentProofImage ? { payment_proof_image: paymentProofImage } : {}),
+            ...(paymentRef.trim() ? { payment_reference: paymentRef.trim() } : {}),
+            included_in_stall_closing: includedInClosing,
+            stall_closing_date: includedInClosing ? (stallClosingDate || orderFridayDate) : null,
             notes: combinedNotes,
             items,
           }),
@@ -547,6 +554,10 @@ export function QuickAdminOrderModal({
             credit_discount: orderType === 'charity' ? 0 : Math.max(0, Number(fixedDiscount) || 0),
             paid_amount: resolvedPaidAmt,
             payment_method: apiMethod,
+            ...(paymentProofImage ? { payment_proof_image: paymentProofImage } : {}),
+            ...(paymentRef.trim() ? { payment_reference: paymentRef.trim() } : {}),
+            included_in_stall_closing: includedInClosing,
+            stall_closing_date: includedInClosing ? (stallClosingDate || orderFridayDate) : null,
             notes: combinedNotes,
             items,
           }),
@@ -1357,6 +1368,22 @@ export function QuickAdminOrderModal({
                   setPaymentRef(r);
                   setJustSaved(false);
                 }}
+              />
+            )}
+
+            {activeTab === 'payment' && payOption !== 'unpaid' && (
+              <StallClosingToggle
+                checked={includedInClosing}
+                onChangeChecked={(next) => {
+                  setIncludedInClosing(next);
+                  setJustSaved(false);
+                }}
+                closingDate={stallClosingDate}
+                onChangeClosingDate={(dt) => {
+                  setStallClosingDate(dt);
+                  setJustSaved(false);
+                }}
+                defaultFridayDate={orderFridayDate}
               />
             )}
 
