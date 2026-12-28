@@ -188,6 +188,8 @@ function AppRouter() {
   const [adminTab, setAdminTabState] = useState<AdminTab>(() => getTabFromHash());
   const [showStaffLogin, setShowStaffLogin] = useState<boolean>(() => isLoginHash());
   const [specialRoute, setSpecialRoute] = useState(() => parseSpecialRoute());
+  const [creatingTestOrder, setCreatingTestOrder] = useState(false);
+  const [lastTestOrderId, setLastTestOrderId] = useState<number | null>(null);
 
   const setAdminTab = useCallback((tab: AdminTab) => {
     setAdminTabState(tab);
@@ -301,9 +303,6 @@ function AppRouter() {
   if (user.mustChangePassword) {
     return <ForcePasswordChangeScreen />;
   }
-
-  const [creatingTestOrder, setCreatingTestOrder] = useState(false);
-  const [lastTestOrderId, setLastTestOrderId] = useState<number | null>(null);
 
   const handleExitImpersonation = () => {
     setLastTestOrderId(null);
