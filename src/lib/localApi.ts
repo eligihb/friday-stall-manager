@@ -3813,6 +3813,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       if (body.payment_reference !== undefined) {
         ord.payment_reference = body.payment_reference ? String(body.payment_reference).trim() : null;
       }
+      if (body.included_in_stall_closing !== undefined) {
+        ord.included_in_stall_closing = Boolean(body.included_in_stall_closing);
+        ord.stall_closing_date = body.included_in_stall_closing
+          ? String(body.stall_closing_date || ord.friday_date || '').slice(0, 10) || null
+          : null;
+      }
       if (body.paid_amount !== undefined) {
         const nextPaid = Math.max(0, Number(body.paid_amount));
         const diff = round2(nextPaid - ord.paid_amount);
@@ -3824,8 +3830,17 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
           }
           if (diff > 0) {
             const pm: PaymentMethod = normalizePM(body.payment_method, 'cash');
+            const incClosing = Boolean(
+              body.included_in_stall_closing !== undefined
+                ? body.included_in_stall_closing
+                : ord.included_in_stall_closing
+            );
+            const closingDt = incClosing
+              ? String(body.stall_closing_date || ord.stall_closing_date || ord.friday_date || '').slice(0, 10) || null
+              : null;
             db.transactions.push({
               id: db.nextIds.transactions++,
+              uid: generateUniqueId('pay'),
               date: new Date().toISOString().slice(0, 10),
               friday_date: ord.friday_date,
               type: 'income',
@@ -3833,10 +3848,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
               payment_method: pm,
               amount: diff,
               user_id: ord.user_id,
+              ...(ord.customer_uid ? { customer_uid: ord.customer_uid } : {}),
               order_id: ord.id,
               notes: `עדכון תשלום להזמנה #${oid} — ${ord.recipient_name}`,
               ...(body.payment_reference ? { reference: String(body.payment_reference).trim() } : {}),
               ...(body.payment_proof_image ? { payment_proof_image: String(body.payment_proof_image) } : {}),
+              ...(incClosing ? { included_in_stall_closing: true, stall_closing_date: closingDt } : {}),
             });
           }
         }
@@ -4586,6 +4603,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
           ...(r.reference ? { reference: r.reference } : {}),
           ...(r.due_date ? { due_date: r.due_date } : {}),
           ...(body.payment_proof_image ? { payment_proof_image: String(body.payment_proof_image) } : {}),
+          ...(body.included_in_stall_closing
+            ? {
+                included_in_stall_closing: true,
+                stall_closing_date: String(body.stall_closing_date || fridayDateVal || payDate).slice(0, 10),
+              }
+            : {}),
           allocation_type: allocationType,
           ...(orderIdVal ? { order_id: orderIdVal } : {}),
           ...(splitGroupId ? { split_group_id: splitGroupId } : {}),
@@ -5859,6 +5882,22 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             rec.cash.in = round2(rec.cash.in + reg.netCashRevenue);
             rec.cash.net = round2(rec.cash.in - rec.cash.out);
           }
+        }
+      }
+
+      // קיזוז תשלומי הזמנות המסומנים "כלול בסגירת דוכן" מתוך פדיון המזדמנים של אותו שישי — מניעת כפל תקבולים ב-P&L
+      for (const t of db.transactions) {
+        if (t.type !== 'income' || !t.included_in_stall_closing) continue;
+        const closeDt = t.stall_closing_date || t.friday_date || t.date;
+        if (!inRange(closeDt)) continue;
+        const amt = round2(Number(t.amount) || 0);
+        if (amt <= 0) continue;
+        if (t.payment_method === 'cash') {
+          walkin_stall_cash = round2(Math.max(0, walkin_stall_cash - amt));
+        } else if (t.payment_method === 'paybox' || t.payment_method === 'bit') {
+          walkin_stall_paybox = round2(Math.max(0, walkin_stall_paybox - amt));
+        } else {
+          walkin_stall_transfer = round2(Math.max(0, walkin_stall_transfer - amt));
         }
       }
 

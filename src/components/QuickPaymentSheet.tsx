@@ -9,6 +9,7 @@ import {
 } from '../lib/paymentMeta';
 import { BottomSheet } from './BottomSheet';
 import { PaymentProofUpload, isDigitalPaymentMethod } from './PaymentProofUpload';
+import { StallClosingToggle } from './StallClosingToggle';
 import { apiFetch } from '../lib/api';
 import type { Order, PaymentMethod } from '../types';
 
@@ -33,6 +34,8 @@ export function QuickPaymentSheet({ order, onClose, onConfirm }: QuickPaymentShe
   const [paidTime, setPaidTime] = useState(() => getCurrentHHMM());
   const [proofImage, setProofImage] = useState<string | null>(null);
   const [paymentRef, setPaymentRef] = useState('');
+  const [includedInClosing, setIncludedInClosing] = useState(false);
+  const [stallClosingDate, setStallClosingDate] = useState('');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -41,6 +44,8 @@ export function QuickPaymentSheet({ order, onClose, onConfirm }: QuickPaymentShe
       setPartialAmount(order.paid_amount > 0 ? String(order.paid_amount) : '');
       setProofImage(order.payment_proof_image || null);
       setPaymentRef(order.payment_reference || '');
+      setIncludedInClosing(Boolean(order.included_in_stall_closing));
+      setStallClosingDate(order.stall_closing_date || order.friday_date || '');
       if (existingMeta) {
         const found = (
           Object.entries(CHOICE_TO_LABEL) as Array<[PaymentMethodChoice, PaymentMethodLabel]>
@@ -65,12 +70,14 @@ export function QuickPaymentSheet({ order, onClose, onConfirm }: QuickPaymentShe
           paidTime: paidTime || getCurrentHHMM(),
         });
       }
-      if (proofImage || paymentRef.trim()) {
+      if (proofImage || paymentRef.trim() || includedInClosing) {
         await apiFetch(`/api/orders/${order.id}`, {
           method: 'PATCH',
           body: JSON.stringify({
-            payment_proof_image: proofImage || null,
-            payment_reference: paymentRef.trim() || null,
+            ...(proofImage ? { payment_proof_image: proofImage } : {}),
+            ...(paymentRef.trim() ? { payment_reference: paymentRef.trim() } : {}),
+            included_in_stall_closing: includedInClosing,
+            stall_closing_date: includedInClosing ? (stallClosingDate || order.friday_date) : null,
           }),
         }).catch(() => {});
       }
@@ -151,6 +158,14 @@ export function QuickPaymentSheet({ order, onClose, onConfirm }: QuickPaymentShe
               onChangeReference={setPaymentRef}
             />
           )}
+
+          <StallClosingToggle
+            checked={includedInClosing}
+            onChangeChecked={setIncludedInClosing}
+            closingDate={stallClosingDate}
+            onChangeClosingDate={setStallClosingDate}
+            defaultFridayDate={order.friday_date}
+          />
 
           {/* כפתור ראשי אחד: שולם הכל */}
           <button

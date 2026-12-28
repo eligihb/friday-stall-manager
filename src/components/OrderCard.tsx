@@ -407,6 +407,14 @@ export function OrderCard({
                 proofImage={order.payment_proof_image}
                 reference={order.payment_reference}
               />
+              {order.included_in_stall_closing && (
+                <span className="px-1.5 py-0.5 rounded-md bg-sky-50 border border-sky-200 text-sky-900 text-[10px] font-extrabold">
+                  כלול בסגירת דוכן{' '}
+                  {(order.stall_closing_date || order.friday_date || '').length >= 10
+                    ? `${(order.stall_closing_date || order.friday_date).slice(8, 10)}/${(order.stall_closing_date || order.friday_date).slice(5, 7)}`
+                    : ''}
+                </span>
+              )}
               {showFridayDate && <span className="hidden">· {formatFridayLabel(order.friday_date)}</span>}
               <span className="font-semibold text-slate-700">· {ORDER_STATUS_LABELS[order.status]}</span>
               {order.is_test_order && (

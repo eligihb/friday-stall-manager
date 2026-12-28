@@ -801,11 +801,22 @@ export function computeFridayPnL(params: {
   preOrdersRevenue = round2(preOrdersRevenue);
   openReceivables = round2(openReceivables);
 
-  const totalRevenue = round2(
-    (Number(registerNetCash) || 0) +
-      (Number(walkInDigital) || 0) +
-      preOrdersRevenue
+  // קיזוז תשלומי הזמנות המסומנים "כלול בסגירת דוכן" מתוך תקבולי הדוכן החופשי של אותו שישי (מונע כפל תקבולים ב-P&L)
+  const includedInClosingOffset = round2(
+    transactions
+      .filter(
+        (t) =>
+          t.type === 'income' &&
+          Boolean(t.included_in_stall_closing) &&
+          (t.stall_closing_date || t.friday_date) === fridayDate
+      )
+      .reduce((s, t) => s + (Number(t.amount) || 0), 0)
   );
+  const netStallWalkIn = round2(
+    Math.max(0, (Number(registerNetCash) || 0) + (Number(walkInDigital) || 0) - includedInClosingOffset)
+  );
+
+  const totalRevenue = round2(netStallWalkIn + preOrdersRevenue);
 
   const safeFixed = round2(Math.max(0, Number(fixedExpenses) || 0));
   const safeOneTime = round2(Math.max(0, Number(oneTimeExpenses) || 0));

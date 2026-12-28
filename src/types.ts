@@ -210,6 +210,10 @@ export interface Order {
   payment_proof_image?: string | null;
   /** מספר אסמכתא אופציונלי */
   payment_reference?: string | null;
+  /** האם התשלום של ההזמנה כבר נספר בתוך סגירת הדוכן (מניעת כפל תקבולים) */
+  included_in_stall_closing?: boolean;
+  /** תאריך סגירת הדוכן שבו הכסף נספר (YYYY-MM-DD) */
+  stall_closing_date?: string | null;
 }
 
 export interface OrderItemSnapshot {
@@ -271,6 +275,10 @@ export interface Transaction {
   edit_history?: TransactionEditHistoryEntry[];
   /** צילום מסך אסמכתא/קבלה (דחוס, data URL) */
   payment_proof_image?: string | null;
+  /** האם התשלום כבר נספר בסגירת הקופה של הדוכן (למניעת כפל תקבולים ב-P&L) */
+  included_in_stall_closing?: boolean;
+  /** תאריך סגירת הדוכן שבה התשלום נספר (YYYY-MM-DD) */
+  stall_closing_date?: string | null;
 }
 
 export interface FixedExpense {
