@@ -24,7 +24,7 @@ import { getActiveWeekRange, getNextFridayISO, isBeforeFridayCancelCutoff } from
 import { buildOrderDisplayCode, generateUniqueId } from './id';
 import { CUSTOMER_LOCKED_MESSAGE, isOrderBillableInLedger } from './orderLifecycle';
 import { computeUserLedger, resolveAccountingFriday } from './accountingEngine';
-import { buildTransactionBusinessSignature } from './dedupTransactions';
+import { buildTransactionBusinessSignature, deduplicateTransactionsDefensive } from './dedupTransactions';
 import { getFridayPricingStatus } from './pricingCutoff';
 import { isTrayAllowedForProduct } from './storefrontConfig';
 import { loadImportedOrdersBackup, removeImportedOrderBackup } from './orderLinkCodec';
@@ -564,6 +564,51 @@ function upsertTransactionSafe(
   });
   recentTxInsertWindow.set(sig, { id, at: nowMs });
   return id;
+}
+
+/** מחלץ מזהה הזמנה מקושר מתנועה (order_id מפורש או #id בהערה) */
+function extractLinkedOrderIdFromTx(tx: Pick<Transaction, 'order_id' | 'notes'>): number | null {
+  if (tx.order_id != null && Number(tx.order_id) > 0) return Number(tx.order_id);
+  const m = String(tx.notes || '').match(/#(\d+)/);
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * מסנכרן את paid_amount של הזמנה אך ורק מתוך התנועות הפעילות מסוג income ב-db.transactions
+ * המקושרות לאותו order_id (לאחר דה-דופליקציה לפי uid/חתימה, תוך שימור תשלומים חלקיים נפרדים עם idempotency_key שונה).
+ */
+function recalculateOrderPaymentFromTransactions(
+  targetDb: { orders: Array<{ id: number; user_id: number | null; paid_amount: number }>; transactions: Transaction[] },
+  orderId: number
+): boolean {
+  const oid = Number(orderId);
+  if (!oid || oid <= 0) return false;
+  const ord = targetDb.orders.find((o) => Number(o.id) === oid);
+  if (!ord) return false;
+
+  const safeTxs = deduplicateTransactionsDefensive(targetDb.transactions);
+  const linkedSum = round2(
+    safeTxs
+      .filter((t) => {
+        if (t.type !== 'income' || (Number(t.amount) || 0) <= 0) return false;
+        if (t.order_id != null && Number(t.order_id) === oid) return true;
+        if (
+          t.order_id == null &&
+          (ord.user_id == null || t.user_id == null || Number(t.user_id) === Number(ord.user_id)) &&
+          extractLinkedOrderIdFromTx(t) === oid
+        ) {
+          return true;
+        }
+        return false;
+      })
+      .reduce((s, t) => s + (Number(t.amount) || 0), 0)
+  );
+
+  if (Math.abs((Number(ord.paid_amount) || 0) - linkedSum) > 0.005) {
+    ord.paid_amount = linkedSum;
+    return true;
+  }
+  return false;
 }
 
 /** מחזיר תאריך ושעה נוכחיים בשעון ישראל (Asia/Jerusalem) לצורך רישום אוטומטי ב-06:00 */
@@ -4778,6 +4823,9 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         );
       }
 
+      if (orderIdVal) {
+        recalculateOrderPaymentFromTransactions(db, orderIdVal);
+      }
       recalculateUserBalance(uid);
       saveDb(db, false);
       await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
@@ -4855,7 +4903,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         }
       }
     }
+    const linkedOrderId = extractLinkedOrderIdFromTx(tx);
     db.transactions = db.transactions.filter((t) => String(t.id) !== txIdRaw);
+    // סנכרון מיידי של paid_amount בהזמנה המקושרת מתוך התנועות הפעילות שנותרו (מתקן את תקלת כרטסת נחמה)
+    if (linkedOrderId) {
+      recalculateOrderPaymentFromTransactions(db, linkedOrderId);
+    }
     // חישוב מחדש עקבי של היתרה מתוך ההזמנות והתנועות שנותרו (מונע סטיות)
     if (tx.user_id != null) {
       recalculateUserBalance(Number(tx.user_id));
@@ -4943,6 +4996,10 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     }
     tx.edit_history = history;
 
+    const linkedOrdAfterEdit = extractLinkedOrderIdFromTx(tx);
+    if (linkedOrdAfterEdit) {
+      recalculateOrderPaymentFromTransactions(db, linkedOrdAfterEdit);
+    }
     if (tx.user_id != null) {
       recalculateUserBalance(Number(tx.user_id));
     }
@@ -5911,6 +5968,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       list.sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
       return {
         transactions: list.map((t) => ({ ...t, user_name: t.user_id ? userMap.get(t.user_id)?.name || null : null })),
+        deleted_transaction_ids: db.deleted_transaction_ids || [],
+        deleted_uids: db.deleted_uids || [],
       } as T;
     }
 
@@ -5992,6 +6051,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       if (!Array.isArray(db.deleted_transaction_ids)) db.deleted_transaction_ids = [];
       if (!Array.isArray(db.deleted_uids)) db.deleted_uids = [];
       const affectedUsers = new Set<number>();
+      const affectedOrders = new Set<number>();
       let removed = 0;
       for (const tx of db.transactions) {
         if (deleteSet.has(Number(tx.id))) {
@@ -6003,9 +6063,14 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             db.deleted_uids.push(tx.uid);
           }
           if (tx.user_id != null) affectedUsers.add(Number(tx.user_id));
+          const linkedOid = extractLinkedOrderIdFromTx(tx);
+          if (linkedOid) affectedOrders.add(linkedOid);
         }
       }
       db.transactions = db.transactions.filter((t) => !deleteSet.has(Number(t.id)));
+      for (const oid of affectedOrders) {
+        recalculateOrderPaymentFromTransactions(db, oid);
+      }
       for (const uid of affectedUsers) {
         recalculateUserBalance(uid);
       }
@@ -6072,17 +6137,85 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         },
         body.client_request_id || body.idempotency_key || null
       );
+      const linkedOidFromNewTx = body.order_id ? Number(body.order_id) : null;
+      if (linkedOidFromNewTx && txType === 'income') {
+        recalculateOrderPaymentFromTransactions(db, linkedOidFromNewTx);
+      }
+      if (txUserId && txType === 'income') {
+        recalculateUserBalance(txUserId);
+      }
       saveDb(db, false);
       await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
       return { id } as T;
     }
 
-    const txDel = path.match(/^\/api\/finance\/transactions\/(\d+)$/);
-    if (txDel && method === 'DELETE') {
-      db.transactions = db.transactions.filter((t) => t.id !== Number(txDel[1]));
+    // כלי התאמת תשלומי הזמנות לא מקושרים (מופעל אך ורק באישור ידני מהמודאל לאחר גיבוי JSON)
+    if (path === '/api/finance/orders/reconcile-payments' && method === 'POST') {
+      requireAdmin();
+      const actions: Array<{ orderId: number; action: 'reset_paid' | 'convert_to_tx' }> = Array.isArray(body.actions)
+        ? body.actions
+        : [];
+      const affectedUsers = new Set<number>();
+      let resetCount = 0;
+      let convertedCount = 0;
+      for (const item of actions) {
+        const oid = Number(item.orderId);
+        const ord = db.orders.find((o) => Number(o.id) === oid);
+        if (!ord) continue;
+        if (ord.user_id != null) affectedUsers.add(Number(ord.user_id));
+        if (ord.payer_id != null) affectedUsers.add(Number(ord.payer_id));
+
+        if (item.action === 'reset_paid') {
+          recalculateOrderPaymentFromTransactions(db, oid);
+          resetCount += 1;
+        } else if (item.action === 'convert_to_tx') {
+          const safeTxs = deduplicateTransactionsDefensive(db.transactions);
+          const activeSum = round2(
+            safeTxs
+              .filter((t) => t.type === 'income' && extractLinkedOrderIdFromTx(t) === oid)
+              .reduce((s, t) => s + (Number(t.amount) || 0), 0)
+          );
+          const diffToConvert = round2(Math.max(0, (Number(ord.paid_amount) || 0) - activeSum));
+          if (diffToConvert > 0.005) {
+            const targetUid = ord.payer_id != null ? Number(ord.payer_id) : ord.user_id != null ? Number(ord.user_id) : null;
+            upsertTransactionSafe(
+              db,
+              {
+                uid: generateUniqueId('pay'),
+                date: String(ord.friday_date || toLocalISODate(new Date())).slice(0, 10),
+                friday_date: ord.friday_date || null,
+                type: 'income',
+                category: ord.order_type === 'supplier' ? 'תשלום הזמנת ספק' : 'תשלום הזמנת לקוח',
+                payment_method: 'transfer',
+                amount: diffToConvert,
+                user_id: targetUid,
+                ...(targetUid && userMap.get(targetUid)?.uid ? { customer_uid: userMap.get(targetUid)!.uid } : {}),
+                order_id: oid,
+                notes: `המרת תשלום היסטורי להזמנה #${oid} — ${ord.recipient_name}`,
+              },
+              `mig_ord_pay_${oid}`
+            );
+            recalculateOrderPaymentFromTransactions(db, oid);
+            convertedCount += 1;
+          }
+        }
+      }
+      for (const uid of affectedUsers) {
+        recalculateUserBalance(uid);
+      }
+      appendActivityLog(
+        {
+          actorId: me.id,
+          actorName: me.name,
+          actorRole: me.role,
+          action: 'התאמת תשלומי הזמנות לכרטסת',
+          targetLabel: `אופסו ${resetCount} · הומרו לתנועה ${convertedCount}`,
+        },
+        false
+      );
       saveDb(db, false);
-      await pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
-      return { ok: true } as T;
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+      return { ok: true, resetCount, convertedCount } as T;
     }
 
     if (path === '/api/finance/fixed-expenses' && method === 'GET') {

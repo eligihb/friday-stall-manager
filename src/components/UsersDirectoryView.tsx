@@ -35,7 +35,9 @@ import {
   PAYMENT_METHOD_LABELS,
 } from '../lib/format';
 import { computeOrderCostAndPreorder } from '../lib/pricing';
-import { computeOrderFinancials, computeUserLedger } from '../lib/accountingEngine';
+import { computeOrderFinancials, computeUserLedger, findUnlinkedOrderPayments } from '../lib/accountingEngine';
+import { deduplicateTransactionsDefensive } from '../lib/dedupTransactions';
+import { OrderPaymentReconcileModal } from './OrderPaymentReconcileModal';
 import { filterUsersByNameOrPhone } from '../lib/whatsappParser';
 import { BottomSheet } from './BottomSheet';
 import { QuickAdminOrderModal } from './QuickAdminOrderModal';
@@ -76,6 +78,7 @@ function round2(n: number): number {
 export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: UsersDirectoryViewProps) {
   const { user: currentUser, isRealAdmin, startImpersonation } = useAuth();
   const [deletionLogOpen, setDeletionLogOpen] = useState(false);
+  const [reconcileOpen, setReconcileOpen] = useState(false);
   const [users, setUsers] = useState<User[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [products, setProducts] = useState<AdminProduct[]>([]);
@@ -821,21 +824,7 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
     };
 
     const rawRows: Omit<LedgerRow, 'runningBalance'>[] = [];
-
-    const hasLinkedTxForOrder = (o: Order) =>
-      txs.some((t) => {
-        const note = String(t.notes || '');
-        const cat = String(t.category || '');
-        if (note.includes(`#${o.id}`)) return true;
-        if (
-          (cat.includes('תשלום הזמנת') || cat.includes('מכירה מיוחדת')) &&
-          t.friday_date === o.friday_date &&
-          Math.abs((Number(t.amount) || 0) - (Number(o.paid_amount) || 0)) < 0.01
-        ) {
-          return true;
-        }
-        return false;
-      });
+    const safeTxs = deduplicateTransactionsDefensive(txs);
 
     // קיבוץ חיובי הזמנות לפי תאריך שישי
     const debitsByFriday = new Map<string, GroupedOrderItem[]>();
@@ -860,20 +849,7 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
         });
         debitsByFriday.set(o.friday_date, list);
       }
-      // אם יש paid_amount > 0 על ההזמנה ואין תנועת תשלום מקושרת — הוסף שורת זכות אוטומטית (ללא כפילות)
-      const ordPaid = Number(o.paid_amount) || 0;
-      if (!isSub && ordPaid > 0 && !hasLinkedTxForOrder(o)) {
-        rawRows.push({
-          id: `ord-pay-${o.id}`,
-          date: o.friday_date,
-          sortKey: `${o.friday_date}|2|${String(o.id).padStart(8, '0')}`,
-          kind: 'credit',
-          label: `תשלום להזמנה #${o.id}`,
-          sublabel: 'תועד על גבי ההזמנה',
-          amount: round2(ordPaid),
-          order: o,
-        });
-      }
+      // 1א: לא מייצרים שורות זכות סינתטיות ord-pay-* — כל הזכויות מגיעות אך ורק מ-db.transactions
     }
 
     for (const [fri, list] of debitsByFriday.entries()) {
@@ -910,7 +886,7 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
       }
     }
 
-    for (const t of txs) {
+    for (const t of safeTxs) {
       const dt = t.date || t.friday_date || '';
       rawRows.push({
         id: `tx-${t.id}`,
@@ -923,6 +899,12 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
         tx: t,
       });
     }
+
+    const unlinkedOrderPayments = findUnlinkedOrderPayments({
+      orders: ords,
+      transactions: safeTxs,
+      users,
+    });
 
     rawRows.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
 
@@ -955,6 +937,7 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
       totalDebits: engineSummary ? engineSummary.totalDebit : round2(totalDebits),
       totalCredits: engineSummary ? engineSummary.totalCredit : round2(totalCredits),
       netBalance: engineSummary ? engineSummary.balance : round2(totalCredits - totalDebits),
+      unlinkedOrderPayments,
     };
   }, [profileLedger, products, selectedUser, users]);
 
@@ -1547,6 +1530,21 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                         שווי מכירה מוקדמת:{' '}
                         <strong className="text-amber-900">{formatILS(profileDualTotals.totalPreorder)}</strong>
                       </span>
+                    </div>
+                  )}
+
+                  {unifiedLedger.unlinkedOrderPayments && unifiedLedger.unlinkedOrderPayments.length > 0 && (
+                    <div className="p-3 rounded-2xl bg-amber-50 border border-amber-300 flex items-center justify-between gap-2 flex-wrap text-xs">
+                      <span className="font-extrabold text-amber-950">
+                        ⚠ זוהו {unifiedLedger.unlinkedOrderPayments.length} הזמנות עם תשלום לא מקושר לכרטסת
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setReconcileOpen(true)}
+                        className="px-3 py-1 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-[11px]"
+                      >
+                        בדוק והתאם לכרטסת ›
+                      </button>
                     </div>
                   )}
 
@@ -2780,7 +2778,20 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
           onConfirm={handleConfirmDeleteTx}
         />
 
-        <DeletionAuditLogModal
+        <OrderPaymentReconcileModal
+        open={reconcileOpen}
+        onClose={() => setReconcileOpen(false)}
+        orders={profileLedger?.orders || []}
+        transactions={profileLedger?.transactions || []}
+        users={users}
+        products={products}
+        onReconciled={async () => {
+          if (selectedUser) await loadSelectedProfile(selectedUser.id);
+          await loadData();
+        }}
+      />
+
+      <DeletionAuditLogModal
           open={deletionLogOpen}
           onClose={() => setDeletionLogOpen(false)}
           ledgerType="user"

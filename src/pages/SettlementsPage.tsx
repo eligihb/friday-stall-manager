@@ -2,12 +2,18 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, Pencil, Trash2, CheckCircle2, Wallet, HandCoins, Package } from 'lucide-react';
 import { BottomSheet } from '../components/BottomSheet';
 import { BakeryLedgerModal } from '../components/BakeryLedgerModal';
+import { OrderPaymentReconcileModal } from '../components/OrderPaymentReconcileModal';
 import { useContactDrawer } from '../context/ContactDrawerContext';
 import { useFriday } from '../context/FridayContext';
+import {
+  computeAllCustomersCreditBalances,
+  computeUserLedger,
+  findUnlinkedOrderPayments,
+} from '../lib/accountingEngine';
 import { formatILS } from '../lib/format';
 import { scheduleCloudPush } from '../lib/supabaseSync';
 import { apiFetch } from '../lib/api';
-import type { AdminProduct, Order, User } from '../types';
+import type { AdminProduct, Order, Transaction, User } from '../types';
 
 const STORAGE_KEY = 'fsm_settlements_v1';
 const SEED_FRIDAY = '2026-12-18';
@@ -223,21 +229,89 @@ const statusLabel = (movement: SettlementMovement) => {
 export function SettlementsPage() {
   const { openContactById } = useContactDrawer();
   const [bakeryLedgerOpen, setBakeryLedgerOpen] = useState(false);
-  const [keyAccounts, setKeyAccounts] = useState<User[]>([]);
+  const [reconcileOpen, setReconcileOpen] = useState(false);
+  const [allUsers, setAllUsers] = useState<User[]>([]);
+  const [allOrders, setAllOrders] = useState<Order[]>([]);
+  const [allProducts, setAllProducts] = useState<AdminProduct[]>([]);
+  const [allTransactions, setAllTransactions] = useState<Transaction[]>([]);
+  const [deletedTxMeta, setDeletedTxMeta] = useState<{ ids: number[]; uids: string[] }>({
+    ids: [],
+    uids: [],
+  });
+
+  const loadLedgerContext = async () => {
+    try {
+      const [uRes, oRes, pRes, tRes] = await Promise.all([
+        apiFetch<{ users: User[] }>('/api/users').catch(() => ({ users: [] as User[] })),
+        apiFetch<{ orders: Order[] }>('/api/orders').catch(() => ({ orders: [] as Order[] })),
+        apiFetch<{ products: AdminProduct[] }>('/api/products').catch(() => ({ products: [] as AdminProduct[] })),
+        apiFetch<{
+          transactions: Transaction[];
+          deleted_transaction_ids?: number[];
+          deleted_uids?: string[];
+        }>('/api/finance/transactions').catch(() => ({ transactions: [] as Transaction[], deleted_transaction_ids: [], deleted_uids: [] })),
+      ]);
+      setAllUsers(uRes.users || []);
+      setAllOrders(oRes.orders || []);
+      setAllProducts(pRes.products || []);
+      setAllTransactions(tRes.transactions || []);
+      setDeletedTxMeta({
+        ids: tRes.deleted_transaction_ids || [],
+        uids: tRes.deleted_uids || [],
+      });
+    } catch {
+      // ignore
+    }
+  };
 
   useEffect(() => {
-    apiFetch<{ users: User[] }>('/api/users')
-      .then((res) => {
-        const list = (res.users || []).filter(
-          (u) =>
-            u.role === 'supplier' ||
-            u.default_pricing_mode === 'cost' ||
-            Math.abs(Number(u.balance) || 0) >= 0.01
-        );
-        setKeyAccounts(list);
-      })
-      .catch(() => {});
+    void loadLedgerContext();
   }, []);
+
+  // מקור אמת יחיד (2א): זהה 1:1 לחישוב יתרות זכות לקוחות ב-כספים -> כרטסת תנועות
+  const ledgerCredits = useMemo(
+    () =>
+      computeAllCustomersCreditBalances({
+        users: allUsers,
+        orders: allOrders,
+        products: allProducts,
+        transactions: allTransactions,
+      }),
+    [allUsers, allOrders, allProducts, allTransactions]
+  );
+
+  const keyAccounts = useMemo(() => {
+    return allUsers
+      .filter((u) => u.role !== 'admin' && u.role !== 'staff')
+      .map((u) => {
+        const l = computeUserLedger({
+          userId: u.id,
+          users: allUsers,
+          orders: allOrders,
+          products: allProducts,
+          transactions: allTransactions,
+        });
+        return { user: u, balance: l.balance };
+      })
+      .filter(
+        ({ user: u, balance }) =>
+          u.role === 'supplier' ||
+          u.default_pricing_mode === 'cost' ||
+          Math.abs(balance) >= 0.01
+      );
+  }, [allUsers, allOrders, allProducts, allTransactions]);
+
+  const unlinkedOrders = useMemo(
+    () =>
+      findUnlinkedOrderPayments({
+        orders: allOrders,
+        transactions: allTransactions,
+        users: allUsers,
+        deletedTransactionIds: deletedTxMeta.ids,
+        deletedUids: deletedTxMeta.uids,
+      }),
+    [allOrders, allTransactions, allUsers, deletedTxMeta]
+  );
   const { fridayDate } = useFriday();
   const [data, setData] = useState<SettlementsData>(loadData);
   const [movementEditorOpen, setMovementEditorOpen] = useState(false);
@@ -614,7 +688,7 @@ export function SettlementsPage() {
         {keyAccounts.length > 0 && (
           <div className="pt-2 border-t border-[#F1E6D8] flex flex-wrap items-center gap-1.5 text-xs tabular-nums">
             <span className="font-bold text-slate-500">כרטסות פעילות:</span>
-            {keyAccounts.slice(0, 8).map((u) => (
+            {keyAccounts.slice(0, 8).map(({ user: u, balance }) => (
               <button
                 key={u.id}
                 type="button"
@@ -622,13 +696,27 @@ export function SettlementsPage() {
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[#FAF6F0] hover:bg-amber-50 border border-[#E8D5BE] font-extrabold text-slate-800 transition-colors"
               >
                 <span>{u.name}</span>
-                {Math.abs(u.balance) >= 0.01 && (
-                  <span className={u.balance > 0 ? 'text-emerald-700' : 'text-red-600'}>
-                    {u.balance > 0 ? `זכות ${formatILS(u.balance)}` : `חוב ${formatILS(Math.abs(u.balance))}`}
+                {Math.abs(balance) >= 0.01 && (
+                  <span className={balance > 0 ? 'text-emerald-700' : 'text-red-600'}>
+                    {balance > 0 ? `זכות ${formatILS(balance)}` : `חוב ${formatILS(Math.abs(balance))}`}
                   </span>
                 )}
               </button>
             ))}
+          </div>
+        )}
+        {unlinkedOrders.length > 0 && (
+          <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 flex items-center justify-between gap-2 flex-wrap text-xs">
+            <span className="font-extrabold text-amber-950">
+              ⚠ זוהו {unlinkedOrders.length} הזמנות עם תשלום לא מקושר לכרטסת
+            </span>
+            <button
+              type="button"
+              onClick={() => setReconcileOpen(true)}
+              className="px-3 py-1 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-[11px]"
+            >
+              בדוק והתאם לכרטסת ›
+            </button>
           </div>
         )}
         {toast && <div role="status" className="mt-3 rounded-xl bg-emerald-50 px-3 py-2 text-sm font-bold text-emerald-800">{toast}</div>}
@@ -639,12 +727,33 @@ export function SettlementsPage() {
         onClose={() => setBakeryLedgerOpen(false)}
       />
 
+      <OrderPaymentReconcileModal
+        open={reconcileOpen}
+        onClose={() => setReconcileOpen(false)}
+        orders={allOrders}
+        transactions={allTransactions}
+        users={allUsers}
+        products={allProducts}
+        deletedTransactionIds={deletedTxMeta.ids}
+        deletedUids={deletedTxMeta.uids}
+        onReconciled={() => void loadLedgerContext()}
+      />
+
       <section aria-label="סיכום" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {[
-          { title: 'מומן אישית (אליאב)', amount: summary.personallyFunded, icon: HandCoins, color: 'text-amber-700' },
-          { title: 'החזרים מאליה', amount: summary.reimbursements, icon: CheckCircle2, color: 'text-emerald-700' },
-          { title: 'נותר לתשלום מאליה', amount: summary.remaining, icon: Wallet, color: 'text-red-700' },
-          { title: 'יתרות זכות פתוחות ללקוחות', amount: summary.openCredits, icon: Wallet, color: 'text-blue-700' },
+          { title: 'מומן אישית (אליאב)', amount: summary.personallyFunded, icon: HandCoins, color: 'text-amber-700', note: '' },
+          { title: 'החזרים מאליה', amount: summary.reimbursements, icon: CheckCircle2, color: 'text-emerald-700', note: '' },
+          { title: 'נותר לתשלום מאליה', amount: summary.remaining, icon: Wallet, color: 'text-red-700', note: '' },
+          {
+            title: 'יתרות זכות פתוחות ללקוחות',
+            amount: ledgerCredits.total,
+            icon: Wallet,
+            color: 'text-blue-700',
+            note:
+              Math.abs(ledgerCredits.total - summary.openCredits) >= 0.01
+                ? `ארנקי מקדמות ישנים (fsm_settlements_v1): ${formatILS(summary.openCredits)}`
+                : '',
+          },
         ].map((kpi) => {
           const Icon = kpi.icon;
           return (
@@ -653,6 +762,9 @@ export function SettlementsPage() {
                 <span>{kpi.title}</span><Icon className={`h-4 w-4 ${kpi.color}`} />
               </div>
               <div className={`mt-2 text-xl font-black tabular-nums ${kpi.color}`}>{formatILS(kpi.amount)}</div>
+              {kpi.note && (
+                <div className="mt-1 text-[10px] text-slate-500 font-semibold">{kpi.note}</div>
+              )}
             </article>
           );
         })}

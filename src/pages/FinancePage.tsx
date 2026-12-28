@@ -33,6 +33,7 @@ import { BakeryLedgerModal } from '../components/BakeryLedgerModal';
 import { ExpensesLedgerModal } from '../components/ExpensesLedgerModal';
 import { PnLDrilldownModal, type PnLDrilldownTrack } from '../components/PnLDrilldownModal';
 import { TransactionDedupModal } from '../components/TransactionDedupModal';
+import { OrderPaymentReconcileModal } from '../components/OrderPaymentReconcileModal';
 import { findDuplicateTransactionGroups } from '../lib/dedupTransactions';
 import {
   PeriodSelector,
@@ -53,8 +54,10 @@ import {
   loadStallOpsState,
 } from '../lib/stallOpsStore';
 import {
+  computeAllCustomersCreditBalances,
   computeFridayPnL,
   computeMonthOverheadInsight,
+  findUnlinkedOrderPayments,
   isBakeryPaymentTransaction,
   resolveExpenseScope,
 } from '../lib/accountingEngine';
@@ -175,10 +178,12 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
     payment_method: 'transfer' as PaymentMethod,
   });
 
-  // מתג פנימי ב-'יומן וקופה' (כרטסת תנועות | הוצאות) + מסננים + כלי דה-דופ + מודאל סמן שולם
+  // מתג פנימי ב-'יומן וקופה' (כרטסת תנועות | הוצאות) + מסננים + כלי דה-דופ + התאמת הזמנות + מודאל סמן שולם
   const [journalSubTab, setJournalSubTab] = useState<'ledger' | 'expenses'>('ledger');
-  const [ledgerFilter, setLedgerFilter] = useState<'all' | 'income' | 'expense' | 'unpaid' | 'paid'>('all');
+  const [ledgerFilter, setLedgerFilter] = useState<'all' | 'income' | 'expense' | 'unpaid' | 'paid' | 'credits'>('all');
   const [dedupModalOpen, setDedupModalOpen] = useState(false);
+  const [reconcileModalOpen, setReconcileModalOpen] = useState(false);
+  const [deletedTxMeta, setDeletedTxMeta] = useState<{ ids: number[]; uids: string[] }>({ ids: [], uids: [] });
   const [markPaidTx, setMarkPaidTx] = useState<Transaction | null>(null);
   const [markPaidMode, setMarkPaidMode] = useState<'auto' | 'manual'>('auto');
   const [markPaidDatetime, setMarkPaidDatetime] = useState('');
@@ -222,7 +227,11 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
     try {
       const [ordRes, txRes, fixRes, prodRes, usrRes, wasteRes] = await Promise.all([
         apiFetch<{ orders: Order[] }>('/api/orders'),
-        apiFetch<{ transactions: Transaction[] }>('/api/finance/transactions'),
+        apiFetch<{
+          transactions: Transaction[];
+          deleted_transaction_ids?: number[];
+          deleted_uids?: string[];
+        }>('/api/finance/transactions'),
         apiFetch<{ fixed_expenses: FixedExpense[] }>('/api/finance/fixed-expenses'),
         apiFetch<{ products: AdminProduct[] }>('/api/products').catch(() => ({ products: [] as AdminProduct[] })),
         apiFetch<{ users: User[] }>('/api/users').catch(() => ({ users: [] as User[] })),
@@ -235,6 +244,10 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
       ]);
       setOrders(ordRes.orders || []);
       setTransactions(txRes.transactions || []);
+      setDeletedTxMeta({
+        ids: txRes.deleted_transaction_ids || [],
+        uids: txRes.deleted_uids || [],
+      });
       setFixedExpenses(fixRes.fixed_expenses || []);
       setProducts(prodRes.products || []);
       setUsers(usrRes.users || []);
@@ -480,6 +493,24 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
   const duplicateGroups = useMemo(
     () => findDuplicateTransactionGroups(transactions),
     [transactions]
+  );
+
+  const unlinkedOrderPayments = useMemo(
+    () =>
+      findUnlinkedOrderPayments({
+        orders,
+        transactions,
+        users,
+        deletedTransactionIds: deletedTxMeta.ids,
+        deletedUids: deletedTxMeta.uids,
+      }),
+    [orders, transactions, users, deletedTxMeta]
+  );
+
+  // מקור אמת יחיד (2א): יתרות זכות לקוחות מתוך computeUserLedger (זהה 1:1 למסך התחשבנות)
+  const customerCreditsSummary = useMemo(
+    () => computeAllCustomersCreditBalances({ users, orders, products, transactions }),
+    [users, orders, products, transactions]
   );
 
   // סינון תנועות מדויק לפי התקופה הנבחרת (מתקן את פער 0 מול 15!) + סיכום מפריד בין תזרים לחובות פתוחים
@@ -962,6 +993,25 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
         </div>
       )}
 
+      {/* באנר התאמת הזמנות עם paid_amount לא מקושר לכרטסת (ללא שינוי אוטומטי) */}
+      {viewMode === 'journal' && unlinkedOrderPayments.length > 0 && (
+        <div className="px-3.5 py-2.5 rounded-2xl bg-amber-50 border border-amber-300 flex items-center justify-between gap-2 flex-wrap text-xs">
+          <div className="flex items-center gap-2 font-extrabold text-amber-950">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>
+              זוהו {unlinkedOrderPayments.length} הזמנות עם תשלום לא מקושר לכרטסת (נדרש אישור מנהל)
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setReconcileModalOpen(true)}
+            className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-[11px] shrink-0"
+          >
+            בדוק והתאם לכרטסת ›
+          </button>
+        </div>
+      )}
+
       {/* תגית תקופה ברורה + מונה תואם 1:1 לרשימה */}
       <div className="px-3.5 py-2.5 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] text-xs font-extrabold text-slate-700 flex items-center justify-between gap-2 flex-wrap tabular-nums">
         <div className="flex items-center gap-2">
@@ -1312,8 +1362,8 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
       {/* תת-מסך 1 ב-'יומן וקופה': כרטסת תנועות מאוחדת (מסוננת בדיוק לפי periodBounds + סוג/סטטוס) */}
       {viewMode === 'journal' && journalSubTab === 'ledger' && (
         <div className="space-y-4">
-          {/* פס סיכום מפריד נקי: הכנסות בפועל | הוצאות ששולמו | חובות פתוחים */}
-          <div className="grid grid-cols-3 gap-2.5 tabular-nums">
+          {/* פס סיכום מפריד נקי (4 כרטיסים רספונסיביים): הכנסות בפועל | הוצאות ששולמו | הוצאות לתשלום | יתרות זכות לקוחות */}
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 tabular-nums">
             <div className="p-3 rounded-2xl bg-emerald-50/70 border border-emerald-200">
               <div className="text-[11px] font-bold text-emerald-800">הכנסות בפועל</div>
               <div className="text-base sm:text-lg font-black text-emerald-700 mt-0.5">
@@ -1326,19 +1376,40 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
                 {formatILS(periodCashflowSummary.paidExpenses)}
               </div>
             </div>
-            <div className="p-3 rounded-2xl bg-orange-50/80 border border-orange-200">
-              <div className="text-[11px] font-bold text-orange-900">חובות פתוחים (טרם שולם)</div>
+            <button
+              type="button"
+              onClick={() => setLedgerFilter('unpaid')}
+              className="text-right p-3 rounded-2xl bg-orange-50/80 hover:bg-orange-100/70 border border-orange-200 transition-colors cursor-pointer"
+            >
+              <div className="text-[11px] font-bold text-orange-900">הוצאות לתשלום (טרם שולם)</div>
               <div className="text-base sm:text-lg font-black text-orange-800 mt-0.5">
                 {formatILS(periodCashflowSummary.openDebts)}
               </div>
-            </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setLedgerFilter('credits')}
+              className="text-right p-3 rounded-2xl bg-sky-50/80 hover:bg-sky-100/70 border border-sky-200 transition-colors cursor-pointer"
+            >
+              <div className="text-[11px] font-bold text-sky-900 flex items-center justify-between gap-1">
+                <span>יתרות זכות לקוחות</span>
+                <span className="text-[10px] text-sky-700">({customerCreditsSummary.customers.length})</span>
+              </div>
+              <div className="text-base sm:text-lg font-black text-sky-800 mt-0.5">
+                {formatILS(customerCreditsSummary.total)}
+              </div>
+            </button>
           </div>
 
           <section className="bg-white rounded-3xl border border-[#E8D5BE] shadow-soft p-4 sm:p-5 space-y-3.5">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <h3 className="font-serif text-xl font-bold text-slate-900 flex items-center gap-2">
                 <Wallet className="w-5 h-5 text-[#C85A17]" />
-                <span>כרטסת תנועות ({periodFilteredTransactions.length})</span>
+                <span>
+                  {ledgerFilter === 'credits'
+                    ? `יתרות זכות לקוחות (${customerCreditsSummary.customers.length})`
+                    : `כרטסת תנועות (${periodFilteredTransactions.length})`}
+                </span>
               </h3>
               <div className="flex items-center gap-1 flex-wrap">
                 {(
@@ -1346,8 +1417,9 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
                     { key: 'all', label: 'הכל' },
                     { key: 'income', label: 'הכנסות' },
                     { key: 'expense', label: 'הוצאות' },
-                    { key: 'unpaid', label: 'חובה' },
+                    { key: 'unpaid', label: 'הוצאות לתשלום' },
                     { key: 'paid', label: 'שולם בפועל' },
+                    { key: 'credits', label: `יתרות זכות (${customerCreditsSummary.customers.length})` },
                   ] as const
                 ).map((flt) => (
                   <button
@@ -1366,7 +1438,38 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
               </div>
             </div>
 
-            {loading ? (
+            {ledgerFilter === 'credits' ? (
+              customerCreditsSummary.customers.length === 0 ? (
+                <div className="py-8 text-center text-sm font-bold text-slate-500">
+                  אין כרגע לקוחות או סיטונאים ביתרת זכות.
+                </div>
+              ) : (
+                <div className="divide-y divide-[#F3E9DC]">
+                  {customerCreditsSummary.customers.map(({ user: u, balance }) => (
+                    <div key={u.id} className="py-3 flex items-center justify-between gap-3 text-xs tabular-nums">
+                      <div className="min-w-0">
+                        <div className="font-extrabold text-sm text-slate-900">{u.name}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {u.role === 'supplier' ? 'ספק / סיטונאי' : 'לקוח'} · זכות פתוחה בכרטסת
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="font-black text-sm text-emerald-700">
+                          זכות {formatILS(balance)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => openContactById(u.id)}
+                          className="px-3 py-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-900 font-extrabold text-[11px]"
+                        >
+                          פתח כרטסת ›
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )
+            ) : loading ? (
               <div className="py-8 text-center text-sm text-slate-400">טוען כרטסת תנועות...</div>
             ) : periodFilteredTransactions.length === 0 ? (
               <div className="py-8 text-center space-y-2">
@@ -2239,6 +2342,18 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
           </div>
         </div>
       )}
+
+      <OrderPaymentReconcileModal
+        open={reconcileModalOpen}
+        onClose={() => setReconcileModalOpen(false)}
+        orders={orders}
+        transactions={transactions}
+        users={users}
+        products={products}
+        deletedTransactionIds={deletedTxMeta.ids}
+        deletedUids={deletedTxMeta.uids}
+        onReconciled={() => void loadAll()}
+      />
 
       <TransactionDedupModal
         open={dedupModalOpen}

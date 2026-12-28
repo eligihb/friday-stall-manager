@@ -421,23 +421,14 @@ export function computeUserLedger(params: {
   }
 
   // שלב 4: order.paid_amount היסטורי רק אם אין תנועת transaction מקושרת לאותה הזמנה
-  let unlinkedOrderPaidTotal = 0;
-  for (const { order } of chargedEntries) {
-    if (order.order_type === 'charity' || linkedOrderIds.has(order.id)) continue;
-    const ordPaid = round2(Number(order.paid_amount) || 0);
-    if (ordPaid > 0) {
-      unlinkedOrderPaidTotal = round2(unlinkedOrderPaidTotal + ordPaid);
-      allocateToOrder(order.id, ordPaid);
-    }
-  }
-
+  // מקור אמת יחיד (1א): זכויות הלקוח נסכמות אך ורק מתוך db.transactions (ללא יצירת שורות זכות סינתטיות מ-order.paid_amount)
   const totalDebit = round2(
     chargedEntries.reduce((s, x) => s + x.fin.billedAmount, 0)
   );
   const txTotalCredit = round2(
     userIncomeTx.reduce((s, t) => s + (Number(t.amount) || 0), 0)
   );
-  const totalCredit = round2(txTotalCredit + unlinkedOrderPaidTotal);
+  const totalCredit = txTotalCredit;
   const balance = round2(totalCredit - totalDebit);
 
   const openByOrderId: Record<number, number> = {};
@@ -743,6 +734,129 @@ export function computeMonthOverheadInsight(params: {
     spread6Months,
     hasLargeExpense,
   };
+}
+
+export interface UnlinkedOrderPaymentItem {
+  order: Order;
+  customerName: string;
+  orderPaidAmount: number;
+  activeLinkedTxSum: number;
+  gapAmount: number;
+  hasDeletedTxHistory: boolean;
+  recommendedAction: 'reset_paid' | 'convert_to_tx';
+}
+
+/**
+ * מאתר כל הזמנה ב-db.orders עם paid_amount > 0 שאין לה תנועת income פעילה תואמת ב-db.transactions.
+ * משמש לתצוגה המקדימה + גיבוי JSON (לעולם אינו משנה נתונים אוטומטית).
+ */
+export function findUnlinkedOrderPayments(params: {
+  orders: Order[];
+  transactions: Transaction[];
+  users?: User[];
+  deletedTransactionIds?: number[];
+  deletedUids?: string[];
+}): UnlinkedOrderPaymentItem[] {
+  const { orders, transactions, users = [], deletedTransactionIds = [], deletedUids = [] } = params;
+  const safeTxs = deduplicateTransactionsDefensive(transactions);
+  const userById = new Map(users.map((u) => [Number(u.id), u]));
+  const hasAnyDeletedHistory = deletedTransactionIds.length > 0 || deletedUids.length > 0;
+
+  const extractOid = (t: Transaction): number | null => {
+    if (t.order_id != null && Number(t.order_id) > 0) return Number(t.order_id);
+    const m = String(t.notes || '').match(/#(\d+)/);
+    return m ? Number(m[1]) : null;
+  };
+
+  const results: UnlinkedOrderPaymentItem[] = [];
+  for (const o of orders) {
+    if (o.is_test_order || o.status === 'cancelled' || o.status === 'deleted_by_vendor' || o.order_type === 'charity') {
+      continue;
+    }
+    const ordPaid = round2(Number(o.paid_amount) || 0);
+    if (ordPaid <= 0.005) continue;
+
+    const activeLinkedTxSum = round2(
+      safeTxs
+        .filter((t) => {
+          if (t.type !== 'income' || (Number(t.amount) || 0) <= 0) return false;
+          if (extractOid(t) === Number(o.id)) return true;
+          const cat = String(t.category || '');
+          if (
+            (cat.includes('תשלום הזמנת') || cat.includes('מכירה מיוחדת')) &&
+            t.friday_date === o.friday_date &&
+            (o.user_id == null || t.user_id == null || Number(t.user_id) === Number(o.user_id)) &&
+            Math.abs((Number(t.amount) || 0) - ordPaid) < 0.01
+          ) {
+            return true;
+          }
+          return false;
+        })
+        .reduce((s, t) => s + (Number(t.amount) || 0), 0)
+    );
+
+    const gap = round2(ordPaid - activeLinkedTxSum);
+    if (gap <= 0.005) continue;
+
+    const ownerId = o.payer_id != null ? Number(o.payer_id) : o.user_id != null ? Number(o.user_id) : null;
+    const customerName =
+      (ownerId ? userById.get(ownerId)?.name : null) || o.payer_name || o.recipient_name || `הזמנה #${o.id}`;
+
+    // אם קיימות תנועות שנמחקו בהיסטוריה וללקוח/הזמנה יש תנועות אחרות או תאריך חדש, מסמנים להמלצת איפוס; אחרת המרה לתנועה
+    const recommendedAction: 'reset_paid' | 'convert_to_tx' = hasAnyDeletedHistory
+      ? 'reset_paid'
+      : 'convert_to_tx';
+
+    results.push({
+      order: o,
+      customerName,
+      orderPaidAmount: ordPaid,
+      activeLinkedTxSum,
+      gapAmount: gap,
+      hasDeletedTxHistory: hasAnyDeletedHistory,
+      recommendedAction,
+    });
+  }
+  return results.sort((a, b) => (b.order.friday_date || '').localeCompare(a.order.friday_date || '') || b.order.id - a.order.id);
+}
+
+export interface CustomerCreditEntry {
+  user: User;
+  balance: number;
+}
+
+/**
+ * מקור אמת יחיד (2א) לחישוב "יתרות זכות לקוחות" עבור כספים -> כרטסת תנועות וגם התחשבנות.
+ * מחשב אך ורק דרך computeUserLedger (balance > 0) ללא נוסחה מקבילית.
+ */
+export function computeAllCustomersCreditBalances(params: {
+  users: User[];
+  orders: Order[];
+  products: Array<
+    Pick<AdminProduct, 'id' | 'cost_price' | 'supplier_price' | 'preorder_price' | 'customer_price'>
+  >;
+  transactions: Transaction[];
+}): { total: number; customers: CustomerCreditEntry[] } {
+  const { users, orders, products, transactions } = params;
+  const customers: CustomerCreditEntry[] = [];
+  let total = 0;
+
+  for (const u of users) {
+    if (u.role === 'admin' || u.role === 'staff') continue;
+    const ledger = computeUserLedger({
+      userId: u.id,
+      users,
+      orders,
+      products,
+      transactions,
+    });
+    if (ledger.balance > 0.005) {
+      customers.push({ user: u, balance: ledger.balance });
+      total += ledger.balance;
+    }
+  }
+  customers.sort((a, b) => b.balance - a.balance);
+  return { total: round2(total), customers };
 }
 
 /**

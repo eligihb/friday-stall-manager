@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
-import { buildTransactionBusinessSignature } from './dedupTransactions';
+import { buildTransactionBusinessSignature, deduplicateTransactionsDefensive } from './dedupTransactions';
 import type { Transaction } from '../types';
 import {
   DEFAULT_SUPABASE_ANON_KEY,
@@ -557,6 +557,43 @@ function mergeRemoteAndLocalMainDb(
         baseTxById.set(String(t.id), nextIdx);
         if (t.uid) baseTxByUid.set(t.uid, nextIdx);
         if (sig) baseTxBySig.set(sig, nextIdx);
+      }
+    }
+
+    // סנכרון paid_amount של הזמנות שמושפעות מתנועות שמוזגו או נמחקו (ללא נגיעה בהזמנות היסטוריות שלא היו מעורבות)
+    const extractOid = (t: Transaction): number | null => {
+      if (t.order_id != null && Number(t.order_id) > 0) return Number(t.order_id);
+      const m = String(t.notes || '').match(/#(\d+)/);
+      return m ? Number(m[1]) : null;
+    };
+    const affectedOrderIds = new Set<number>();
+    const allPreMergeTxs: Transaction[] = [
+      ...(Array.isArray(baseDb.transactions) ? (baseDb.transactions as Transaction[]) : []),
+      ...secTx,
+    ];
+    for (const t of allPreMergeTxs) {
+      if (t.type !== 'income') continue;
+      const oid = extractOid(t);
+      if (oid) affectedOrderIds.add(oid);
+    }
+    if (affectedOrderIds.size > 0 && Array.isArray(baseOrders)) {
+      const safeMergedTxs = deduplicateTransactionsDefensive(baseTx);
+      for (const ord of baseOrders as Array<{ id?: number; user_id?: number | null; paid_amount?: number }>) {
+        const oid = Number(ord.id);
+        if (!affectedOrderIds.has(oid)) continue;
+        const linkedSum =
+          Math.round(
+            safeMergedTxs
+              .filter(
+                (t) =>
+                  t.type === 'income' &&
+                  (Number(t.amount) || 0) > 0 &&
+                  extractOid(t) === oid &&
+                  (t.order_id != null || ord.user_id == null || t.user_id == null || Number(t.user_id) === Number(ord.user_id))
+              )
+              .reduce((s, t) => s + (Number(t.amount) || 0), 0) * 100
+          ) / 100;
+        ord.paid_amount = linkedSum;
       }
     }
 
