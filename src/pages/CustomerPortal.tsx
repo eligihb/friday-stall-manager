@@ -1167,7 +1167,7 @@ export function CustomerPortal() {
                             className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-sm"
                           >
                             <MessageCircle className="w-4 h-4" />
-                            <span>שלח למוכר בוואטסאפ להשלמת ההזמנה</span>
+                            <span>שלח הזמנה למוכר</span>
                           </button>
                         )}
                         {payBadge.state !== 'paid' && (
@@ -1192,7 +1192,7 @@ export function CustomerPortal() {
                             <span>
                               {payBadge.state === 'pending'
                                 ? 'עדכן אסמכתא / אמצעי תשלום'
-                                : 'תשלום מראש / העלאת אסמכתא'}
+                                : 'שלם עכשיו'}
                             </span>
                           </button>
                         )}
@@ -1203,7 +1203,7 @@ export function CustomerPortal() {
                             className="py-2 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-extrabold inline-flex items-center gap-1.5"
                           >
                             <MessageCircle className="w-3.5 h-3.5" />
-                            <span>שלח למוכר בוואטסאפ</span>
+                            <span>שלח הזמנה למוכר</span>
                           </button>
                         )}
                       </div>

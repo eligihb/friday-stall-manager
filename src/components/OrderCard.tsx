@@ -29,6 +29,7 @@ import {
 } from '../lib/format';
 import { PaymentProofViewerButton } from './PaymentProofUpload';
 import { isCustomerEditLocked } from '../lib/orderLifecycle';
+import { isBeforePreorderCutoff } from '../lib/orderCutoff';
 import { formatDeliveryDayBadge } from '../lib/accountingEngine';
 import { apiFetch } from '../lib/api';
 import { OrderCancelDeleteModal } from './OrderCancelDeleteModal';
@@ -797,7 +798,10 @@ export function OrderCard({
                 {order.delivery_fee > 0 && <span>משלוח: {formatILS(order.delivery_fee)}</span>}
                 {order.credit_discount > 0 && (
                   <span className="text-emerald-700 font-semibold">
-                    הנחת מנהל: -{formatILS(order.credit_discount)}
+                    {isBeforePreorderCutoff(order.friday_date, order.created_at)
+                      ? 'הנחה מכירה מוקדמת'
+                      : 'הנחה'}
+                    : -{formatILS(order.credit_discount)}
                     {(order.discount_percent ?? 0) > 0 ? ` (${order.discount_percent}%)` : ''}
                     {order.manager_discount_note ? ` · ${order.manager_discount_note}` : ''}
                   </span>

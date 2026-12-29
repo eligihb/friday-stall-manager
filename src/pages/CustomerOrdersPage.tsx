@@ -4,6 +4,7 @@ import { apiFetch } from '../lib/api';
 import { downloadCsv } from '../lib/csvExport';
 import { TableExportActions } from '../components/TableExportActions';
 import { formatOrderEntryDateTime, getOrderProgressMeta, isRecurringOrder } from '../lib/orderProgress';
+import { isBeforePreorderCutoff } from '../lib/orderCutoff';
 import { ensureInitialCloudHydration } from '../lib/supabaseSync';
 import { isProductActiveForPricingMode } from '../lib/storefrontConfig';
 import { filterUsersByNameOrPhone, getPhoneLast4 } from '../lib/whatsappParser';
@@ -2112,7 +2113,7 @@ export function CustomerOrdersPage() {
 
               {viewOrder.credit_discount > 0 && (
                 <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 font-bold tabular-nums">
-                  הנחת מנהל: -{formatILS(viewOrder.credit_discount)}
+                  {isBeforePreorderCutoff(viewOrder.friday_date, viewOrder.created_at) ? 'הנחה מכירה מוקדמת' : 'הנחה'}: -{formatILS(viewOrder.credit_discount)}
                   {(viewOrder.discount_percent ?? 0) > 0 ? ` (${viewOrder.discount_percent}%)` : ''}
                   {viewOrder.manager_discount_note ? ` · ${viewOrder.manager_discount_note}` : ''}
                 </div>
