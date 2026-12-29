@@ -2314,20 +2314,23 @@ export function UnifiedOrderFlow({
                           </div>
                         </div>
 
-                        {hasPackOption && primaryPackEntry ? (() => {
-                          const pv = primaryPackEntry.v;
-                          const pkPrice = getProductUnitPrice(pv.product);
+                        {(() => {
+                          const pv = hasPackOption && primaryPackEntry ? primaryPackEntry.v : null;
+                          const pkPrice = pv ? getProductUnitPrice(pv.product) : 0;
                           const isTray = Boolean(
-                            pv.isTray || pv.product.sale_format === 'tray' || /מגש/.test(pv.product.name)
+                            pv && (pv.isTray || pv.product.sale_format === 'tray' || /מגש/.test(pv.product.name))
                           );
-                          const availLine =
-                            pv.unitsPerPack > 1
+                          const availLine = pv
+                            ? pv.unitsPerPack > 1
                               ? `זמין ${isTray ? 'במגש' : 'במארז'} ${pv.unitsPerPack} יח'`
                               : isTray
                               ? 'זמין במגש'
-                              : 'זמין במארז';
+                              : 'זמין במארז'
+                            : '';
+
                           return (
-                            <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#F3E9DC]/70">
+                            <div className="flex items-center justify-between gap-1.5 pt-1.5 border-t border-[#F3E9DC]/70">
+                              {/* ימין: + יחידה קומפקטי */}
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -2335,56 +2338,57 @@ export function UnifiedOrderFlow({
                                   e.preventDefault();
                                   triggerQuickAddVariant(g, baseVar, e.currentTarget);
                                 }}
-                                className="min-h-[38px] px-2.5 rounded-xl bg-[#FFF7ED] hover:bg-amber-100 border border-[#C85A17]/40 text-[#9A3412] font-extrabold text-xs inline-flex items-center justify-center gap-1 shrink-0 active:scale-95"
+                                aria-label={`הוסף יחידה ${g.title}`}
+                                className="shrink-0 min-h-[44px] px-2.5 rounded-xl bg-white hover:bg-[#FFF7ED] border border-[#E8D5BE] text-[#9A3412] font-extrabold text-xs inline-flex items-center justify-center gap-1 whitespace-nowrap active:scale-95 shadow-2xs"
                               >
                                 <Plus className="w-3.5 h-3.5 shrink-0" />
                                 <span>יחידה</span>
                               </button>
 
-                              <div className="flex-1 min-w-0 text-center leading-tight">
-                                <div className="text-[11px] font-extrabold text-[#9A3412] truncate">
-                                  {availLine}
-                                </div>
-                                <div className="text-xs font-black text-[#C85A17] tabular-nums">
-                                  {formatCompactILS(pkPrice)}
-                                </div>
+                              {/* אמצע: כפתור כתום ישיר להוספת מארז/מגש (או ריק למוצר ללא מארז) */}
+                              <div className="flex-1 min-w-0">
+                                {pv && (
+                                  <button
+                                    type="button"
+                                    aria-label={isTray ? 'הוסף מגש לסל' : 'הוסף מארז לסל'}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      e.preventDefault();
+                                      triggerQuickAddVariant(g, pv, e.currentTarget);
+                                    }}
+                                    className="w-full min-h-[44px] px-2 py-1 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white flex flex-col items-center justify-center leading-tight shadow-sm active:scale-[0.98] transition-transform"
+                                  >
+                                    <span className="text-[11px] font-extrabold truncate max-w-full">
+                                      {availLine}
+                                    </span>
+                                    <span className="text-xs font-black tabular-nums">
+                                      {formatCompactILS(pkPrice)}
+                                    </span>
+                                  </button>
+                                )}
                               </div>
 
+                              {/* שמאל (קבוע בכל המוצרים): סוג כמות עם אייקון Pencil */}
                               <button
                                 type="button"
+                                aria-label="בחירת סוג וכמות"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   e.preventDefault();
-                                  openProductModal(g, primaryPackEntry.idx, e.currentTarget);
+                                  openProductModal(g, primaryPackEntry ? primaryPackEntry.idx : 0, e.currentTarget);
                                 }}
-                                className="min-h-[38px] px-2.5 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white font-black text-xs inline-flex items-center justify-center gap-1 shadow-sm shrink-0 active:scale-95"
+                                className="shrink-0 min-h-[44px] px-2 rounded-xl bg-[#FAF6F0] hover:bg-stone-200/70 border border-[#E8D5BE] text-slate-800 font-extrabold text-[11px] inline-flex items-center justify-center gap-1 active:scale-95"
                               >
-                                <PackagePlus className="w-3.5 h-3.5 shrink-0" />
-                                <span>{isTray ? '+ מגש' : '+ מארז'}</span>
+                                <Pencil className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                                <span className="leading-tight text-center">
+                                  סוג
+                                  <br />
+                                  כמות
+                                </span>
                               </button>
                             </div>
                           );
-                        })() : (
-                          <div className="flex justify-end pt-0.5">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                e.preventDefault();
-                                triggerQuickAddVariant(g, baseVar, e.currentTarget);
-                              }}
-                              aria-label={`הוסף יחידה ${g.title}`}
-                              className={`min-h-[38px] px-3 rounded-xl font-black text-xs inline-flex items-center justify-center gap-1 transition-all active:scale-95 ${
-                                totalGroupQty > 0
-                                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm tabular-nums'
-                                  : 'bg-[#FFF7ED] hover:bg-amber-100 border border-[#C85A17]/50 text-[#9A3412]'
-                              }`}
-                            >
-                              <Plus className="w-3.5 h-3.5 shrink-0" />
-                              <span>יחידה</span>
-                            </button>
-                          </div>
-                        )}
+                        })()}
                       </div>
                     );
                   })}
