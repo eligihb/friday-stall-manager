@@ -19,6 +19,7 @@ import {
   Minus,
   MoreHorizontal,
   PackagePlus,
+  Pencil,
   Phone,
   Plus,
   Search,
@@ -214,6 +215,116 @@ function computeDynamicSavingsPct(params: {
   return best > 0 ? best : 0;
 }
 
+type CartUnitKind = 'tray' | 'pack' | 'unit';
+
+function getProductUnitKind(p?: Pick<Product, 'name' | 'sale_format' | 'units_per_pack'> | null): CartUnitKind {
+  if (!p) return 'unit';
+  const nm = String(p.name || '');
+  if (p.sale_format === 'tray' || /מגש/.test(nm)) return 'tray';
+  if (p.sale_format === 'pack' || (Number(p.units_per_pack) || 1) > 1 || /מארז|שלישיה/.test(nm)) {
+    return 'pack';
+  }
+  return 'unit';
+}
+
+function formatUnitQtyLabel(kind: CartUnitKind, qty: number): string {
+  if (kind === 'pack') return qty === 1 ? '1 מארז' : `${qty} מארזים`;
+  if (kind === 'tray') return qty === 1 ? '1 מגש' : `${qty} מגשים`;
+  return `${qty} יח'`;
+}
+
+function formatCartUnitCounts(
+  counts: { packs: number; trays: number; units: number },
+  withInCartSuffix = true
+): string {
+  const parts: string[] = [];
+  if (counts.packs > 0) parts.push(formatUnitQtyLabel('pack', counts.packs));
+  if (counts.trays > 0) parts.push(formatUnitQtyLabel('tray', counts.trays));
+  if (counts.units > 0) parts.push(formatUnitQtyLabel('unit', counts.units));
+  if (parts.length === 0) return '';
+  if (!withInCartSuffix) return parts.join(' · ');
+  return parts.length === 1 ? `${parts[0]} בסל` : parts.join(' · ');
+}
+
+function launchFlyToCart(
+  sourceEl: HTMLElement | null,
+  targetEl: HTMLElement | null,
+  badgeText: string,
+  onArrive?: () => void
+): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    onArrive?.();
+    return;
+  }
+  const reducedMotion =
+    window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (reducedMotion || !sourceEl || !targetEl) {
+    onArrive?.();
+    return;
+  }
+  const srcRect = sourceEl.getBoundingClientRect();
+  const dstRect = targetEl.getBoundingClientRect();
+  if (!srcRect.width || !dstRect.width) {
+    onArrive?.();
+    return;
+  }
+
+  const startX = srcRect.left + srcRect.width / 2;
+  const startY = srcRect.top + srcRect.height / 2;
+  const endX = dstRect.left + dstRect.width / 2;
+  const endY = dstRect.top + dstRect.height / 2;
+  const midX = (startX + endX) / 2;
+  const midY = Math.min(startY, endY) - 48;
+
+  const dot = document.createElement('div');
+  dot.textContent = badgeText;
+  dot.setAttribute('aria-hidden', 'true');
+  dot.style.cssText = [
+    'position:fixed',
+    'left:0',
+    'top:0',
+    'z-index:9999',
+    'pointer-events:none',
+    'width:30px',
+    'height:30px',
+    'border-radius:9999px',
+    'background:#C85A17',
+    'color:#ffffff',
+    'font-size:11px',
+    'font-weight:900',
+    'display:flex',
+    'align-items:center',
+    'justify-content:center',
+    'box-shadow:0 6px 16px rgba(200,90,23,0.45)',
+    'will-change:transform,opacity',
+  ].join(';');
+  document.body.appendChild(dot);
+
+  let cleaned = false;
+  const finish = () => {
+    if (cleaned) return;
+    cleaned = true;
+    dot.remove();
+    onArrive?.();
+  };
+
+  if (typeof dot.animate === 'function') {
+    const anim = dot.animate(
+      [
+        { transform: `translate(${startX - 15}px, ${startY - 15}px) scale(1)`, opacity: 1 },
+        { transform: `translate(${midX - 15}px, ${midY - 15}px) scale(1.18)`, opacity: 0.96, offset: 0.5 },
+        { transform: `translate(${endX - 15}px, ${endY - 15}px) scale(0.45)`, opacity: 0.25 },
+      ],
+      { duration: 480, easing: 'cubic-bezier(0.22, 0.85, 0.32, 1)', fill: 'forwards' }
+    );
+    anim.onfinish = finish;
+    anim.oncancel = finish;
+    window.setTimeout(finish, 600);
+  } else {
+    finish();
+  }
+}
+
 function deriveFlavorOptions(p: AdminProduct | Product): string[] {
   const explicit = (p as AdminProduct).flavors;
   if (Array.isArray(explicit) && explicit.length > 0) return explicit;
@@ -368,7 +479,13 @@ export function UnifiedOrderFlow({
   const [paymentProofImage, setPaymentProofImage] = useState<string | null>(null);
   const [isEditingExistingPayment, setIsEditingExistingPayment] = useState(false);
   const [adminPaymentAmountInput, setAdminPaymentAmountInput] = useState('');
+  const [bitMethodLocked, setBitMethodLocked] = useState(false);
+  const [bitAmountEditing, setBitAmountEditing] = useState(false);
+  const [customerBitAmountInput, setCustomerBitAmountInput] = useState('');
   const adminAmountInputRef = useRef<HTMLInputElement | null>(null);
+  const cartIconRef = useRef<HTMLDivElement | null>(null);
+  const [cartPulse, setCartPulse] = useState(false);
+  const cartPulseTimerRef = useRef<number | null>(null);
   const [notes, setNotes] = useState('');
   const [copiedPhone, setCopiedPhone] = useState(false);
 
@@ -752,16 +869,59 @@ export function UnifiedOrderFlow({
         const prod = productById.get(pid);
         const unitPrice = prod ? getProductUnitPrice(prod) : frozenPrices[pid] || 0;
         const flavor = selectedFlavors[pid] || '';
+        const unitKind = getProductUnitKind(prod);
+        const baseProd = prod?.base_product_id ? productById.get(prod.base_product_id) : undefined;
+        const packQty = Math.max(1, Number(prod?.units_per_pack) || 1);
+        const regularUnitRef = (() => {
+          if (!prod || !isPreorderWindow || normalizedRole === 'supplier') return unitPrice;
+          const regDirect = Number(prod.customer_price) || 0;
+          const regFromBase =
+            packQty > 1 && baseProd ? (Number(baseProd.customer_price) || 0) * packQty : 0;
+          return Math.max(unitPrice, regDirect, regFromBase);
+        })();
+        const lineTotal = round2(unitPrice * qty);
+        const regularLineTotal = round2(regularUnitRef * qty);
+        const savingsILS = Math.max(0, round2(regularLineTotal - lineTotal));
+        const discountPct =
+          regularLineTotal > 0 && savingsILS > 0.005
+            ? Math.round((savingsILS / regularLineTotal) * 100)
+            : 0;
         return {
           product_id: pid,
           name: prod?.name || initialOrder?.items.find((i) => i.product_id === pid)?.product_name || `מוצר #${pid}`,
           qty,
+          unitKind,
           unitPrice,
-          lineTotal: round2(unitPrice * qty),
+          lineTotal,
+          regularLineTotal,
+          savingsILS,
+          discountPct,
           flavor,
         };
       });
-  }, [quantities, productById, getProductUnitPrice, frozenPrices, selectedFlavors, initialOrder]);
+  }, [quantities, productById, getProductUnitPrice, frozenPrices, selectedFlavors, initialOrder, isPreorderWindow, normalizedRole]);
+
+  const cartBreakdownCounts = useMemo(() => {
+    const counts = { packs: 0, trays: 0, units: 0 };
+    for (const it of selectedItems) {
+      if (it.unitKind === 'pack') counts.packs += it.qty;
+      else if (it.unitKind === 'tray') counts.trays += it.qty;
+      else counts.units += it.qty;
+    }
+    return counts;
+  }, [selectedItems]);
+
+  const earlyBirdOrderSavings = useMemo(() => {
+    if (!isPreorderWindow || normalizedRole === 'supplier') {
+      return { regularTotal: 0, savingsILS: 0, discountPct: 0 };
+    }
+    const regularTotal = round2(selectedItems.reduce((s, it) => s + it.regularLineTotal, 0));
+    const currentTotal = round2(selectedItems.reduce((s, it) => s + it.lineTotal, 0));
+    const savingsILS = Math.max(0, round2(regularTotal - currentTotal));
+    const discountPct =
+      regularTotal > 0 && savingsILS > 0.005 ? Math.round((savingsILS / regularTotal) * 100) : 0;
+    return { regularTotal, savingsILS, discountPct };
+  }, [selectedItems, isPreorderWindow, normalizedRole]);
 
   const totals = useMemo(() => {
     const units = selectedItems.reduce((s, it) => s + it.qty, 0);
@@ -812,6 +972,36 @@ export function UnifiedOrderFlow({
         : ''
       : '';
 
+  // סכום ביט אחיד בשלב 3 (נעול כברירת מחדל על totals.amount ונפתח בלחיצה על עיפרון; בלקוח — הצהרה בלבד לממתין לאישור)
+  const isBitActive = !payAtStall && prepayMethod === 'bit';
+  const isOtherMethodLockedByBit = isBitActive && bitMethodLocked && !isAdminPaymentLocked;
+  const activeBitAmountStr = effectiveIsAdmin
+    ? adminPaymentAmountInput !== ''
+      ? adminPaymentAmountInput
+      : String(totals.amount)
+    : customerBitAmountInput !== ''
+    ? customerBitAmountInput
+    : String(totals.amount);
+  const activeBitRawNum = activeBitAmountStr.trim() === '' ? 0 : Number(activeBitAmountStr);
+  const bitAmountInvalid = Number.isNaN(activeBitRawNum) || activeBitRawNum < 0;
+  const bitAmountExceeds = !bitAmountInvalid && totals.amount > 0 && activeBitRawNum > totals.amount + 0.005;
+  const bitPayNow = bitAmountInvalid ? 0 : round2(Math.min(totals.amount, activeBitRawNum));
+  const bitRemaining = Math.max(0, round2(totals.amount - bitPayNow));
+  const bitAmountError =
+    isBitActive && !isAdminPaymentLocked
+      ? bitAmountInvalid
+        ? 'יש להזין סכום תקין (0 ומעלה)'
+        : bitAmountExceeds
+        ? `לא ניתן להזין סכום גבוה מסך הכל ההזמנה (${formatILS(totals.amount)})`
+        : ''
+      : '';
+  const isBitPartialWarning =
+    isBitActive &&
+    !bitAmountInvalid &&
+    !bitAmountExceeds &&
+    totals.amount > 0 &&
+    bitPayNow < totals.amount - 0.005;
+
   const resetAdminPaymentToLedger = useCallback(() => {
     if (!editPaymentSummary) {
       setIsEditingExistingPayment(false);
@@ -852,15 +1042,32 @@ export function UnifiedOrderFlow({
     });
   };
 
+  const triggerCartPulse = useCallback(() => {
+    if (cartPulseTimerRef.current !== null) window.clearTimeout(cartPulseTimerRef.current);
+    setCartPulse(true);
+    cartPulseTimerRef.current = window.setTimeout(() => {
+      setCartPulse(false);
+      cartPulseTimerRef.current = null;
+    }, 280);
+  }, []);
+
   const triggerQuickAddVariant = (
     g: CustomerProductGroup,
-    targetVariant?: CustomerProductVariant
+    targetVariant?: CustomerProductVariant,
+    sourceEl?: HTMLElement | null
   ) => {
     const chosenVar = targetVariant || g.variants[0];
     if (!chosenVar) return;
     const prevSnapshot = { ...quantities };
     const pid = chosenVar.product.id;
     setProductQty(pid, (quantities[pid] || 0) + 1);
+    const kind = getProductUnitKind(chosenVar.product);
+    launchFlyToCart(
+      sourceEl || null,
+      cartIconRef.current,
+      kind === 'pack' || kind === 'tray' ? '📦' : '+1',
+      triggerCartPulse
+    );
     const price = getProductUnitPrice(chosenVar.product);
     const toastLabel =
       chosenVar.product.name && chosenVar.product.name !== g.title
@@ -908,9 +1115,16 @@ export function UnifiedOrderFlow({
       '━━━━━━━━━━━━',
       ...selectedItems.map(
         (it) =>
-          `• ${it.name}${it.flavor ? ` (${it.flavor})` : ''} · ${it.qty} × ${formatILS(it.unitPrice)} = ${formatILS(it.lineTotal)}`
+          `• ${it.name}${it.flavor ? ` (${it.flavor})` : ''} · ${formatUnitQtyLabel(it.unitKind, it.qty)} × ${formatILS(it.unitPrice)} = ${formatILS(it.lineTotal)}${
+            it.discountPct > 0 ? ` (הנחה מכירה מוקדמת: ${it.discountPct}%)` : ''
+          }`
       ),
       '━━━━━━━━━━━━',
+      ...(earlyBirdOrderSavings.discountPct > 0
+        ? [
+            `הנחה מכירה מוקדמת: ${earlyBirdOrderSavings.discountPct}% (חיסכון ${formatILS(earlyBirdOrderSavings.savingsILS)})`,
+          ]
+        : []),
       `הגדרת תשלום: ${pmLabel}`,
       `סך הכל להזמנה: *${formatILS(totals.amount)}*`,
       ...(notes.trim() ? [`הערות: ${notes.trim()}`] : []),
@@ -1129,13 +1343,15 @@ export function UnifiedOrderFlow({
       }
 
       if (normalizedRole === 'customer' && !payAtStall && savedOrderId) {
+        const declaredAmount =
+          prepayMethod === 'bit' && bitPayNow > 0 ? bitPayNow : totals.amount;
         await apiFetch(`/api/orders/${savedOrderId}/payment-proof`, {
           method: 'POST',
           body: JSON.stringify({
             payment_method: chosenPm,
             payment_proof_image: paymentProofImage || undefined,
             payment_reference: paymentReference.trim() || undefined,
-            amount: totals.amount,
+            amount: declaredAmount,
           }),
         }).catch(() => {});
       }
@@ -1265,6 +1481,9 @@ export function UnifiedOrderFlow({
     setManagerPaidAmount('');
     setAdminPaymentAmountInput('');
     setIsEditingExistingPayment(false);
+    setBitMethodLocked(false);
+    setBitAmountEditing(false);
+    setCustomerBitAmountInput('');
     setDiscountPercent('0');
     setFixedDiscount('0');
     setDeliveryFee('0');
@@ -1600,7 +1819,7 @@ export function UnifiedOrderFlow({
                     <Clock className="w-3.5 h-3.5 shrink-0" />
                     <span>
                       {isPreorderWindow
-                        ? 'מחיר מוקדם מוזל עד חמישי 00:00'
+                        ? `מחיר מוקדם מוזל עד ${bizConfig.earlyBirdCutoffLabel}`
                         : 'מחירון רגיל (חלון מכירה מוקדמת נסגר)'}
                     </span>
                   </div>
@@ -1609,25 +1828,74 @@ export function UnifiedOrderFlow({
 
               {/* פס סל חי למעלה (sticky בתוך main — ללא חפיפה עם הבר העליון) + טאבי קטגוריות + חיפוש 🔍 */}
               <div className="sticky top-0 z-10 bg-[#FAF6F0] pb-1.5 space-y-1.5 -mx-3 -mt-2 px-3 pt-2 border-b border-[#EFE3D2]/70">
-                {/* בר סל חי */}
-                <div className="bg-white rounded-xl border border-[#E8D5BE] px-2.5 py-1.5 flex items-center justify-between gap-2 shadow-sm">
-                  <button
-                    type="button"
+                {/* בר סל חי עם אייקון סל כחול גדול (והסכום בתוכו) + חץ פתיחה בולט */}
+                <div className="bg-white rounded-2xl border border-[#E8D5BE] px-2.5 py-1.5 flex items-center justify-between gap-2 shadow-sm">
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    aria-expanded={cartSummaryExpanded}
                     onClick={() => totals.units > 0 && setCartSummaryExpanded((v) => !v)}
-                    className="inline-flex items-center gap-1.5 text-xs font-black text-slate-900 tabular-nums min-w-0"
+                    onKeyDown={(e) => {
+                      if ((e.key === 'Enter' || e.key === ' ') && totals.units > 0) {
+                        e.preventDefault();
+                        setCartSummaryExpanded((v) => !v);
+                      }
+                    }}
+                    className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer select-none"
                   >
-                    <ShoppingBag className="w-4 h-4 text-[#C85A17] shrink-0" />
-                    <span className="truncate">
-                      {totals.units} פריטים · {formatCompactILS(totals.amount)}
-                    </span>
-                    {totals.units > 0 && (
-                      <ChevronDown
-                        className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
-                          cartSummaryExpanded ? 'rotate-180' : ''
+                    {/* אייקון סל קניות כחול גדול ובולט עם הסכום הכספי בתוכו */}
+                    <div
+                      ref={cartIconRef}
+                      className={`relative w-[56px] h-[44px] shrink-0 flex items-center justify-center transition-transform duration-200 ${
+                        cartPulse ? 'scale-110' : 'scale-100'
+                      }`}
+                    >
+                      <svg
+                        viewBox="0 0 64 48"
+                        className="w-full h-full drop-shadow-xs"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M5 7h8l5.5 24.5a3 3 0 0 0 2.9 2.3H51a3 3 0 0 0 2.9-2.2L58.5 14H15"
+                          fill="#2563EB"
+                          stroke="#1D4ED8"
+                          strokeWidth="3.2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                        <circle cx="24" cy="41.5" r="3.6" fill="#1E40AF" />
+                        <circle cx="48" cy="41.5" r="3.6" fill="#1E40AF" />
+                      </svg>
+                      <span
+                        className={`absolute inset-x-0 top-[11px] pr-2 text-center font-black text-white tabular-nums leading-none drop-shadow-xs ${
+                          totals.amount >= 1000 ? 'text-[10px]' : 'text-[12px]'
                         }`}
-                      />
-                    )}
-                  </button>
+                      >
+                        {formatCompactILS(totals.amount)}
+                      </span>
+                    </div>
+
+                    <div className="min-w-0 flex items-center gap-1.5 flex-1">
+                      <span className="text-xs font-black text-slate-900 truncate tabular-nums">
+                        {totals.units > 0
+                          ? formatCartUnitCounts(cartBreakdownCounts, false)
+                          : 'הסל ריק'}
+                      </span>
+                      {totals.units > 0 && (
+                        <span
+                          aria-label={cartSummaryExpanded ? 'סגור פירוט סל' : 'פתח פירוט סל'}
+                          className="min-w-[34px] min-h-[34px] rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-800 inline-flex items-center justify-center shrink-0 transition-colors"
+                        >
+                          <ChevronDown
+                            className={`w-5 h-5 stroke-[2.5] transition-transform duration-200 ${
+                              cartSummaryExpanded ? 'rotate-180' : ''
+                            }`}
+                          />
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
                   <button
                     type="button"
                     disabled={totals.units === 0}
@@ -1636,20 +1904,20 @@ export function UnifiedOrderFlow({
                       setCartSummaryExpanded(false);
                       setStep(3);
                     }}
-                    className="h-8 px-3 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-40 text-white text-xs font-extrabold inline-flex items-center gap-1 shrink-0"
+                    className="h-9 px-3 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-40 text-white text-xs font-extrabold inline-flex items-center gap-1 shrink-0 shadow-xs"
                   >
                     <Check className="w-3.5 h-3.5" />
                     <span>המשך</span>
                   </button>
                 </div>
 
-                {/* פירוט סל נפתח במהירות בלחיצה על הספירה */}
+                {/* פירוט סל נפתח במהירות בלחיצה על הסל או על החץ */}
                 {cartSummaryExpanded && selectedItems.length > 0 && (
-                  <div className="bg-white rounded-xl border border-emerald-200 p-2 space-y-1.5 shadow-sm max-h-40 overflow-y-auto">
+                  <div className="bg-white rounded-xl border border-blue-200 p-2 space-y-1.5 shadow-sm max-h-44 overflow-y-auto">
                     {selectedItems.map((it) => (
                       <div key={it.product_id} className="flex items-center justify-between gap-2 text-xs">
                         <span className="font-bold text-slate-800 truncate">
-                          {it.qty}× {it.name}
+                          {formatUnitQtyLabel(it.unitKind, it.qty)} · {it.name}
                           {it.flavor ? ` (${it.flavor})` : ''}
                         </span>
                         <div className="flex items-center gap-1 shrink-0">
@@ -1823,7 +2091,7 @@ export function UnifiedOrderFlow({
                                 )}
                                 {packQty > 0 && (
                                   <span className="px-1.5 py-0.5 rounded-full bg-[#C85A17] text-white text-[10px] font-black shrink-0 tabular-nums">
-                                    {packQty} בסל
+                                    {formatUnitQtyLabel(isTray ? 'tray' : 'pack', packQty)} בסל
                                   </span>
                                 )}
                               </div>
@@ -1855,7 +2123,7 @@ export function UnifiedOrderFlow({
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                triggerQuickAddVariant(g, v);
+                                triggerQuickAddVariant(g, v, e.currentTarget);
                               }}
                               className="min-h-[38px] px-2.5 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white font-black text-xs inline-flex items-center justify-center gap-1 shadow-sm active:scale-95"
                             >
@@ -1979,11 +2247,22 @@ export function UnifiedOrderFlow({
                                   במלאי
                                 </span>
                               )}
-                              {totalGroupQty > 0 && (
-                                <span className="px-1.5 py-0.5 rounded-full bg-[#C85A17] text-white text-[10px] font-black shrink-0 tabular-nums">
-                                  {totalGroupQty} בסל
-                                </span>
-                              )}
+                              {totalGroupQty > 0 && (() => {
+                                const grpCounts = { packs: 0, trays: 0, units: 0 };
+                                for (const gv of g.variants) {
+                                  const qv = quantities[gv.product.id] || 0;
+                                  if (qv <= 0) continue;
+                                  const k = getProductUnitKind(gv.product);
+                                  if (k === 'pack') grpCounts.packs += qv;
+                                  else if (k === 'tray') grpCounts.trays += qv;
+                                  else grpCounts.units += qv;
+                                }
+                                return (
+                                  <span className="px-1.5 py-0.5 rounded-full bg-[#C85A17] text-white text-[10px] font-black shrink-0 tabular-nums">
+                                    {formatCartUnitCounts(grpCounts, true)}
+                                  </span>
+                                );
+                              })()}
                             </div>
                             <div className="flex flex-wrap items-center gap-1">
                               {packBadgeText ? (
@@ -2023,7 +2302,7 @@ export function UnifiedOrderFlow({
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                triggerQuickAddVariant(g, baseVar);
+                                triggerQuickAddVariant(g, baseVar, e.currentTarget);
                               }}
                               className="min-h-[38px] px-2 rounded-xl bg-[#FFF7ED] hover:bg-amber-100 border border-[#C85A17]/40 text-[#9A3412] font-extrabold text-xs inline-flex items-center justify-center gap-1 active:scale-95"
                             >
@@ -2048,7 +2327,7 @@ export function UnifiedOrderFlow({
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                triggerQuickAddVariant(g, baseVar);
+                                triggerQuickAddVariant(g, baseVar, e.currentTarget);
                               }}
                               aria-label={`הוסף יחידה ${g.title}`}
                               className={`min-h-[38px] px-3 rounded-xl font-black text-xs inline-flex items-center justify-center gap-1 transition-all active:scale-95 ${
@@ -2210,15 +2489,23 @@ export function UnifiedOrderFlow({
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
-                      disabled={isAdminPaymentLocked}
-                      onClick={() => setPayAtStall(true)}
-                      className={`h-11 px-2 rounded-xl border-2 text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all disabled:opacity-55 disabled:cursor-not-allowed ${
+                      disabled={isAdminPaymentLocked || isOtherMethodLockedByBit}
+                      onClick={() => {
+                        setPayAtStall(true);
+                        setBitMethodLocked(false);
+                        setBitAmountEditing(false);
+                      }}
+                      className={`h-11 px-2 rounded-xl border-2 text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all disabled:opacity-45 disabled:cursor-not-allowed ${
                         payAtStall
                           ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
                           : 'bg-[#FAF6F0] border-[#E8D5BE] text-slate-700'
                       }`}
                     >
-                      <Store className="w-4 h-4 shrink-0" />
+                      {isOtherMethodLockedByBit ? (
+                        <Lock className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <Store className="w-4 h-4 shrink-0" />
+                      )}
                       <span>תשלום בדוכן</span>
                     </button>
                     <button
@@ -2226,8 +2513,16 @@ export function UnifiedOrderFlow({
                       disabled={isAdminPaymentLocked}
                       onClick={() => {
                         setPayAtStall(false);
-                        if (effectiveIsAdmin && prepayMethod === 'bit' && totals.amount > 0 && !adminPaymentAmountInput) {
-                          setAdminPaymentAmountInput(String(totals.amount));
+                        if (prepayMethod === 'bit') {
+                          setBitMethodLocked(true);
+                          setBitAmountEditing(false);
+                          if (totals.amount > 0) {
+                            if (effectiveIsAdmin && !adminPaymentAmountInput) {
+                              setAdminPaymentAmountInput(String(totals.amount));
+                            } else if (!effectiveIsAdmin && !customerBitAmountInput) {
+                              setCustomerBitAmountInput(String(totals.amount));
+                            }
+                          }
                         }
                       }}
                       className={`h-11 px-2 rounded-xl border-2 text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all disabled:opacity-55 disabled:cursor-not-allowed ${
@@ -2247,6 +2542,8 @@ export function UnifiedOrderFlow({
                       <div className="grid grid-cols-4 gap-1.5">
                         {CUSTOMER_PREPAY_OPTIONS.map((opt) => {
                           const isSel = prepayMethod === opt.key;
+                          const lockedThisOpt =
+                            isAdminPaymentLocked || (isOtherMethodLockedByBit && opt.key !== 'bit');
                           const Icon =
                             opt.key === 'bit'
                               ? Wallet
@@ -2259,28 +2556,146 @@ export function UnifiedOrderFlow({
                             <button
                               key={opt.key}
                               type="button"
-                              disabled={isAdminPaymentLocked}
+                              disabled={lockedThisOpt}
                               onClick={() => {
                                 setPrepayMethod(opt.key);
-                                if (effectiveIsAdmin && opt.key === 'bit' && totals.amount > 0) {
-                                  setAdminPaymentAmountInput(String(totals.amount));
+                                if (opt.key === 'bit') {
+                                  setBitMethodLocked(true);
+                                  setBitAmountEditing(false);
+                                  if (totals.amount > 0) {
+                                    if (effectiveIsAdmin) {
+                                      setAdminPaymentAmountInput(String(totals.amount));
+                                    } else {
+                                      setCustomerBitAmountInput(String(totals.amount));
+                                    }
+                                  }
+                                } else {
+                                  setBitMethodLocked(false);
+                                  setBitAmountEditing(false);
                                 }
                               }}
-                              className={`py-2 px-1 rounded-xl border text-[11px] font-extrabold flex flex-col items-center gap-1 transition-colors disabled:opacity-55 disabled:cursor-not-allowed ${
+                              className={`py-2 px-1 rounded-xl border text-[11px] font-extrabold flex flex-col items-center gap-1 transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
                                 isSel
                                   ? 'bg-[#FFF7ED] border-[#C85A17] text-[#9A3412]'
                                   : 'bg-[#FAF6F0] border-[#E8D5BE] text-slate-700'
                               }`}
                             >
-                              <Icon className="w-4 h-4" />
+                              {lockedThisOpt && !isSel ? (
+                                <Lock className="w-3.5 h-3.5 text-slate-400" />
+                              ) : (
+                                <Icon className="w-4 h-4" />
+                              )}
                               <span>{opt.label}</span>
                             </button>
                           );
                         })}
                       </div>
 
-                      {/* שדה סכום ששולם (₪) למנהל בלבד — עם מילוי אוטומטי בביט, כפתור "סכום חלקי" ותקרה קשיחה <= totals.amount */}
-                      {effectiveIsAdmin && orderType !== 'charity' && (
+                      {/* כפתור יזום לפתיחת נעילת אמצעי התשלום כשנבחר ביט */}
+                      {isOtherMethodLockedByBit && (
+                        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-sky-50 border border-sky-200 text-[11px]">
+                          <span className="font-extrabold text-sky-950 inline-flex items-center gap-1">
+                            <Lock className="w-3 h-3 text-sky-700" />
+                            <span>אמצעי התשלום נעול על ביט</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setBitMethodLocked(false)}
+                            className="px-2 py-0.5 rounded-lg bg-white hover:bg-sky-100 border border-sky-300 text-sky-900 font-black"
+                          >
+                            החלף אמצעי תשלום
+                          </button>
+                        </div>
+                      )}
+
+                      {/* שורת סכום לתשלום אוטומטית בביט (נעולה כברירת מחדל + כפתור עיפרון + אזהרת תשלום חלקי) */}
+                      {prepayMethod === 'bit' && orderType !== 'charity' && (
+                        <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="text-xs font-extrabold text-slate-700">
+                              סכום לתשלום (₪):
+                            </label>
+                            {!isAdminPaymentLocked && (
+                              <div className="flex items-center gap-1.5">
+                                {bitAmountEditing ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (effectiveIsAdmin) {
+                                        setAdminPaymentAmountInput(String(totals.amount));
+                                      } else {
+                                        setCustomerBitAmountInput(String(totals.amount));
+                                      }
+                                      setBitAmountEditing(false);
+                                      setError('');
+                                    }}
+                                    className="px-2 py-0.5 rounded-lg bg-white border border-slate-300 text-slate-700 text-[11px] font-extrabold hover:bg-slate-50"
+                                  >
+                                    סכום מלא
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    aria-label="ערוך סכום לתשלום"
+                                    title="ערוך סכום לתשלום"
+                                    onClick={() => {
+                                      setBitAmountEditing(true);
+                                      window.setTimeout(() => {
+                                        adminAmountInputRef.current?.focus();
+                                        adminAmountInputRef.current?.select();
+                                      }, 20);
+                                    }}
+                                    className="w-8 h-8 rounded-lg bg-white hover:bg-[#FFF7ED] border border-[#C85A17]/50 text-[#9A3412] inline-flex items-center justify-center shadow-xs"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                          <input
+                            ref={adminAmountInputRef}
+                            type="number"
+                            inputMode="decimal"
+                            step="0.5"
+                            min="0"
+                            max={totals.amount}
+                            dir="ltr"
+                            readOnly={!bitAmountEditing || isAdminPaymentLocked}
+                            disabled={!bitAmountEditing || isAdminPaymentLocked}
+                            value={activeBitAmountStr}
+                            onChange={(e) => {
+                              if (effectiveIsAdmin) {
+                                setAdminPaymentAmountInput(e.target.value);
+                              } else {
+                                setCustomerBitAmountInput(e.target.value);
+                              }
+                              setError('');
+                            }}
+                            className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-white disabled:bg-slate-100 disabled:text-slate-700 text-left tabular-nums font-black text-sm"
+                          />
+                          {bitAmountError && (
+                            <div className="p-2 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-extrabold flex items-center gap-1.5">
+                              <AlertTriangle className="w-4 h-4 shrink-0" />
+                              <span>{bitAmountError}</span>
+                            </div>
+                          )}
+                          {isBitPartialWarning && (
+                            <div className="p-2.5 rounded-xl bg-amber-100 border-2 border-amber-400 text-amber-950 text-xs space-y-0.5 tabular-nums">
+                              <div className="font-black text-red-800 inline-flex items-center gap-1">
+                                <AlertTriangle className="w-4 h-4 shrink-0" />
+                                <span>אזהרה: תשלום חלקי</span>
+                              </div>
+                              <div className="font-extrabold">
+                                ישולם כעת: {formatILS(bitPayNow)} · יישאר לתשלום: {formatILS(bitRemaining)}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* שדה סכום ששולם (₪) למנהל בשיטות שאינן ביט */}
+                      {effectiveIsAdmin && orderType !== 'charity' && prepayMethod !== 'bit' && (
                         <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] space-y-2">
                           <div className="flex items-center justify-between gap-2">
                             <label className="text-xs font-extrabold text-slate-700">
@@ -2480,24 +2895,41 @@ export function UnifiedOrderFlow({
                     </span>
                   </div>
 
-                  {/* פירוט מוצרים מלא */}
+                  {/* פירוט מוצרים מלא + אחוזי הנחה במכירה מוקדמת */}
                   <div className="pt-2 border-t border-[#F3E9DC] space-y-1.5">
-                    <div className="font-extrabold text-slate-700">פירוט מוצרים ({totals.units} יח׳):</div>
+                    <div className="font-extrabold text-slate-700">
+                      פירוט מוצרים ({formatCartUnitCounts(cartBreakdownCounts, false)}):
+                    </div>
                     {selectedItems.map((it) => (
                       <div
                         key={it.product_id}
-                        className="flex items-center justify-between gap-2 text-[11px] bg-[#FAF6F0] rounded-xl px-2.5 py-1.5 tabular-nums"
+                        className="bg-[#FAF6F0] rounded-xl px-2.5 py-1.5 space-y-0.5 tabular-nums"
                       >
-                        <span className="font-bold text-slate-900 truncate">
-                          {it.name}
-                          {it.flavor ? ` (${it.flavor})` : ''} · {it.qty} × {formatILS(it.unitPrice)}
-                        </span>
-                        <span className="font-black text-slate-900 shrink-0">
-                          = {formatILS(it.lineTotal)}
-                        </span>
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="font-bold text-slate-900 truncate">
+                            {it.name}
+                            {it.flavor ? ` (${it.flavor})` : ''} · {formatUnitQtyLabel(it.unitKind, it.qty)} ×{' '}
+                            {formatILS(it.unitPrice)}
+                          </span>
+                          <span className="font-black text-slate-900 shrink-0">
+                            = {formatILS(it.lineTotal)}
+                          </span>
+                        </div>
+                        {it.discountPct > 0 && (
+                          <div className="text-[10px] font-extrabold text-emerald-800">
+                            הנחה מכירה מוקדמת: {it.discountPct}%
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>
+
+                  {earlyBirdOrderSavings.discountPct > 0 && (
+                    <div className="p-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-extrabold flex items-center justify-between gap-2 tabular-nums">
+                      <span>הנחה מכירה מוקדמת: {earlyBirdOrderSavings.discountPct}%</span>
+                      <span>חיסכון {formatILS(earlyBirdOrderSavings.savingsILS)}</span>
+                    </div>
+                  )}
 
                   <div className="pt-2 border-t border-[#F3E9DC] flex justify-between gap-2">
                     <span className="text-slate-500 font-bold">הגדרת תשלום:</span>
@@ -2697,7 +3129,7 @@ export function UnifiedOrderFlow({
               normalizedRole === 'admin' ? (
                 <button
                   type="button"
-                  disabled={saving || selectedItems.length === 0 || Boolean(adminPaymentError)}
+                  disabled={saving || selectedItems.length === 0 || Boolean(adminPaymentError) || Boolean(bitAmountError)}
                   onClick={() => handleTriggerSubmit(false)}
                   className="w-full h-11 rounded-2xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-45 text-white text-sm font-black inline-flex items-center justify-center gap-1.5"
                 >
@@ -2707,7 +3139,7 @@ export function UnifiedOrderFlow({
               ) : (
                 <button
                   type="button"
-                  disabled={selectedItems.length === 0}
+                  disabled={selectedItems.length === 0 || Boolean(bitAmountError)}
                   onClick={() => {
                     setError('');
                     setStep(4);
@@ -2917,7 +3349,20 @@ export function UnifiedOrderFlow({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setModalGroupKey(null)}
+                  onClick={(e) => {
+                    const prevTotal = Object.values(modalSnapshotQty).reduce((s, n) => s + (n || 0), 0);
+                    const nextTotal = Object.values(quantities).reduce((s, n) => s + (n || 0), 0);
+                    if (nextTotal > prevTotal) {
+                      const kind = getProductUnitKind(activeVar.product);
+                      launchFlyToCart(
+                        e.currentTarget,
+                        cartIconRef.current,
+                        kind === 'pack' || kind === 'tray' ? '📦' : '+1',
+                        triggerCartPulse
+                      );
+                    }
+                    setModalGroupKey(null);
+                  }}
                   className="h-11 rounded-2xl bg-[#231A14] text-white text-xs font-black inline-flex items-center justify-center gap-1"
                 >
                   <Check className="w-4 h-4" />
