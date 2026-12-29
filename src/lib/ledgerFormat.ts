@@ -24,6 +24,12 @@ export function formatISOToDDMMYYYY(iso?: string | null): string {
   return `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(0, 4)}`;
 }
 
+export function formatISOToDDMMYY(iso?: string | null): string {
+  const s = String(iso || '').trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return 'לא צוין';
+  return `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(2, 4)}`;
+}
+
 export function formatOrderFridayContext(orderId: number, fridayDate?: string | null): string {
   const d = formatISOToDDMMYYYY(fridayDate);
   return d !== 'לא צוין'
@@ -47,6 +53,12 @@ export interface FormattedLedgerRow {
   paymentDateDisplay: string;
   /** 6. שיוך להזמנה / מקדמה / '—' */
   allocationLabel: string;
+  /** סוג רצועת שורה 3 לצבעוניות מובחנת */
+  allocationKind: 'order' | 'advance' | 'expense';
+  /** טקסט רצועת שורה 3 */
+  allocationStripLabel: string;
+  /** האם ניתן לערוך תשלום ושיוך להזמנה */
+  isEditableCustomerPayment: boolean;
 }
 
 export function formatLedgerRow6Fields(
@@ -98,26 +110,46 @@ export function formatLedgerRow6Fields(
   const paymentDateDisplay = formatISOToDDMMYYYY(rawPayDate);
 
   let allocationLabel = '—';
+  let allocationKind: 'order' | 'advance' | 'expense' = 'expense';
+  let allocationStripLabel = '—';
+
   if (linkedOrderId != null) {
+    allocationKind = 'order';
     const linkedOrder = ctx.ordersById?.get(linkedOrderId);
     if (linkedOrder) {
       const friDisp = formatISOToDDMMYYYY(linkedOrder.friday_date);
+      const friShort = formatISOToDDMMYY(linkedOrder.friday_date);
       allocationLabel =
         friDisp !== 'לא צוין'
           ? `הזמנה #${linkedOrderId} · שישי ${friDisp}`
           : `הזמנה #${linkedOrderId}`;
+      allocationStripLabel =
+        friShort !== 'לא צוין'
+          ? `משויך להזמנה #${linkedOrderId} (שישי ${friShort})`
+          : `משויך להזמנה #${linkedOrderId}`;
     } else if (ctx.ordersById && ctx.ordersById.size > 0) {
       allocationLabel = `הזמנה #${linkedOrderId} (הוסרה)`;
+      allocationStripLabel = `משויך להזמנה #${linkedOrderId} (הוסרה)`;
     } else if (tx.friday_date) {
       allocationLabel = `הזמנה #${linkedOrderId} · שישי ${formatISOToDDMMYYYY(tx.friday_date)}`;
+      allocationStripLabel = `משויך להזמנה #${linkedOrderId} (שישי ${formatISOToDDMMYY(tx.friday_date)})`;
     } else {
       allocationLabel = `הזמנה #${linkedOrderId}`;
+      allocationStripLabel = `משויך להזמנה #${linkedOrderId}`;
     }
   } else if (tx.type === 'income' && tx.user_id != null) {
+    allocationKind = 'advance';
     allocationLabel = 'מקדמה';
+    allocationStripLabel = 'מקדמה · ללא שיוך להזמנה';
   } else if (tx.type === 'expense') {
-    allocationLabel = tx.category ? String(tx.category) : '—';
+    allocationKind = 'expense';
+    const cleanExpDesc = String(tx.category || tx.notes || 'הוצאה').trim();
+    allocationLabel = cleanExpDesc;
+    allocationStripLabel = cleanExpDesc;
   }
+
+  const isEditableCustomerPayment =
+    tx.type === 'income' && tx.user_id != null && tx.status !== 'refunded';
 
   return {
     customerNumberLabel,
@@ -129,5 +161,8 @@ export function formatLedgerRow6Fields(
     sideLabel,
     paymentDateDisplay,
     allocationLabel,
+    allocationKind,
+    allocationStripLabel,
+    isEditableCustomerPayment,
   };
 }

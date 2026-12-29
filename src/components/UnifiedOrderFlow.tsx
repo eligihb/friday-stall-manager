@@ -114,6 +114,10 @@ export interface UnifiedOrderFlowProps {
   targetSupplierId?: number;
   onOrderSaved?: (savedOrderId?: number) => void;
   onViewOrder?: (orderId: number) => void;
+  /** מצב מוטמע במסך הבית לאורחים (מחליף את PublicStorefront / DigitalMenuPage הישנים) */
+  embedded?: boolean;
+  /** כפתור "כניסת ספקים / ניהול" בבר העליון במצב אורח */
+  onOpenStaffLogin?: () => void;
 }
 
 type CategoryTabKey = Exclude<CustomerMenuCategory, 'all'>;
@@ -373,6 +377,8 @@ export function UnifiedOrderFlow({
   targetSupplierId,
   onOrderSaved,
   onViewOrder,
+  embedded = false,
+  onOpenStaffLogin,
 }: UnifiedOrderFlowProps) {
   const { fridayDate: contextFriday, triggerRefresh } = useFriday();
   const { user: currentUser, realUser } = useAuth();
@@ -1568,18 +1574,25 @@ export function UnifiedOrderFlow({
 
   const currentIdx = Math.max(0, visibleSteps.findIndex((s) => s.id === step));
   const progressPct = Math.round(((currentIdx + 1) / Math.max(1, visibleSteps.length)) * 100);
-  const isGuestStep1Compact = normalizedRole === 'customer' && !isRegisteredCustomer && step === 1;
+  const isGuestStep1Compact =
+    !embedded && normalizedRole === 'customer' && !isRegisteredCustomer && step === 1;
 
   return (
     <div
       dir="rtl"
-      className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-0 sm:p-4 overflow-hidden animate-fade-in"
+      className={
+        embedded
+          ? 'min-h-[100dvh] w-full bg-[#FAF6F0] flex flex-col'
+          : 'fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-0 sm:p-4 overflow-hidden animate-fade-in'
+      }
     >
       <div
-        className={`w-full bg-[#FAF6F0] overflow-hidden flex flex-col shadow-2xl ${
-          isGuestStep1Compact
-            ? 'max-w-sm mx-3 rounded-3xl border border-[#E8D5BE] h-auto max-h-[85dvh]'
-            : 'max-w-2xl rounded-none sm:rounded-3xl border-0 sm:border sm:border-[#E8D5BE] h-[100dvh] sm:h-[92dvh]'
+        className={`w-full bg-[#FAF6F0] overflow-hidden flex flex-col ${
+          embedded
+            ? 'max-w-2xl mx-auto flex-1 min-h-[100dvh] sm:min-h-[100dvh] sm:border-x sm:border-[#E8D5BE] shadow-sm'
+            : isGuestStep1Compact
+            ? 'max-w-sm mx-3 rounded-3xl border border-[#E8D5BE] h-auto max-h-[85dvh] shadow-2xl'
+            : 'max-w-2xl rounded-none sm:rounded-3xl border-0 sm:border sm:border-[#E8D5BE] h-[100dvh] sm:h-[92dvh] shadow-2xl'
         }`}
       >
         {/* ================= בר עליון נגיש: שורה 1 (% + ⚙ + × יציאה), שורה 2 (גריד שלבים מלא ללא חיתוך ב-360px) ================= */}
@@ -1613,14 +1626,25 @@ export function UnifiedOrderFlow({
                   <Settings className="w-4 h-4" />
                 </button>
               )}
-              <button
-                type="button"
-                onClick={onClose}
-                className="h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-extrabold inline-flex items-center gap-1 shrink-0"
-              >
-                <X className="w-3.5 h-3.5" />
-                <span>יציאה</span>
-              </button>
+              {embedded && onOpenStaffLogin ? (
+                <button
+                  type="button"
+                  onClick={onOpenStaffLogin}
+                  className="h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                >
+                  <UserIcon className="w-3.5 h-3.5 shrink-0" />
+                  <span>כניסת ספקים / ניהול</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={embedded ? startFreshNewOrder : onClose}
+                  className="h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-extrabold inline-flex items-center gap-1 shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>יציאה</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -3234,7 +3258,7 @@ export function UnifiedOrderFlow({
                 </button>
                 <button
                   type="button"
-                  onClick={onClose}
+                  onClick={embedded ? startFreshNewOrder : onClose}
                   className="h-11 rounded-2xl bg-[#231A14] hover:bg-slate-800 text-white text-xs font-black inline-flex items-center justify-center gap-1"
                 >
                   {normalizedRole === 'admin' ? (

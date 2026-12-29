@@ -19,6 +19,8 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatLedgerRow6Fields } from '../lib/ledgerFormat';
+import { LedgerPaymentEditModal } from '../components/LedgerPaymentEditModal';
+import { Pencil } from 'lucide-react';
 import {
   formatFridayLabel,
   formatHebrewDate,
@@ -197,6 +199,7 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
 
   // אישור מחיקת תנועה / הוצאה קבועה ללא window.confirm
   const [deleteTxId, setDeleteTxId] = useState<number | null>(null);
+  const [editingPaymentTx, setEditingPaymentTx] = useState<Transaction | null>(null);
   const [deleteFixedId, setDeleteFixedId] = useState<number | null>(null);
   const [bakeryLedgerOpen, setBakeryLedgerOpen] = useState(false);
   const [expensesLedgerOpen, setExpensesLedgerOpen] = useState(false);
@@ -1577,7 +1580,23 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
                                 <span dir="ltr" className="inline-block">{row.paymentDateDisplay}</span>
                               </td>
                               <td className="py-2.5 px-2 text-slate-700 font-semibold">
-                                {row.allocationLabel}
+                                {row.isEditableCustomerPayment ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingPaymentTx(t)}
+                                    className={`px-2 py-1 rounded-lg border text-[11px] font-extrabold text-right transition-colors ${
+                                      row.allocationKind === 'order'
+                                        ? 'bg-indigo-50 hover:bg-indigo-100 border-indigo-200 text-indigo-900'
+                                        : 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-950'
+                                    }`}
+                                  >
+                                    {row.allocationStripLabel}
+                                  </button>
+                                ) : (
+                                  <span className="px-2 py-1 rounded-lg bg-slate-50 border border-slate-200 text-[11px] font-bold text-slate-700 inline-block">
+                                    {row.allocationStripLabel}
+                                  </span>
+                                )}
                               </td>
                               <td className="py-2.5 px-2 whitespace-nowrap">
                                 <div className="flex items-center justify-end gap-1">
@@ -1615,11 +1634,22 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
                                       ✓ שולם
                                     </button>
                                   )}
+                                  {row.isEditableCustomerPayment && (
+                                    <button
+                                      type="button"
+                                      aria-label="ערוך תשלום ושיוך להזמנה"
+                                      title="ערוך תשלום ושיוך להזמנה"
+                                      onClick={() => setEditingPaymentTx(t)}
+                                      className="min-w-[32px] min-h-[32px] rounded-lg hover:bg-indigo-50 text-indigo-700 inline-flex items-center justify-center"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
                                   {t.type === 'expense' && (
                                     <button
                                       type="button"
                                       onClick={() => openExpenseModal('weekly', t)}
-                                      className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500"
+                                      className="min-w-[32px] min-h-[32px] rounded-lg hover:bg-slate-100 text-slate-500 inline-flex items-center justify-center"
                                       title="ערוך"
                                     >
                                       <Edit3 className="w-3.5 h-3.5" />
@@ -1628,7 +1658,7 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
                                   <button
                                     type="button"
                                     onClick={() => setDeleteTxId(t.id)}
-                                    className="p-1.5 rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-600"
+                                    className="min-w-[32px] min-h-[32px] rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-600 inline-flex items-center justify-center"
                                     title="מחק"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
@@ -1694,17 +1724,15 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
                             </div>
                           </div>
 
-                          {/* שורה 2: תאריך תשלום בפועל + שיוך להזמנה/מקדמה + אייקוני פעולה */}
+                          {/* שורה 2: תאריך תשלום בפועל בלבד (נקי — ללא תאריך השישי של ההזמנה) + אייקוני עריכה ומחיקה */}
                           <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
-                            <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
+                            <div className="min-w-0 flex items-center gap-1.5">
                               <span>
                                 תאריך תשלום:{' '}
                                 <strong dir="ltr" className="inline-block text-slate-800 tabular-nums">
                                   {row.paymentDateDisplay}
                                 </strong>
                               </span>
-                              <span>·</span>
-                              <span className="font-bold text-slate-700 truncate">{row.allocationLabel}</span>
                               <PaymentProofViewerButton proofImage={t.payment_proof_image} reference={t.reference} />
                             </div>
                             <div className="flex items-center gap-1 shrink-0">
@@ -1729,11 +1757,22 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
                                   ✓ שולם
                                 </button>
                               )}
+                              {row.isEditableCustomerPayment && (
+                                <button
+                                  type="button"
+                                  aria-label="ערוך תשלום ושיוך להזמנה"
+                                  title="ערוך תשלום ושיוך להזמנה"
+                                  onClick={() => setEditingPaymentTx(t)}
+                                  className="min-w-[32px] min-h-[32px] rounded-lg hover:bg-indigo-50 text-indigo-700 inline-flex items-center justify-center"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                               {t.type === 'expense' && (
                                 <button
                                   type="button"
                                   onClick={() => openExpenseModal('weekly', t)}
-                                  className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500"
+                                  className="min-w-[32px] min-h-[32px] rounded-lg hover:bg-slate-100 text-slate-500 inline-flex items-center justify-center"
                                   title="ערוך"
                                 >
                                   <Edit3 className="w-3.5 h-3.5" />
@@ -1742,13 +1781,32 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
                               <button
                                 type="button"
                                 onClick={() => setDeleteTxId(t.id)}
-                                className="p-1.5 rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-600"
+                                className="min-w-[32px] min-h-[32px] rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-600 inline-flex items-center justify-center"
                                 title="מחק"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             </div>
                           </div>
+
+                          {/* שורה 3: רצועה צבעונית נפרדת לשיוך להזמנה / מקדמה / תיאור הוצאה */}
+                          {row.isEditableCustomerPayment ? (
+                            <button
+                              type="button"
+                              onClick={() => setEditingPaymentTx(t)}
+                              className={`w-full text-right px-2.5 py-1.5 rounded-xl border text-[11px] font-extrabold transition-colors ${
+                                row.allocationKind === 'order'
+                                  ? 'bg-indigo-50 hover:bg-indigo-100 border-indigo-200 text-indigo-900'
+                                  : 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-950'
+                              }`}
+                            >
+                              {row.allocationStripLabel}
+                            </button>
+                          ) : (
+                            <div className="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] font-bold text-slate-700">
+                              {row.allocationStripLabel}
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -2529,6 +2587,15 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
         deletedTransactionIds={deletedTxMeta.ids}
         deletedUids={deletedTxMeta.uids}
         onReconciled={() => void loadAll()}
+      />
+
+      <LedgerPaymentEditModal
+        tx={editingPaymentTx}
+        users={users}
+        orders={orders}
+        transactions={transactions}
+        onClose={() => setEditingPaymentTx(null)}
+        onSaved={loadAll}
       />
 
       <TransactionDedupModal

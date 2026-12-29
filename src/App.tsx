@@ -4,7 +4,7 @@ import { FridayProvider } from './context/FridayContext';
 import { ContactDrawerProvider } from './context/ContactDrawerContext';
 import { ContactDrawer } from './components/ContactDrawer';
 import { OrderSavedToastHost } from './components/OrderSavedToast';
-import { PublicStorefront } from './pages/PublicStorefront';
+import { UnifiedOrderFlow } from './components/UnifiedOrderFlow';
 import { AuthScreen } from './components/AuthScreen';
 import { ForcePasswordChangeScreen } from './components/ForcePasswordChangeScreen';
 import { Layout, type AdminTab } from './components/Layout';
@@ -29,7 +29,6 @@ import { CustomerPortal } from './pages/CustomerPortal';
 import { CustomerLivePortal } from './pages/CustomerLivePortal';
 import { QuickApproveView } from './pages/QuickApproveView';
 import { ApproveCancelView } from './pages/ApproveCancelView';
-import { DigitalMenuPage } from './pages/DigitalMenuPage';
 import { FlyerPage } from './pages/FlyerPage';
 import { APP_BRAND_NAME } from './lib/version';
 import { ROLE_LABELS } from './lib/format';
@@ -248,7 +247,16 @@ function AppRouter() {
 
   // עמוד תפריט לקוחות דיגיטלי מעוצב ללא סיסמה (#/menu ו-#/order)
   if (specialRoute.isDigitalMenu) {
-    return <DigitalMenuPage />;
+    return (
+      <UnifiedOrderFlow
+        open
+        embedded
+        mode="create"
+        role="customer"
+        onClose={() => {}}
+        onOpenStaffLogin={openStaffLogin}
+      />
+    );
   }
 
   // אישור מיידי מהיר ללא טעינת מסכי הניהול
@@ -297,7 +305,16 @@ function AppRouter() {
     if (showStaffLogin) {
       return <AuthScreen onBackToStorefront={closeStaffLogin} />;
     }
-    return <PublicStorefront onOpenStaffLogin={openStaffLogin} />;
+    return (
+      <UnifiedOrderFlow
+        open
+        embedded
+        mode="create"
+        role="customer"
+        onClose={() => {}}
+        onOpenStaffLogin={openStaffLogin}
+      />
+    );
   }
 
   // חסימת כניסה חובה עד להחלפת סיסמת ברירת מחדל (כולל ברענון דף / Session)

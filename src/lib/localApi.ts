@@ -5745,17 +5745,51 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       previous_notes: tx.notes || '',
     });
 
+    const prevLinkedOrd = extractLinkedOrderIdFromTx(tx);
     tx.amount = round2(nextAmount);
     tx.payment_method = nextMethod;
     tx.notes = nextNotes;
-    if (body.date) tx.date = String(body.date).slice(0, 10);
+    const explicitPayDate =
+      typeof body.paymentDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.paymentDate.slice(0, 10))
+        ? body.paymentDate.slice(0, 10)
+        : typeof body.payment_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.payment_date.slice(0, 10))
+        ? body.payment_date.slice(0, 10)
+        : body.date
+        ? String(body.date).slice(0, 10)
+        : null;
+    if (explicitPayDate) {
+      tx.paymentDate = explicitPayDate;
+      tx.date = explicitPayDate;
+    }
     if (body.reference !== undefined) tx.reference = String(body.reference || '').trim() || undefined;
     if (body.due_date !== undefined) tx.due_date = body.due_date ? String(body.due_date).slice(0, 10) : null;
     if (body.allocation_type === 'general' || body.allocation_type === 'friday' || body.allocation_type === 'order') {
       tx.allocation_type = body.allocation_type;
     }
     if (body.friday_date !== undefined) tx.friday_date = body.friday_date ? String(body.friday_date).slice(0, 10) : null;
-    if (body.order_id !== undefined) tx.order_id = body.order_id ? Number(body.order_id) : null;
+    if (body.order_id !== undefined) {
+      const nextOid = body.order_id ? Number(body.order_id) : null;
+      tx.order_id = nextOid;
+      if (nextOid) {
+        tx.allocation_type = 'order';
+        const linkedOrd = db.orders.find((o) => Number(o.id) === nextOid);
+        if (linkedOrd?.friday_date) {
+          tx.friday_date = linkedOrd.friday_date;
+          const fd = linkedOrd.friday_date;
+          const friDisp = /^\d{4}-\d{2}-\d{2}$/.test(fd)
+            ? `${fd.slice(8, 10)}/${fd.slice(5, 7)}/${fd.slice(0, 4)}`
+            : fd;
+          if (!body.notes) {
+            tx.notes = `הזמנה #${nextOid} · שישי ${friDisp}`;
+          }
+        }
+      } else {
+        tx.allocation_type = 'general';
+        if (!body.notes) {
+          tx.notes = 'מקדמה';
+        }
+      }
+    }
     if (body.bakery_order_id !== undefined) {
       tx.bakery_order_id = body.bakery_order_id ? String(body.bakery_order_id).trim() : null;
     }
@@ -5794,6 +5828,9 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     tx.edit_history = history;
 
     const linkedOrdAfterEdit = extractLinkedOrderIdFromTx(tx);
+    if (prevLinkedOrd && prevLinkedOrd !== linkedOrdAfterEdit) {
+      recalculateOrderPaymentFromTransactions(db, prevLinkedOrd);
+    }
     if (linkedOrdAfterEdit) {
       recalculateOrderPaymentFromTransactions(db, linkedOrdAfterEdit);
     }
