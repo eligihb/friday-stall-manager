@@ -14,10 +14,12 @@ import {
   Minus,
   MoreHorizontal,
   Package,
+  Pencil,
   Plus,
   RotateCcw,
   ShoppingBag,
   Smartphone,
+  Trash2,
   Upload,
   User as UserIcon,
   Wallet,
@@ -507,21 +509,42 @@ export function CustomerPortal() {
     }
   };
 
-  const handleConfirmWhatsAppSend = async (orderId: number, waUrl: string, fromHandoff = false) => {
+  const handleOpenWhatsAppOnly = async (orderId: number, waUrl: string) => {
     if (!waUrl) {
       showToast(SELLER_WHATSAPP_MISSING_ERROR);
       return;
     }
     window.open(waUrl, '_blank', 'noopener,noreferrer');
     try {
-      await apiFetch(`/api/orders/${orderId}/whatsapp-sent`, { method: 'POST' });
+      await apiFetch(`/api/orders/${orderId}/whatsapp-sent`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'opened' }),
+      });
     } catch {
-      // non-fatal; UI still proceeds after WhatsApp handoff
+      // non-fatal
+    }
+    await loadData();
+  };
+
+  const handleMarkWhatsAppSentExplicit = async (orderId: number, fromHandoff = false) => {
+    try {
+      await apiFetch(`/api/orders/${orderId}/whatsapp-sent`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'sent' }),
+      });
+      showToast('אושרה שליחה בוואטסאפ · ההזמנה ממתינה לאישור מוכר');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'שגיאה בעדכון סטטוס השליחה');
+      return;
     }
     if (fromHandoff) {
       setHandoffOrder((prev) => (prev && prev.id === orderId ? { ...prev, whatsappSent: true } : prev));
     }
     await loadData();
+  };
+
+  const handleConfirmWhatsAppSend = async (orderId: number, waUrl: string, _fromHandoff = false) => {
+    await handleOpenWhatsAppOnly(orderId, waUrl);
   };
 
   // עדכון אסמכתא/צילום להזמנה קיימת
@@ -1035,11 +1058,72 @@ export function CustomerPortal() {
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div>
+                      <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-black text-sm text-slate-900">
                             הזמנה {formatOrderCode(o.id)}
                           </span>
+                          {!isInactive && o.status !== 'delivered' && !isCancelPending && (() => {
+                            const canSelfCancelNow = canCustomerSelfCancel(o.friday_date);
+                            return (
+                              <div className="inline-flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  aria-label="עריכת הזמנה"
+                                  title="עריכת הזמנה"
+                                  onClick={() => {
+                                    setUnifiedOrderMode('edit');
+                                    setUnifiedEditOrder(o);
+                                    setUnifiedDuplicateOrder(null);
+                                    setUnifiedOrderOpen(true);
+                                  }}
+                                  className="min-w-[34px] min-h-[34px] rounded-xl bg-[#FAF6F0] hover:bg-amber-50 border border-[#E8D5BE] text-slate-700 inline-flex items-center justify-center"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label="ביטול / מחיקת הזמנה"
+                                  aria-disabled={!canSelfCancelNow}
+                                  disabled={!canSelfCancelNow || cancellingOrderId === o.id}
+                                  title={
+                                    canSelfCancelNow
+                                      ? 'ביטול / מחיקת הזמנה'
+                                      : 'לא ניתן למחוק לאחר חמישי 23:59'
+                                  }
+                                  onClick={async () => {
+                                    if (!canSelfCancelNow) return;
+                                    if (!window.confirm(`לבקש ביטול עבור הזמנה ${formatOrderCode(o.id)}?`)) return;
+                                    setCancellingOrderId(o.id);
+                                    try {
+                                      const res = await apiFetch<{ ok: boolean; customer_message?: string }>(
+                                        `/api/orders/${o.id}/cancel`,
+                                        {
+                                          method: 'POST',
+                                          body: JSON.stringify({
+                                            reason: 'בוטלה על ידי הלקוח',
+                                          }),
+                                        }
+                                      );
+                                      showToast(res.customer_message || 'בקשת הביטול נשלחה וממתינה לאישור המוכר.');
+                                      await loadData();
+                                    } catch (err) {
+                                      showToast(err instanceof Error ? err.message : 'לא ניתן לבטל הזמנה זו');
+                                    } finally {
+                                      setCancellingOrderId(null);
+                                    }
+                                  }}
+                                  className={`min-w-[34px] min-h-[34px] rounded-xl border inline-flex items-center justify-center transition-colors ${
+                                    canSelfCancelNow
+                                      ? 'bg-red-50 hover:bg-red-100 border-red-200 text-red-700'
+                                      : 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed opacity-70'
+                                  }`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            );
+                          })()}
                           <span className="px-2 py-0.5 rounded-full bg-[#FAF6F0] border border-[#E8D5BE] text-[11px] font-bold text-slate-700">
                             שישי {formatDDMM(o.friday_date)}
                           </span>
@@ -1050,7 +1134,11 @@ export function CustomerPortal() {
                           ) : missingWhatsApp ? (
                             <span className="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-950 text-[11px] font-extrabold inline-flex items-center gap-1">
                               <AlertCircle className="w-3 h-3" />
-                              <span>ממתינה לשליחה בוואטסאפ</span>
+                              <span>
+                                {o.whatsappOpenedAt
+                                  ? 'וואטסאפ נפתח — טרם אושרה שליחה'
+                                  : 'ממתינה לשליחה בוואטסאפ'}
+                              </span>
                             </span>
                           ) : (
                             <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-800 text-[11px] font-extrabold">
@@ -1119,58 +1207,25 @@ export function CustomerPortal() {
 
                     {!isInactive && (
                       <div className="flex items-center gap-2 flex-wrap pt-1">
-                        {o.status !== 'delivered' && !isCancelPending && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setUnifiedOrderMode('edit');
-                              setUnifiedEditOrder(o);
-                              setUnifiedDuplicateOrder(null);
-                              setUnifiedOrderOpen(true);
-                            }}
-                            className="px-3 py-2 rounded-xl bg-[#FAF6F0] hover:bg-amber-50 border border-[#E8D5BE] text-slate-800 text-xs font-extrabold"
-                          >
-                            ערוך הזמנה
-                          </button>
-                        )}
-                        {o.status !== 'delivered' && !isCancelPending && canCustomerSelfCancel(o.friday_date) && (
-                          <button
-                            type="button"
-                            disabled={cancellingOrderId === o.id}
-                            onClick={async () => {
-                              setCancellingOrderId(o.id);
-                              try {
-                                const res = await apiFetch<{ ok: boolean; customer_message?: string }>(
-                                  `/api/orders/${o.id}/cancel`,
-                                  {
-                                    method: 'POST',
-                                    body: JSON.stringify({
-                                      reason: 'בוטלה על ידי הלקוח',
-                                    }),
-                                  }
-                                );
-                                showToast(res.customer_message || 'בקשת הביטול נשלחה וממתינה לאישור המוכר.');
-                                await loadData();
-                              } catch (err) {
-                                showToast(err instanceof Error ? err.message : 'לא ניתן לבטל הזמנה זו');
-                              } finally {
-                                setCancellingOrderId(null);
-                              }
-                            }}
-                            className="px-3 py-2 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-extrabold disabled:opacity-50"
-                          >
-                            {cancellingOrderId === o.id ? 'שולח...' : 'בטל הזמנה'}
-                          </button>
-                        )}
                         {missingWhatsApp && (
-                          <button
-                            type="button"
-                            onClick={() => void handleConfirmWhatsAppSend(o.id, waUrl, false)}
-                            className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-sm"
-                          >
-                            <MessageCircle className="w-4 h-4" />
-                            <span>שלח הזמנה למוכר</span>
-                          </button>
+                          <div className="w-full flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void handleOpenWhatsAppOnly(o.id, waUrl)}
+                              className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-sm"
+                            >
+                              <MessageCircle className="w-4 h-4" />
+                              <span>שלח הזמנה למוכר</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleMarkWhatsAppSentExplicit(o.id, false)}
+                              className="py-2.5 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-extrabold inline-flex items-center justify-center gap-1 shrink-0"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>שלחתי בוואטסאפ</span>
+                            </button>
+                          </div>
                         )}
                         {payBadge.state !== 'paid' && (
                           <button

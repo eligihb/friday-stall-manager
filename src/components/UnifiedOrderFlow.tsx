@@ -247,10 +247,11 @@ function formatCartUnitCounts(
 }
 
 function launchFlyToCart(
-  sourceEl: HTMLElement | null,
+  sourceElOrRect: HTMLElement | DOMRect | null,
   targetEl: HTMLElement | null,
   badgeText: string,
-  onArrive?: () => void
+  onArrive?: () => void,
+  fallbackRect?: DOMRect | null
 ): void {
   if (typeof window === 'undefined' || typeof document === 'undefined') {
     onArrive?.();
@@ -258,13 +259,17 @@ function launchFlyToCart(
   }
   const reducedMotion =
     window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if (reducedMotion || !sourceEl || !targetEl) {
+  if (reducedMotion || !targetEl) {
     onArrive?.();
     return;
   }
-  const srcRect = sourceEl.getBoundingClientRect();
+  const rawRect =
+    sourceElOrRect instanceof HTMLElement
+      ? sourceElOrRect.getBoundingClientRect()
+      : sourceElOrRect;
+  const srcRect = rawRect && rawRect.width > 0 ? rawRect : fallbackRect || null;
   const dstRect = targetEl.getBoundingClientRect();
-  if (!srcRect.width || !dstRect.width) {
+  if (!srcRect || !srcRect.width || !dstRect.width) {
     onArrive?.();
     return;
   }
@@ -479,10 +484,11 @@ export function UnifiedOrderFlow({
   const [paymentProofImage, setPaymentProofImage] = useState<string | null>(null);
   const [isEditingExistingPayment, setIsEditingExistingPayment] = useState(false);
   const [adminPaymentAmountInput, setAdminPaymentAmountInput] = useState('');
-  const [bitMethodLocked, setBitMethodLocked] = useState(false);
+  const [paymentMethodSelected, setPaymentMethodSelected] = useState(false);
   const [bitAmountEditing, setBitAmountEditing] = useState(false);
   const [customerBitAmountInput, setCustomerBitAmountInput] = useState('');
   const adminAmountInputRef = useRef<HTMLInputElement | null>(null);
+  const modalTriggerRectRef = useRef<DOMRect | null>(null);
   const cartIconRef = useRef<HTMLDivElement | null>(null);
   const [cartPulse, setCartPulse] = useState(false);
   const cartPulseTimerRef = useRef<number | null>(null);
@@ -973,8 +979,8 @@ export function UnifiedOrderFlow({
       : '';
 
   // סכום ביט אחיד בשלב 3 (נעול כברירת מחדל על totals.amount ונפתח בלחיצה על עיפרון; בלקוח — הצהרה בלבד לממתין לאישור)
-  const isBitActive = !payAtStall && prepayMethod === 'bit';
-  const isOtherMethodLockedByBit = isBitActive && bitMethodLocked && !isAdminPaymentLocked;
+  const isBitActive = paymentMethodSelected && !payAtStall && prepayMethod === 'bit';
+  const isMethodLockedByChoice = paymentMethodSelected && !isAdminPaymentLocked;
   const activeBitAmountStr = effectiveIsAdmin
     ? adminPaymentAmountInput !== ''
       ? adminPaymentAmountInput
@@ -1058,15 +1064,17 @@ export function UnifiedOrderFlow({
   ) => {
     const chosenVar = targetVariant || g.variants[0];
     if (!chosenVar) return;
+    const srcRect = sourceEl ? sourceEl.getBoundingClientRect() : null;
     const prevSnapshot = { ...quantities };
     const pid = chosenVar.product.id;
     setProductQty(pid, (quantities[pid] || 0) + 1);
     const kind = getProductUnitKind(chosenVar.product);
     launchFlyToCart(
-      sourceEl || null,
+      srcRect,
       cartIconRef.current,
       kind === 'pack' || kind === 'tray' ? '📦' : '+1',
-      triggerCartPulse
+      triggerCartPulse,
+      modalTriggerRectRef.current
     );
     const price = getProductUnitPrice(chosenVar.product);
     const toastLabel =
@@ -1081,7 +1089,12 @@ export function UnifiedOrderFlow({
     }, 3500);
   };
 
-  const openProductModal = (g: CustomerProductGroup, initialVariantIdx = 0) => {
+  const openProductModal = (
+    g: CustomerProductGroup,
+    initialVariantIdx = 0,
+    triggerEl?: HTMLElement | null
+  ) => {
+    modalTriggerRectRef.current = triggerEl ? triggerEl.getBoundingClientRect() : null;
     setModalSnapshotQty({ ...quantities });
     setModalSnapshotFlavors({ ...selectedFlavors });
     setModalSnapshotOverrides({ ...itemPriceOverrides });
@@ -1419,7 +1432,10 @@ export function UnifiedOrderFlow({
           setError(SELLER_WHATSAPP_MISSING_ERROR);
         } else {
           if (savedOrderId) {
-            void apiFetch(`/api/orders/${savedOrderId}/whatsapp-sent`, { method: 'POST' }).catch(() => {});
+            void apiFetch(`/api/orders/${savedOrderId}/whatsapp-sent`, {
+              method: 'POST',
+              body: JSON.stringify({ action: 'opened' }),
+            }).catch(() => {});
           }
           window.open(waUrl, '_blank', 'noopener,noreferrer');
         }
@@ -1481,7 +1497,7 @@ export function UnifiedOrderFlow({
     setManagerPaidAmount('');
     setAdminPaymentAmountInput('');
     setIsEditingExistingPayment(false);
-    setBitMethodLocked(false);
+    setPaymentMethodSelected(false);
     setBitAmountEditing(false);
     setCustomerBitAmountInput('');
     setDiscountPercent('0');
@@ -1867,7 +1883,8 @@ export function UnifiedOrderFlow({
                         <circle cx="48" cy="41.5" r="3.6" fill="#1E40AF" />
                       </svg>
                       <span
-                        className={`absolute inset-x-0 top-[11px] pr-2 text-center font-black text-white tabular-nums leading-none drop-shadow-xs ${
+                        dir="ltr"
+                        className={`absolute inset-0 flex items-center justify-center pb-1.5 pl-2 font-black text-white tabular-nums leading-none drop-shadow-xs pointer-events-none ${
                           totals.amount >= 1000 ? 'text-[10px]' : 'text-[12px]'
                         }`}
                       >
@@ -2230,7 +2247,7 @@ export function UnifiedOrderFlow({
                             : 'border-[#E8D5BE] bg-white'
                         }`}
                       >
-                        <div className="flex items-center gap-3">
+                        <div className="flex items-start gap-2.5">
                           <div className="relative w-16 h-16 rounded-xl overflow-hidden bg-[#FFF7ED] shrink-0 border border-[#F1E6D8]">
                             <img
                               src={g.imageUrl}
@@ -2239,94 +2256,121 @@ export function UnifiedOrderFlow({
                             />
                           </div>
 
-                          <div className="flex-1 min-w-0 space-y-1">
-                            <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-                              <span className="text-sm font-black text-slate-900 truncate">{g.title}</span>
-                              {baseVar.product.is_active && (
-                                <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold shrink-0">
-                                  במלאי
-                                </span>
-                              )}
-                              {totalGroupQty > 0 && (() => {
-                                const grpCounts = { packs: 0, trays: 0, units: 0 };
-                                for (const gv of g.variants) {
-                                  const qv = quantities[gv.product.id] || 0;
-                                  if (qv <= 0) continue;
-                                  const k = getProductUnitKind(gv.product);
-                                  if (k === 'pack') grpCounts.packs += qv;
-                                  else if (k === 'tray') grpCounts.trays += qv;
-                                  else grpCounts.units += qv;
-                                }
-                                return (
-                                  <span className="px-1.5 py-0.5 rounded-full bg-[#C85A17] text-white text-[10px] font-black shrink-0 tabular-nums">
-                                    {formatCartUnitCounts(grpCounts, true)}
+                          <div className="flex-1 min-w-0 flex items-start justify-between gap-2">
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex items-center gap-1 min-w-0 flex-wrap">
+                                <span className="text-sm font-black text-slate-900 truncate">{g.title}</span>
+                                {baseVar.product.is_active && (
+                                  <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold shrink-0">
+                                    במלאי
                                   </span>
-                                );
-                              })()}
-                            </div>
-                            <div className="flex flex-wrap items-center gap-1">
-                              {packBadgeText ? (
-                                <span className="px-2 py-0.5 rounded-full bg-[#C85A17]/15 text-[#9A3412] text-[10px] font-extrabold">
-                                  {packBadgeText}
-                                </span>
-                              ) : (
-                                <span className="text-[11px] font-semibold text-slate-500 truncate">
+                                )}
+                                {totalGroupQty > 0 && (() => {
+                                  const grpCounts = { packs: 0, trays: 0, units: 0 };
+                                  for (const gv of g.variants) {
+                                    const qv = quantities[gv.product.id] || 0;
+                                    if (qv <= 0) continue;
+                                    const k = getProductUnitKind(gv.product);
+                                    if (k === 'pack') grpCounts.packs += qv;
+                                    else if (k === 'tray') grpCounts.trays += qv;
+                                    else grpCounts.units += qv;
+                                  }
+                                  return (
+                                    <span className="px-1.5 py-0.5 rounded-full bg-[#C85A17] text-white text-[10px] font-black shrink-0 tabular-nums">
+                                      {formatCartUnitCounts(grpCounts, true)}
+                                    </span>
+                                  );
+                                })()}
+                              </div>
+                              {!hasPackOption && (
+                                <div className="text-[11px] font-semibold text-slate-500 truncate">
                                   {g.variants.length > 1
                                     ? g.variants.map((v) => v.label).join(' / ')
                                     : g.subtitle}
-                                </span>
+                                </div>
                               )}
-                              {cardSavingsPct > 0 && (
-                                <span className="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-extrabold tabular-nums">
-                                  חיסכון של {cardSavingsPct}%
-                                </span>
-                              )}
-                              {hasPreorderDiscount && (
-                                <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 text-[10px] font-extrabold">
-                                  הנחה מכירה מוקדמת
-                                </span>
-                              )}
+                              <div className="text-sm font-black text-[#C85A17] tabular-nums">
+                                {formatCompactILS(unitPrice)}
+                                {hasPackOption && (
+                                  <span className="text-[10px] font-bold text-slate-500 mr-1">ליחידה</span>
+                                )}
+                              </div>
                             </div>
-                            <div className="text-sm font-black text-[#C85A17] tabular-nums">
-                              {formatCompactILS(unitPrice)}
-                              {hasPackOption && (
-                                <span className="text-[10px] font-bold text-slate-500 mr-1">ליחידה</span>
-                              )}
-                            </div>
+
+                            {(hasPreorderDiscount || cardSavingsPct > 0) && (
+                              <div className="flex flex-col items-end gap-1 shrink-0">
+                                {hasPreorderDiscount && (
+                                  <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 text-[10px] font-extrabold whitespace-nowrap">
+                                    הנחה מכירה מוקדמת
+                                  </span>
+                                )}
+                                {cardSavingsPct > 0 && (
+                                  <span className="px-1.5 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-extrabold tabular-nums whitespace-nowrap">
+                                    חיסכון של {cardSavingsPct}%
+                                  </span>
+                                )}
+                              </div>
+                            )}
                           </div>
                         </div>
 
-                        {hasPackOption ? (
-                          <div className="grid grid-cols-2 gap-1.5 pt-0.5">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                triggerQuickAddVariant(g, baseVar, e.currentTarget);
-                              }}
-                              className="min-h-[38px] px-2 rounded-xl bg-[#FFF7ED] hover:bg-amber-100 border border-[#C85A17]/40 text-[#9A3412] font-extrabold text-xs inline-flex items-center justify-center gap-1 active:scale-95"
-                            >
-                              <Plus className="w-3.5 h-3.5 shrink-0" />
-                              <span>הוסף יחידה</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openProductModal(g, primaryPackEntry ? primaryPackEntry.idx : 0);
-                              }}
-                              className="min-h-[38px] px-2 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white font-black text-xs inline-flex items-center justify-center gap-1 shadow-sm active:scale-95"
-                            >
-                              <PackagePlus className="w-3.5 h-3.5 shrink-0" />
-                              <span>+ מארז / כמות</span>
-                            </button>
-                          </div>
-                        ) : (
+                        {hasPackOption && primaryPackEntry ? (() => {
+                          const pv = primaryPackEntry.v;
+                          const pkPrice = getProductUnitPrice(pv.product);
+                          const isTray = Boolean(
+                            pv.isTray || pv.product.sale_format === 'tray' || /מגש/.test(pv.product.name)
+                          );
+                          const availLine =
+                            pv.unitsPerPack > 1
+                              ? `זמין ${isTray ? 'במגש' : 'במארז'} ${pv.unitsPerPack} יח'`
+                              : isTray
+                              ? 'זמין במגש'
+                              : 'זמין במארז';
+                          return (
+                            <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#F3E9DC]/70">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  e.preventDefault();
+                                  triggerQuickAddVariant(g, baseVar, e.currentTarget);
+                                }}
+                                className="min-h-[38px] px-2.5 rounded-xl bg-[#FFF7ED] hover:bg-amber-100 border border-[#C85A17]/40 text-[#9A3412] font-extrabold text-xs inline-flex items-center justify-center gap-1 shrink-0 active:scale-95"
+                              >
+                                <Plus className="w-3.5 h-3.5 shrink-0" />
+                                <span>יחידה</span>
+                              </button>
+
+                              <div className="flex-1 min-w-0 text-center leading-tight">
+                                <div className="text-[11px] font-extrabold text-[#9A3412] truncate">
+                                  {availLine}
+                                </div>
+                                <div className="text-xs font-black text-[#C85A17] tabular-nums">
+                                  {formatCompactILS(pkPrice)}
+                                </div>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  e.preventDefault();
+                                  openProductModal(g, primaryPackEntry.idx, e.currentTarget);
+                                }}
+                                className="min-h-[38px] px-2.5 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white font-black text-xs inline-flex items-center justify-center gap-1 shadow-sm shrink-0 active:scale-95"
+                              >
+                                <PackagePlus className="w-3.5 h-3.5 shrink-0" />
+                                <span>{isTray ? '+ מגש' : '+ מארז'}</span>
+                              </button>
+                            </div>
+                          );
+                        })() : (
                           <div className="flex justify-end pt-0.5">
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
+                                e.preventDefault();
                                 triggerQuickAddVariant(g, baseVar, e.currentTarget);
                               }}
                               aria-label={`הוסף יחידה ${g.title}`}
@@ -2337,7 +2381,7 @@ export function UnifiedOrderFlow({
                               }`}
                             >
                               <Plus className="w-3.5 h-3.5 shrink-0" />
-                              <span>הוסף יחידה</span>
+                              <span>יחידה</span>
                             </button>
                           </div>
                         )}
@@ -2485,47 +2529,49 @@ export function UnifiedOrderFlow({
                     </>
                   )}
 
-                  {/* בחירת תשלום בדוכן מול תשלום מראש */}
+                  {/* כותרת בחירת אמצעי תשלום + כפתור קטן "שנה אמצעי תשלום" כששיטה נבחרה */}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-slate-700">אמצעי תשלום</span>
+                    {isMethodLockedByChoice && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPaymentMethodSelected(false);
+                          setBitAmountEditing(false);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-[#FAF6F0] hover:bg-amber-50 border border-[#E8D5BE] text-[#9A3412] text-[11px] font-extrabold"
+                      >
+                        שנה אמצעי תשלום
+                      </button>
+                    )}
+                  </div>
+
+                  {/* בחירת תשלום בדוכן מול שלם עכשיו — חופשי בהזמנה חדשה, נועל שאר השיטות בעמעום עדין בלבד לאחר בחירה */}
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
-                      disabled={isAdminPaymentLocked || isOtherMethodLockedByBit}
+                      disabled={isAdminPaymentLocked || (isMethodLockedByChoice && !payAtStall)}
                       onClick={() => {
                         setPayAtStall(true);
-                        setBitMethodLocked(false);
+                        setPaymentMethodSelected(true);
                         setBitAmountEditing(false);
                       }}
-                      className={`h-11 px-2 rounded-xl border-2 text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all disabled:opacity-45 disabled:cursor-not-allowed ${
-                        payAtStall
+                      className={`h-11 px-2 rounded-xl border-2 text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
+                        paymentMethodSelected && payAtStall
                           ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
                           : 'bg-[#FAF6F0] border-[#E8D5BE] text-slate-700'
                       }`}
                     >
-                      {isOtherMethodLockedByBit ? (
-                        <Lock className="w-3.5 h-3.5 shrink-0" />
-                      ) : (
-                        <Store className="w-4 h-4 shrink-0" />
-                      )}
+                      <Store className="w-4 h-4 shrink-0" />
                       <span>תשלום בדוכן</span>
                     </button>
                     <button
                       type="button"
-                      disabled={isAdminPaymentLocked}
+                      disabled={isAdminPaymentLocked || (isMethodLockedByChoice && payAtStall)}
                       onClick={() => {
                         setPayAtStall(false);
-                        if (prepayMethod === 'bit') {
-                          setBitMethodLocked(true);
-                          setBitAmountEditing(false);
-                          if (totals.amount > 0) {
-                            if (effectiveIsAdmin && !adminPaymentAmountInput) {
-                              setAdminPaymentAmountInput(String(totals.amount));
-                            } else if (!effectiveIsAdmin && !customerBitAmountInput) {
-                              setCustomerBitAmountInput(String(totals.amount));
-                            }
-                          }
-                        }
                       }}
-                      className={`h-11 px-2 rounded-xl border-2 text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all disabled:opacity-55 disabled:cursor-not-allowed ${
+                      className={`h-11 px-2 rounded-xl border-2 text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
                         !payAtStall
                           ? 'bg-[#C85A17] border-[#C85A17] text-white shadow-sm'
                           : 'bg-[#FAF6F0] border-[#E8D5BE] text-slate-700'
@@ -2541,9 +2587,9 @@ export function UnifiedOrderFlow({
                     <div className="space-y-2.5 pt-1">
                       <div className="grid grid-cols-4 gap-1.5">
                         {CUSTOMER_PREPAY_OPTIONS.map((opt) => {
-                          const isSel = prepayMethod === opt.key;
+                          const isSel = paymentMethodSelected && prepayMethod === opt.key;
                           const lockedThisOpt =
-                            isAdminPaymentLocked || (isOtherMethodLockedByBit && opt.key !== 'bit');
+                            isAdminPaymentLocked || (isMethodLockedByChoice && prepayMethod !== opt.key);
                           const Icon =
                             opt.key === 'bit'
                               ? Wallet
@@ -2559,57 +2605,31 @@ export function UnifiedOrderFlow({
                               disabled={lockedThisOpt}
                               onClick={() => {
                                 setPrepayMethod(opt.key);
-                                if (opt.key === 'bit') {
-                                  setBitMethodLocked(true);
-                                  setBitAmountEditing(false);
-                                  if (totals.amount > 0) {
-                                    if (effectiveIsAdmin) {
-                                      setAdminPaymentAmountInput(String(totals.amount));
-                                    } else {
-                                      setCustomerBitAmountInput(String(totals.amount));
-                                    }
+                                setPaymentMethodSelected(true);
+                                setBitAmountEditing(false);
+                                if (opt.key === 'bit' && totals.amount > 0) {
+                                  if (effectiveIsAdmin) {
+                                    setAdminPaymentAmountInput(String(totals.amount));
+                                  } else {
+                                    setCustomerBitAmountInput(String(totals.amount));
                                   }
-                                } else {
-                                  setBitMethodLocked(false);
-                                  setBitAmountEditing(false);
                                 }
                               }}
-                              className={`py-2 px-1 rounded-xl border text-[11px] font-extrabold flex flex-col items-center gap-1 transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                              className={`py-2 px-1 rounded-xl border text-[11px] font-extrabold flex flex-col items-center gap-1 transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
                                 isSel
                                   ? 'bg-[#FFF7ED] border-[#C85A17] text-[#9A3412]'
                                   : 'bg-[#FAF6F0] border-[#E8D5BE] text-slate-700'
                               }`}
                             >
-                              {lockedThisOpt && !isSel ? (
-                                <Lock className="w-3.5 h-3.5 text-slate-400" />
-                              ) : (
-                                <Icon className="w-4 h-4" />
-                              )}
+                              <Icon className="w-4 h-4" />
                               <span>{opt.label}</span>
                             </button>
                           );
                         })}
                       </div>
 
-                      {/* כפתור יזום לפתיחת נעילת אמצעי התשלום כשנבחר ביט */}
-                      {isOtherMethodLockedByBit && (
-                        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-sky-50 border border-sky-200 text-[11px]">
-                          <span className="font-extrabold text-sky-950 inline-flex items-center gap-1">
-                            <Lock className="w-3 h-3 text-sky-700" />
-                            <span>אמצעי התשלום נעול על ביט</span>
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setBitMethodLocked(false)}
-                            className="px-2 py-0.5 rounded-lg bg-white hover:bg-sky-100 border border-sky-300 text-sky-900 font-black"
-                          >
-                            החלף אמצעי תשלום
-                          </button>
-                        </div>
-                      )}
-
                       {/* שורת סכום לתשלום אוטומטית בביט (נעולה כברירת מחדל + כפתור עיפרון + אזהרת תשלום חלקי) */}
-                      {prepayMethod === 'bit' && orderType !== 'charity' && (
+                      {paymentMethodSelected && prepayMethod === 'bit' && orderType !== 'charity' && (
                         <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] space-y-2">
                           <div className="flex items-center justify-between gap-2">
                             <label className="text-xs font-extrabold text-slate-700">
@@ -3350,15 +3370,18 @@ export function UnifiedOrderFlow({
                 <button
                   type="button"
                   onClick={(e) => {
+                    e.stopPropagation();
+                    const btnRect = e.currentTarget.getBoundingClientRect();
                     const prevTotal = Object.values(modalSnapshotQty).reduce((s, n) => s + (n || 0), 0);
                     const nextTotal = Object.values(quantities).reduce((s, n) => s + (n || 0), 0);
                     if (nextTotal > prevTotal) {
                       const kind = getProductUnitKind(activeVar.product);
                       launchFlyToCart(
-                        e.currentTarget,
+                        btnRect,
                         cartIconRef.current,
                         kind === 'pack' || kind === 'tray' ? '📦' : '+1',
-                        triggerCartPulse
+                        triggerCartPulse,
+                        modalTriggerRectRef.current
                       );
                     }
                     setModalGroupKey(null);

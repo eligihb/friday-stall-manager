@@ -5388,11 +5388,22 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       throwErr('אין הרשאה לעדכן הזמנה זו', 403);
     }
     const nowIso = new Date().toISOString();
+    if (body.action === 'opened') {
+      ord.whatsappOpenedAt = nowIso;
+      ord.updated_at = nowIso;
+      saveDb(db, false);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+      return { ok: true, whatsappOpenedAt: nowIso } as T;
+    }
     ord.whatsapp_sent_at = nowIso;
+    if (!ord.whatsappOpenedAt) ord.whatsappOpenedAt = nowIso;
+    if (ord.status === 'awaiting_approval') {
+      ord.status = 'pending';
+    }
     ord.updated_at = nowIso;
     saveDb(db, false);
     await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
-    return { ok: true, whatsapp_sent_at: nowIso } as T;
+    return { ok: true, whatsapp_sent_at: nowIso, status: ord.status } as T;
   }
 
   // --- CUSTOMER / IMPERSONATION BIT PAYMENT PROOF UPLOAD (PENDING APPROVAL IN db.transactions) ---
