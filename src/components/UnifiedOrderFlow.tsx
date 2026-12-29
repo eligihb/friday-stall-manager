@@ -34,7 +34,10 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { ORDERS_WHATSAPP_PHONE } from '../lib/constants';
+import {
+  buildSellerOrderWhatsAppUrl,
+  SELLER_WHATSAPP_MISSING_ERROR,
+} from '../lib/businessConfig';
 import {
   formatFridayLabel,
   formatILS,
@@ -65,7 +68,6 @@ import {
 import { isProductActiveForPricingMode } from '../lib/storefrontConfig';
 import { pushLocalStateToCloud } from '../lib/supabaseSync';
 import { appendActivityLog } from '../lib/activityLog';
-import { buildWhatsAppShareUrl } from '../lib/whatsappFormat';
 import { filterUsersByNameOrPhone, getPhoneLast4 } from '../lib/whatsappParser';
 import { useAuth } from '../context/AuthContext';
 import { useFriday } from '../context/FridayContext';
@@ -216,6 +218,10 @@ export function UnifiedOrderFlow({
     ];
     if (isRegisteredCustomer) {
       return all.filter((s) => s.id !== 1);
+    }
+    if (normalizedRole === 'admin') {
+      // במצב מנהל אין שלב שליחה לוואטסאפ — שמירה ישירה ל-DB
+      return all.filter((s) => s.id !== 4);
     }
     return all;
   }, [isRegisteredCustomer, normalizedRole]);
@@ -965,17 +971,20 @@ export function UnifiedOrderFlow({
           : getPaymentMethodLabel(chosenPm);
 
       const waText = buildOrderWhatsAppMessage(savedOrderId, cleanName, resolvedAccountingFriday, pmLabel);
-      const waTarget =
+      const waUrl =
         normalizedRole === 'customer'
-          ? ORDERS_WHATSAPP_PHONE
-          : phoneInput.replace(/\D/g, '') || ORDERS_WHATSAPP_PHONE;
-      const waUrl = buildWhatsAppShareUrl(waText, waTarget);
+          ? buildSellerOrderWhatsAppUrl(bizSettings, waText)
+          : null;
 
-      if (openWhatsAppNow && normalizedRole !== 'supplier') {
-        if (savedOrderId) {
-          void apiFetch(`/api/orders/${savedOrderId}/whatsapp-sent`, { method: 'POST' }).catch(() => {});
+      if (openWhatsAppNow && normalizedRole === 'customer') {
+        if (!waUrl) {
+          setError(SELLER_WHATSAPP_MISSING_ERROR);
+        } else {
+          if (savedOrderId) {
+            void apiFetch(`/api/orders/${savedOrderId}/whatsapp-sent`, { method: 'POST' }).catch(() => {});
+          }
+          window.open(waUrl, '_blank', 'noopener,noreferrer');
         }
-        window.open(waUrl, '_blank', 'noopener,noreferrer');
       }
 
       setCompletedReceipt({
@@ -985,7 +994,7 @@ export function UnifiedOrderFlow({
         totalUnits: totals.units,
         totalAmount: totals.amount,
         paymentMethodLabel: pmLabel,
-        whatsappUrl: waUrl,
+        whatsappUrl: waUrl || '',
         items: selectedItems.map((i) => ({
           name: i.name,
           quantity: i.qty,
@@ -1023,7 +1032,7 @@ export function UnifiedOrderFlow({
     try {
       const res = await apiFetch<{ ok: boolean; customer_message?: string }>(
         `/api/orders/${completedReceipt.orderId}/cancel`,
-        { method: 'POST', body: JSON.stringify({ reason: 'בוטל ע"י הלקוחה לפני מועד החיתוך' }) }
+        { method: 'POST', body: JSON.stringify({ reason: 'בוטלה על ידי הלקוח' }) }
       );
       setCompletedReceipt((prev) =>
         prev
@@ -1901,20 +1910,26 @@ export function UnifiedOrderFlow({
                 </div>
               )}
 
-              {/* פעולות גיבוי + ביטול עצמי עד חמישי 23:59:59 IST */}
+              {/* פעולות גיבוי + ביטול עצמי עד חמישי 23:59:59 IST (ללקוח בלבד — ללא וואטסאפ למנהל!) */}
               {!completedReceipt.cancelled && (
                 <div className="flex flex-col gap-2">
-                  {normalizedRole !== 'supplier' && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        window.open(completedReceipt.whatsappUrl, '_blank', 'noopener,noreferrer')
-                      }
-                      className="h-11 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-white text-xs font-black inline-flex items-center justify-center gap-1.5"
-                    >
-                      <MessageCircle className="w-4 h-4" />
-                      <span>פתח וואטסאפ שוב</span>
-                    </button>
+                  {normalizedRole === 'customer' && (
+                    completedReceipt.whatsappUrl ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          window.open(completedReceipt.whatsappUrl, '_blank', 'noopener,noreferrer')
+                        }
+                        className="h-11 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-white text-xs font-black inline-flex items-center justify-center gap-1.5"
+                      >
+                        <MessageCircle className="w-4 h-4" />
+                        <span>פתח וואטסאפ שוב</span>
+                      </button>
+                    ) : (
+                      <div className="px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold">
+                        {SELLER_WHATSAPP_MISSING_ERROR}
+                      </div>
+                    )
                   )}
 
                   {normalizedRole === 'customer' &&
@@ -1981,18 +1996,30 @@ export function UnifiedOrderFlow({
             )}
 
             {step === 3 && (
-              <button
-                type="button"
-                disabled={selectedItems.length === 0}
-                onClick={() => {
-                  setError('');
-                  setStep(4);
-                }}
-                className="w-full h-11 rounded-2xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-45 text-white text-sm font-black inline-flex items-center justify-center gap-1.5"
-              >
-                <Send className="w-4 h-4" />
-                <span>המשך</span>
-              </button>
+              normalizedRole === 'admin' ? (
+                <button
+                  type="button"
+                  disabled={saving || selectedItems.length === 0}
+                  onClick={() => handleTriggerSubmit(false)}
+                  className="w-full h-11 rounded-2xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-45 text-white text-sm font-black inline-flex items-center justify-center gap-1.5"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>{saving ? 'שומר...' : mode === 'edit' ? 'שמור' : 'אישור'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={selectedItems.length === 0}
+                  onClick={() => {
+                    setError('');
+                    setStep(4);
+                  }}
+                  className="w-full h-11 rounded-2xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-45 text-white text-sm font-black inline-flex items-center justify-center gap-1.5"
+                >
+                  <Send className="w-4 h-4" />
+                  <span>המשך</span>
+                </button>
+              )
             )}
 
             {step === 4 && (

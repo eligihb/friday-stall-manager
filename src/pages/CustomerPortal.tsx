@@ -24,7 +24,13 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
-import { ORDERS_WHATSAPP_LOCAL_PHONE, ORDERS_WHATSAPP_PHONE } from '../lib/constants';
+import { ORDERS_WHATSAPP_LOCAL_PHONE } from '../lib/constants';
+import {
+  buildSellerOrderWhatsAppUrl,
+  formatCustomerCancellationLabel,
+  isOrderHiddenFromCustomer,
+  SELLER_WHATSAPP_MISSING_ERROR,
+} from '../lib/businessConfig';
 import {
   formatFridayLabel,
   formatHebrewDate,
@@ -425,7 +431,7 @@ export function CustomerPortal() {
     ]
       .filter(Boolean)
       .join('\n');
-    return buildWhatsAppShareUrl(lines, ORDERS_WHATSAPP_PHONE);
+    return buildSellerOrderWhatsAppUrl(bizSettings, lines) || '';
   };
 
   // יצירת הזמנה -> מעבר לשלב 3 (חובת שליחה בוואטסאפ לפני "נשלחה!")
@@ -500,6 +506,10 @@ export function CustomerPortal() {
   };
 
   const handleConfirmWhatsAppSend = async (orderId: number, waUrl: string, fromHandoff = false) => {
+    if (!waUrl) {
+      showToast(SELLER_WHATSAPP_MISSING_ERROR);
+      return;
+    }
     window.open(waUrl, '_blank', 'noopener,noreferrer');
     try {
       await apiFetch(`/api/orders/${orderId}/whatsapp-sent`, { method: 'POST' });
@@ -979,7 +989,7 @@ export function CustomerPortal() {
               </button>
             </div>
 
-            {orders.length === 0 ? (
+            {orders.filter((o) => !isOrderHiddenFromCustomer(o)).length === 0 ? (
               <div className="rounded-3xl bg-white border border-[#E8D5BE] p-8 text-center space-y-3">
                 <div className="text-3xl">🧺</div>
                 <div className="font-bold text-sm text-slate-600">עדיין לא ביצעת הזמנות מוקדמות.</div>
@@ -992,10 +1002,14 @@ export function CustomerPortal() {
                 </button>
               </div>
             ) : (
-              orders.map((o) => {
+              orders
+                .filter((o) => !isOrderHiddenFromCustomer(o))
+                .map((o) => {
                 const payBadge = getOrderPaymentBadge(o);
+                const isCancelPending = o.status === 'cancel_pending' || o.status === 'cancel_requested';
                 const isInactive = o.status === 'cancelled' || o.status === 'deleted_by_vendor';
-                const missingWhatsApp = !isInactive && !o.whatsapp_sent_at;
+                const cancelLabel = formatCustomerCancellationLabel(o);
+                const missingWhatsApp = !isInactive && !isCancelPending && !o.whatsapp_sent_at;
                 const refDisplay = payBadge.pendingTx?.payment_reference || payBadge.pendingTx?.reference || o.payment_reference || '';
                 const waUrl = buildSellerWhatsAppLink({
                   orderId: o.id,
@@ -1027,7 +1041,11 @@ export function CustomerPortal() {
                           <span className="px-2 py-0.5 rounded-full bg-[#FAF6F0] border border-[#E8D5BE] text-[11px] font-bold text-slate-700">
                             שישי {formatDDMM(o.friday_date)}
                           </span>
-                          {missingWhatsApp ? (
+                          {isCancelPending ? (
+                            <span className="px-2 py-0.5 rounded-full bg-orange-100 border border-orange-300 text-orange-950 text-[11px] font-extrabold">
+                              ממתין לביטול · ממתין לאישור מוכר
+                            </span>
+                          ) : missingWhatsApp ? (
                             <span className="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-950 text-[11px] font-extrabold inline-flex items-center gap-1">
                               <AlertCircle className="w-3 h-3" />
                               <span>ממתינה לשליחה בוואטסאפ</span>
@@ -1043,8 +1061,8 @@ export function CustomerPortal() {
                         {o.status === 'cancelled' && (
                           <div className="mt-1.5 space-y-1">
                             <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-red-50 border border-red-200 text-red-800 text-[11px] font-extrabold">
-                              <span>בוטלה</span>
-                              {o.cancellation_reason && <span>· {o.cancellation_reason}</span>}
+                              <span>{cancelLabel.headline}</span>
+                              {cancelLabel.detail && <span>· {cancelLabel.detail}</span>}
                             </div>
                             <div className="text-[11px] font-bold text-slate-600">
                               מצב תשלום:{' '}
@@ -1099,7 +1117,7 @@ export function CustomerPortal() {
 
                     {!isInactive && (
                       <div className="flex items-center gap-2 flex-wrap pt-1">
-                        {o.status !== 'delivered' && (
+                        {o.status !== 'delivered' && !isCancelPending && (
                           <button
                             type="button"
                             onClick={() => {
@@ -1113,7 +1131,7 @@ export function CustomerPortal() {
                             ערוך הזמנה
                           </button>
                         )}
-                        {o.status !== 'delivered' && canCustomerSelfCancel(o.friday_date) && (
+                        {o.status !== 'delivered' && !isCancelPending && canCustomerSelfCancel(o.friday_date) && (
                           <button
                             type="button"
                             disabled={cancellingOrderId === o.id}
@@ -1125,11 +1143,11 @@ export function CustomerPortal() {
                                   {
                                     method: 'POST',
                                     body: JSON.stringify({
-                                      reason: 'בוטלה ע"י הלקוחה לפני מועד החיתוך',
+                                      reason: 'בוטלה על ידי הלקוח',
                                     }),
                                   }
                                 );
-                                showToast(res.customer_message || 'ההזמנה בוטלה בהצלחה');
+                                showToast(res.customer_message || 'בקשת הביטול נשלחה וממתינה לאישור המוכר.');
                                 await loadData();
                               } catch (err) {
                                 showToast(err instanceof Error ? err.message : 'לא ניתן לבטל הזמנה זו');
@@ -1139,7 +1157,7 @@ export function CustomerPortal() {
                             }}
                             className="px-3 py-2 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-extrabold disabled:opacity-50"
                           >
-                            {cancellingOrderId === o.id ? 'מבטל...' : 'בטל הזמנה'}
+                            {cancellingOrderId === o.id ? 'שולח...' : 'בטל הזמנה'}
                           </button>
                         )}
                         {missingWhatsApp && (

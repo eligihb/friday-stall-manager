@@ -28,7 +28,7 @@ import { formatFridayLabel, formatILS, getActiveWeekRange, ORDER_STATUS_LABELS }
 import { getOrderProgressMeta } from '../lib/orderProgress';
 import { buildClassicMenuRows, formatClassicMenuWhatsAppText } from '../lib/classicMenuFormat';
 import { buildDigitalMenuUrl, buildWhatsAppShareUrl, formatPublicApprovalWhatsApp } from '../lib/whatsappFormat';
-import { ORDERS_WHATSAPP_PHONE } from '../lib/constants';
+import { buildSellerOrderWhatsAppUrl, SELLER_WHATSAPP_MISSING_ERROR } from '../lib/businessConfig';
 import { isProductInStock, loadStockMap } from '../lib/stockState';
 import {
   SALE_FORMAT_LABELS,
@@ -907,8 +907,6 @@ export function DigitalMenuPage() {
       } catch {}
       fetchCustomerHistory(nextProfile);
 
-      const targetPhone = ORDERS_WHATSAPP_PHONE;
-
       const addedItemsForWa = cartRows.map((r) => ({
         product_id: r.productId,
         product_name: r.label,
@@ -947,7 +945,14 @@ export function DigitalMenuPage() {
         previous_total: isMerging ? activeFridayOrder.total_amount : undefined,
         added_items: isMerging ? addedItemsForWa : undefined,
       });
-      const waUrl = buildWhatsAppShareUrl(waText, targetPhone);
+      const waUrl = buildSellerOrderWhatsAppUrl(
+        { admin_whatsapp_phone: data?.admin_whatsapp_phone },
+        waText
+      );
+      if (!waUrl) {
+        setError(SELLER_WHATSAPP_MISSING_ERROR);
+        return;
+      }
       const totalSavedAmount = Math.round(
         (cartSummary.totalSavings + (isMerging ? mergeCalculation.crossOrderMixBonus : 0)) * 100
       ) / 100;

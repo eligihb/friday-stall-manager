@@ -31,6 +31,7 @@ import { PaymentProofViewerButton } from './PaymentProofUpload';
 import { isCustomerEditLocked } from '../lib/orderLifecycle';
 import { formatDeliveryDayBadge } from '../lib/accountingEngine';
 import { apiFetch } from '../lib/api';
+import { OrderCancelDeleteModal } from './OrderCancelDeleteModal';
 import { IconTooltipButton } from './ui/IconTooltipButton';
 import { buildCustomerPortalUrl, buildWhatsAppShareUrl, formatOrderWhatsApp } from '../lib/whatsappFormat';
 import { getOrderPaymentMeta } from '../lib/paymentMeta';
@@ -142,6 +143,7 @@ export function OrderCard({
   const [approvedNotice, setApprovedNotice] = useState(false);
   const [showChanges, setShowChanges] = useState(false);
   const [lateOverride, setLateOverride] = useState(Boolean(order.allow_late_override));
+  const [cancelModalOpen, setCancelModalOpen] = useState(false);
   const [togglingOverride, setTogglingOverride] = useState(false);
   const [waSentAt, setWaSentAt] = useState<string | null>(order.whatsapp_sent_at || null);
   const [showLedgerInfo, setShowLedgerInfo] = useState(false);
@@ -819,28 +821,38 @@ export function OrderCard({
         className="mt-3.5 pt-3 border-t border-[#F3E9DC] space-y-2.5"
         onClick={(e) => e.stopPropagation()}
       >
-        {order.status === 'cancel_requested' ? (
-          <div className="p-2.5 rounded-xl bg-orange-50 border border-orange-300 space-y-2">
-            <div className="flex items-center gap-1.5 text-xs font-extrabold text-orange-900">
+        {(order.status === 'cancel_pending' || order.status === 'cancel_requested') ? (
+          <div className="p-2.5 rounded-xl bg-orange-50 border-2 border-orange-300 space-y-2">
+            <div className="flex items-center gap-1.5 text-xs font-extrabold text-orange-950">
               <AlertTriangle className="w-4 h-4 text-orange-600 shrink-0" />
-              <span>הלקוח ביקש לבטל הזמנה זו — נדרש אישור מוכר</span>
+              <span>ממתין לביטול — הלקוח ביקש לבטל הזמנה זו</span>
             </div>
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => onCycleStatus(order, 'cancelled')}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setCancelModalOpen(true);
+                }}
                 className="min-h-[42px] px-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5"
               >
                 <XCircle className="w-4 h-4 shrink-0" />
-                <span>אשר ביטול הזמנה</span>
+                <span>אשר ביטול</span>
               </button>
               <button
                 type="button"
-                onClick={() => onCycleStatus(order, 'received')}
+                onClick={async (e) => {
+                  e.stopPropagation();
+                  await apiFetch(`/api/orders/${order.id}/cancel`, {
+                    method: 'POST',
+                    body: JSON.stringify({ action: 'reject_cancel' }),
+                  });
+                  onCycleStatus(order, order.cancellationPreviousStatus || order.pre_cancel_status || 'pending');
+                }}
                 className="min-h-[42px] px-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5"
               >
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>דחה ביטול</span>
+                <span>דחה בקשת ביטול</span>
               </button>
             </div>
           </div>
@@ -1032,10 +1044,10 @@ export function OrderCard({
               rel="noopener noreferrer"
               onClick={() => void toggleWhatsappSent(new Date().toISOString())}
               className="min-h-[44px] px-3 rounded-xl bg-[#25D366]/15 hover:bg-[#25D366]/25 border border-[#25D366]/40 text-emerald-900 text-xs font-extrabold flex items-center justify-center gap-1 shrink-0 active:scale-[0.98]"
-              title="שלח בוואטסאפ ללקוח"
+              title="שלח אישור ללקוח בוואטסאפ"
             >
               <Share2 className="w-4 h-4 text-[#128C7E] shrink-0" />
-              <span className="hidden sm:inline">וואטסאפ</span>
+              <span className="hidden sm:inline">שלח אישור ללקוח</span>
             </a>
           )}
         </div>
@@ -1106,17 +1118,13 @@ export function OrderCard({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (order.status === 'deleted_by_vendor' && onPermanentDelete) {
-                    setConfirmPermanentDeleteOpen(true);
-                  } else {
-                    setConfirmDeleteOpen(true);
-                  }
+                  setCancelModalOpen(true);
                 }}
                 className="inline-flex items-center gap-1 py-1.5 px-2.5 rounded-lg bg-red-50/70 hover:bg-red-100 text-red-700 font-bold transition-colors"
-                title="מחק הזמנה"
+                title="בטל או מחק הזמנה"
               >
                 <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                <span>מחק הזמנה</span>
+                <span>בטל / מחק</span>
               </button>
             )}
           </div>
@@ -1304,6 +1312,13 @@ export function OrderCard({
           </div>
         </div>
       )}
+      <OrderCancelDeleteModal
+        order={cancelModalOpen ? order : null}
+        onClose={() => setCancelModalOpen(false)}
+        onCompleted={() => {
+          onCycleStatus?.(order, 'cancelled');
+        }}
+      />
     </div>
   );
 }

@@ -99,6 +99,7 @@ export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
   received: 'התקבל',
   ready: 'מוכן למסירה',
   delivered: 'נמסר',
+  cancel_pending: 'ממתין לביטול',
   cancel_requested: 'ממתין לאישור ביטול',
   cancelled: 'בוטל',
   deleted_by_vendor: 'נמחקה',

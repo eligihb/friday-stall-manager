@@ -21,8 +21,8 @@ import {
   getUpcomingFridays,
 } from '../lib/format';
 import { getFridayPricingStatus } from '../lib/pricingCutoff';
-import { buildWhatsAppShareUrl, formatPublicApprovalWhatsApp } from '../lib/whatsappFormat';
-import { ORDERS_WHATSAPP_PHONE } from '../lib/constants';
+import { formatPublicApprovalWhatsApp } from '../lib/whatsappFormat';
+import { buildSellerOrderWhatsAppUrl, SELLER_WHATSAPP_MISSING_ERROR } from '../lib/businessConfig';
 import { isProductInStock, loadStockMap } from '../lib/stockState';
 import { APP_BRAND_NAME, APP_VERSION } from '../lib/version';
 import { BottomSheet } from '../components/BottomSheet';
@@ -218,7 +218,14 @@ export function PublicStorefront({ onOpenStaffLogin }: PublicStorefrontProps) {
         total_amount: res.total_amount,
         notes: notes.trim(),
       });
-      const waUrl = buildWhatsAppShareUrl(waText, ORDERS_WHATSAPP_PHONE);
+      const waUrl = buildSellerOrderWhatsAppUrl(
+        { admin_whatsapp_phone: storefront?.admin_whatsapp_phone },
+        waText
+      );
+      if (!waUrl) {
+        setError(SELLER_WHATSAPP_MISSING_ERROR);
+        return;
+      }
 
       setReceipt({
         id: res.id,

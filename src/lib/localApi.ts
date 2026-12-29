@@ -1,6 +1,8 @@
 import { resolveListPrice } from './pricing';
 import { normalizePaymentMethod } from './paymentMethods';
 import { canCustomerSelfCancel, isBeforePreorderCutoff } from './orderCutoff';
+import { appendDeletionAuditLog } from './deletionAuditLog';
+import { CANCELLATION_REASON_LABELS } from './businessConfig';
 import { toLocalISODate } from './format';
 import { ORDERS_WHATSAPP_LOCAL_PHONE } from './constants';
 import { isBakeryOrderProduct, isFalafelPitaPack } from './productUtils';
@@ -119,6 +121,7 @@ interface LocalDb {
   supplier_payment_reports?: SupplierPaymentReport[];
   waste_logs?: StoredWasteLog[];
   deleted_order_notices?: DeletedOrderNotice[];
+  deleted_order_ids?: number[];
   deleted_user_ids?: number[];
   deleted_transaction_ids?: number[];
   deleted_product_ids?: number[];
@@ -645,13 +648,10 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     db.settings = {
       business_name: 'דוכן שישי תימני',
       admin_whatsapp_phone: ORDERS_WHATSAPP_LOCAL_PHONE,
+      seller_whatsapp_phone: ORDERS_WHATSAPP_LOCAL_PHONE,
       default_delivery_fee: 0,
       whatsapp_footer: 'שבת שלום ומבורכת! 🕯️',
     };
-  }
-  const adminWaDigits = String(db.settings.admin_whatsapp_phone || '').replace(/\D/g, '');
-  if (!adminWaDigits || adminWaDigits.endsWith('542452100') || adminWaDigits.endsWith('505551000')) {
-    db.settings.admin_whatsapp_phone = ORDERS_WHATSAPP_LOCAL_PHONE;
   }
   if (db.settings.business_name === 'המטבח התימני') {
     db.settings.business_name = 'דוכן שישי תימני';
@@ -3004,11 +3004,30 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
   if (path === '/api/settings' && method === 'PUT') {
     requireSuperAdmin();
     const incomingBp = body.bakeryProfile && typeof body.bakeryProfile === 'object' ? body.bakeryProfile as Record<string, unknown> : null;
+    const nextSellerWa =
+      body.seller_whatsapp_phone !== undefined
+        ? String(body.seller_whatsapp_phone || '').trim()
+        : body.admin_whatsapp_phone !== undefined
+        ? String(body.admin_whatsapp_phone || '').trim()
+        : String(db.settings.seller_whatsapp_phone || db.settings.admin_whatsapp_phone || '').trim();
     db.settings = {
       ...db.settings,
-      business_name: String(body.business_name || db.settings.business_name || 'דוכן שישי תימני').trim(),
-      admin_whatsapp_phone: String(body.admin_whatsapp_phone || db.settings.admin_whatsapp_phone || '').trim(),
+      business_name: String(body.business_name ?? db.settings.business_name ?? 'דוכן שישי תימני').trim(),
+      ...(body.business_address !== undefined
+        ? { business_address: String(body.business_address || '').trim() }
+        : {}),
+      ...(body.pickup_hours !== undefined
+        ? { pickup_hours: String(body.pickup_hours || '').trim() }
+        : {}),
+      admin_whatsapp_phone: nextSellerWa,
+      seller_whatsapp_phone: nextSellerWa,
+      ...(Array.isArray(body.enabled_payment_methods)
+        ? { enabled_payment_methods: body.enabled_payment_methods }
+        : {}),
       default_delivery_fee: Math.max(0, Number(body.default_delivery_fee ?? db.settings.default_delivery_fee ?? 0)),
+      ...(body.free_delivery_threshold !== undefined
+        ? { free_delivery_threshold: Math.max(0, Number(body.free_delivery_threshold) || 0) }
+        : {}),
       whatsapp_footer: String(body.whatsapp_footer ?? db.settings.whatsapp_footer ?? '').trim(),
       ...(incomingBp
         ? {
@@ -3029,7 +3048,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       action: 'עדכון הגדרות עסק',
       targetLabel: db.settings.business_name,
     }, false);
-    saveDb(db);
+    saveDb(db, false);
+    await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
     return { settings: db.settings } as T;
   }
 
@@ -5013,6 +5033,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     const orderId = Number(orderCancelMatch[1]);
     const ord = db.orders.find((o) => Number(o.id) === orderId);
     if (!ord) throwErr('ההזמנה לא נמצאה', 404);
+    const nowIso = new Date().toISOString();
 
     const isCustomerSelfCancel = !isOperator;
     if (isCustomerSelfCancel) {
@@ -5022,25 +5043,145 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       if (ord.status === 'cancelled' || ord.status === 'deleted_by_vendor') {
         throwErr('ההזמנה כבר בוטלה', 400);
       }
+      if (ord.status === 'cancel_pending') {
+        throwErr('בקשת הביטול כבר ממתינה לאישור המוכר', 400);
+      }
       if (ord.status === 'delivered') {
         throwErr('לא ניתן לבטל הזמנה שכבר נמסרה', 400);
       }
       if (!canCustomerSelfCancel(ord.friday_date)) {
         throwErr('מועד הביטול העצמי עבר (ניתן לבטל עד יום חמישי בשעה 23:59)', 400);
       }
+
+      // בקשת ביטול ע"י לקוח -> עוברת ל-cancel_pending עד אישור מנהל (ללא מחיקת תשלום/הזמנה)
+      ord.cancellationPreviousStatus = ord.status;
+      ord.status = 'cancel_pending';
+      ord.cancellationReason = 'customer_request';
+      ord.cancellationVisibility = 'customer';
+      ord.cancellationRequestedAt = nowIso;
+      ord.cancellation_reason = 'בוטלה על ידי הלקוח';
+      ord.updated_at = nowIso;
+
+      appendActivityLog({
+        actorId: me.id,
+        actorName: me.name,
+        actorRole: me.role,
+        action: 'בקשת ביטול הזמנה ע"י לקוח',
+        targetLabel: `הזמנה #${ord.id} — ${ord.recipient_name}`,
+        details: 'ממתין לאישור מוכר',
+      }, false);
+      saveDb(db, false);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+      return {
+        ok: true,
+        order: ord,
+        customer_message: 'בקשת הביטול נשלחה וממתינה לאישור המוכר.',
+      } as T;
     }
 
-    const reason =
+    // פעולות מנהל על הזמנה: דחיית בקשת ביטול / ביטול גלוי / מחיקת מנהל (מוסתר) / מחיקה לצמיתות
+    if (body.action === 'reject_cancel') {
+      const restoredStatus: OrderStatus =
+        ord.cancellationPreviousStatus &&
+        ord.cancellationPreviousStatus !== 'cancel_pending' &&
+        ord.cancellationPreviousStatus !== 'cancelled'
+          ? ord.cancellationPreviousStatus
+          : 'pending';
+      ord.status = restoredStatus;
+      ord.cancellationRequestedAt = null;
+      ord.cancellationResolvedAt = nowIso;
+      ord.cancellationResolvedBy = me.name;
+      ord.updated_at = nowIso;
+      appendActivityLog({
+        actorId: me.id,
+        actorName: me.name,
+        actorRole: me.role,
+        action: 'דחיית בקשת ביטול',
+        targetLabel: `הזמנה #${ord.id} — ${ord.recipient_name}`,
+        details: `הוחזר לסטטוס ${restoredStatus}`,
+      }, false);
+      saveDb(db, false);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+      return { ok: true, order: ord } as T;
+    }
+
+    const cancelMode = String(body.mode || 'visible_cancel') as
+      | 'visible_cancel'
+      | 'admin_delete'
+      | 'permanent_delete';
+    const requestedVisibility =
+      cancelMode === 'admin_delete'
+        ? 'hidden'
+        : body.cancellationVisibility === 'hidden'
+        ? 'hidden'
+        : 'customer';
+
+    // אכיפת admin בלבד עבור מחיקת מנהל (מוסתר), מחיקה לצמיתות ודריסת נראות
+    if (
+      cancelMode === 'admin_delete' ||
+      cancelMode === 'permanent_delete' ||
+      requestedVisibility === 'hidden'
+    ) {
+      requireSuperAdmin();
+    }
+
+    if (cancelMode === 'permanent_delete') {
+      if (!Array.isArray(db.deleted_order_ids)) db.deleted_order_ids = [];
+      if (!Array.isArray(db.deleted_uids)) db.deleted_uids = [];
+      if (!db.deleted_order_ids.includes(orderId)) db.deleted_order_ids.push(orderId);
+      if (ord.uid && !db.deleted_uids.includes(ord.uid)) db.deleted_uids.push(ord.uid);
+      const affectedUid = ord.user_id;
+      const affectedPayer = ord.payer_id;
+      const targetName = ord.recipient_name;
+      const targetTotal = ord.total_amount;
+
+      db.orders = db.orders.filter((o) => Number(o.id) !== orderId);
+      db.order_items = db.order_items.filter((oi) => Number(oi.order_id) !== orderId);
+
+      if (affectedUid != null) recalculateUserBalance(Number(affectedUid));
+      if (affectedPayer != null) recalculateUserBalance(Number(affectedPayer));
+
+      appendDeletionAuditLog({
+        ledgerType: 'user',
+        targetLabel: `מחיקה לצמיתות — הזמנה #${orderId} (${targetName})`,
+        amount: targetTotal,
+        deletedBy: me.name || 'מנהל',
+        reason: String(body.cancellationNote || body.reason || 'מחיקה לצמיתות ע"י מנהל').trim(),
+        entityId: affectedUid ?? orderId,
+        entityName: targetName,
+      });
+      appendActivityLog({
+        actorId: me.id,
+        actorName: me.name,
+        actorRole: me.role,
+        action: 'מחיקת הזמנה לצמיתות',
+        targetLabel: `הזמנה #${orderId} — ${targetName}`,
+      }, false);
+      saveDb(db, false);
+      await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+      return { ok: true, deleted: true } as T;
+    }
+
+    const reasonCode =
+      cancelMode === 'admin_delete'
+        ? 'admin_delete'
+        : String(
+            body.cancellationReason ||
+              (ord.status === 'cancel_pending' || ord.cancellationReason === 'customer_request'
+                ? 'customer_request'
+                : 'customer_changed_mind')
+          ).trim();
+    const reasonText =
       String(body.reason || '').trim() ||
-      (isCustomerSelfCancel ? 'בוטלה ע"י הלקוחה לפני מועד החיתוך' : 'בוטלה ע"י המוכר');
-    const rejectPending = isCustomerSelfCancel ? false : body.reject_pending_tx !== false;
+      CANCELLATION_REASON_LABELS[reasonCode] ||
+      'בוטלה ע"י המוכר';
+    const rejectPending = body.reject_pending_tx !== false;
     const paidResRaw = String(body.paid_resolution || '');
-    const nowIso = new Date().toISOString();
 
     if (ord.status !== 'cancelled') {
       ord.pre_cancel_total = ord.total_amount;
       ord.pre_cancel_paid = ord.paid_amount;
-      ord.pre_cancel_status = ord.status;
+      ord.pre_cancel_status = ord.cancellationPreviousStatus || ord.status;
     }
 
     const linkedTxs = db.transactions.filter(
@@ -5065,46 +5206,51 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       db.transactions = db.transactions.filter((t) => !rejectIds.has(Number(t.id)));
     }
 
-    const hasRecordedPaymentOrProof =
-      approvedTxs.length > 0 ||
-      Number(ord.paid_amount || 0) > 0 ||
-      (isCustomerSelfCancel && (pendingTxs.length > 0 || Boolean(ord.payment_proof_image || ord.payment_reference)));
-
     let resolution: 'credit_kept' | 'refund_manual' | 'pending_rejected' | 'unpaid' = 'unpaid';
-    if (hasRecordedPaymentOrProof) {
-      resolution = !isCustomerSelfCancel && paidResRaw === 'refund_manual' ? 'refund_manual' : 'credit_kept';
+    if (approvedTxs.length > 0 || Number(ord.paid_amount || 0) > 0) {
+      resolution = paidResRaw === 'refund_manual' ? 'refund_manual' : 'credit_kept';
     } else if (pendingTxs.length > 0 && rejectPending) {
       resolution = 'pending_rejected';
     }
 
     ord.status = 'cancelled';
-    ord.cancelled_by = isCustomerSelfCancel ? 'customer' : 'vendor';
+    ord.cancelled_by = reasonCode === 'customer_request' ? 'customer' : 'vendor';
     ord.cancelled_at = nowIso;
-    ord.cancellation_reason = reason;
+    ord.cancellation_reason = reasonText;
+    ord.cancellationReason = reasonCode;
+    ord.cancellationVisibility = requestedVisibility;
+    ord.cancellationResolvedAt = nowIso;
+    ord.cancellationResolvedBy = me.name;
+    ord.cancellationNote = String(body.cancellationNote || '').trim() || null;
     ord.cancellation_payment_resolution = resolution;
     ord.updated_at = nowIso;
 
     if (ord.user_id != null) recalculateUserBalance(Number(ord.user_id));
     if (ord.payer_id != null) recalculateUserBalance(Number(ord.payer_id));
 
+    if (cancelMode === 'admin_delete' || requestedVisibility === 'hidden') {
+      appendDeletionAuditLog({
+        ledgerType: 'user',
+        targetLabel: `מחיקת מנהל (מוסתר) — הזמנה #${ord.id} (${ord.recipient_name})`,
+        amount: ord.total_amount,
+        deletedBy: me.name || 'מנהל',
+        reason: String(body.cancellationNote || reasonText || 'מחיקת מנהל').trim(),
+        entityId: ord.user_id ?? ord.id,
+        entityName: ord.recipient_name,
+      });
+    }
+
     appendActivityLog({
       actorId: me.id,
       actorName: me.name,
       actorRole: me.role,
-      action: isCustomerSelfCancel ? 'ביטול עצמי של הזמנה' : 'ביטול הזמנה',
+      action: requestedVisibility === 'hidden' ? 'מחיקת מנהל (מוסתר מהלקוח)' : 'ביטול הזמנה',
       targetLabel: `הזמנה #${ord.id} — ${ord.recipient_name}`,
-      details: `${reason}${resolution === 'credit_kept' ? ' (התשלום נשמר לזכות הלקוח)' : resolution === 'refund_manual' ? ' (החזר בטיפול)' : ''}`,
+      details: `${reasonText}${resolution === 'credit_kept' ? ' (התשלום נשמר לזכות הלקוח)' : resolution === 'refund_manual' ? ' (החזר בטיפול)' : ''}`,
     }, false);
     saveDb(db, false);
     await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
-    return {
-      ok: true,
-      order: ord,
-      customer_message:
-        resolution === 'credit_kept'
-          ? 'ההזמנה בוטלה. התשלום שכבר בוצע נשמר מתועד לזכותך להזמנה הבאה.'
-          : 'ההזמנה בוטלה בהצלחה.',
-    } as T;
+    return { ok: true, order: ord } as T;
   }
 
   // --- CUSTOMER / IMPERSONATION MARK ORDER AS SENT TO SELLER ON WHATSAPP ---

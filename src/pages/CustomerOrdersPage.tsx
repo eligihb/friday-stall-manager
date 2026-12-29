@@ -131,7 +131,7 @@ export function CustomerOrdersPage() {
   const [allCustomersModalOpen, setAllCustomersModalOpen] = useState(false);
   const [allCustomersModalSearch, setAllCustomersModalSearch] = useState('');
   const [sortBy, setSortBy] = useState<'friday_desc' | 'newest' | 'oldest' | 'amount_desc' | 'amount_asc' | 'name'>('friday_desc');
-  const [cancelReasonChoice, setCancelReasonChoice] = useState<string>('לבקשת הלקוחה');
+  const [cancelReasonChoice, setCancelReasonChoice] = useState<string>('לבקשת הלקוח');
   const [cancelReasonFree, setCancelReasonFree] = useState<string>('');
   const [cancelRejectPending, setCancelRejectPending] = useState<boolean>(true);
   const [cancelPaidResolution, setCancelPaidResolution] = useState<'credit_kept' | 'refund_manual'>('credit_kept');
@@ -1234,7 +1234,7 @@ export function CustomerOrdersPage() {
                       onDuplicate={openDuplicateModal}
                       onDelete={(_id, ord) => {
                         const target = ord || o;
-                        setCancelReasonChoice('לבקשת הלקוחה');
+                        setCancelReasonChoice('לבקשת הלקוח');
                         setCancelReasonFree('');
                         setCancelRejectPending(true);
                         setCancelPaidResolution('credit_kept');
@@ -1696,7 +1696,7 @@ export function CustomerOrdersPage() {
                           tooltip="בטל / מחק הזמנה"
                           variant="danger"
                           onClick={() => {
-                            setCancelReasonChoice('לבקשת הלקוחה');
+                            setCancelReasonChoice('לבקשת הלקוח');
                             setCancelReasonFree('');
                             setCancelRejectPending(true);
                             setCancelPaidResolution('credit_kept');
@@ -2805,7 +2805,7 @@ export function CustomerOrdersPage() {
                   <div className="space-y-2.5">
                     <div className="text-xs font-extrabold text-slate-700">סיבת הביטול:</div>
                     <div className="grid grid-cols-2 gap-1.5">
-                      {(['לבקשת הלקוחה', 'נגמר המלאי', 'לא התקבל תשלום', 'טקסט חופשי'] as const).map((r) => (
+                      {(['לבקשת הלקוח', 'נגמר המלאי', 'לא התקבל תשלום', 'טקסט חופשי'] as const).map((r) => (
                         <button
                           key={r}
                           type="button"

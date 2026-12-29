@@ -123,6 +123,7 @@ export type OrderStatus =
   | 'received'
   | 'ready'
   | 'delivered'
+  | 'cancel_pending'
   | 'cancel_requested'
   | 'cancelled'
   | 'deleted_by_vendor';
@@ -192,8 +193,26 @@ export interface Order {
   /** מי ביטל את ההזמנה (המוכר או הלקוח) */
   cancelled_by?: 'vendor' | 'customer' | null;
   cancelled_at?: string | null;
-  /** סיבת ביטול ההזמנה (מוצגת בכרטיס המנהל וב"ההזמנות שלי" ללקוחה) */
+  /** סיבת ביטול ההזמנה (שדה היסטורי תואם לאחור) */
   cancellation_reason?: string | null;
+  /** קוד סיבת ביטול מובנה (תואם לאחור) */
+  cancellationReason?:
+    | 'customer_request'
+    | 'customer_changed_mind'
+    | 'wrong_order'
+    | 'test_order'
+    | 'duplicate_order'
+    | 'admin_delete'
+    | string
+    | null;
+  /** נראות הביטול ללקוח: 'customer' = גלוי ללקוח | 'hidden' = מחיקת מנהל מוסתרת מהלקוח */
+  cancellationVisibility?: 'customer' | 'hidden' | null;
+  /** הסטטוס שלפני בקשת הביטול (לשחזור במקרה של דחיית בקשת ביטול) */
+  cancellationPreviousStatus?: OrderStatus | null;
+  cancellationRequestedAt?: string | null;
+  cancellationResolvedAt?: string | null;
+  cancellationResolvedBy?: string | null;
+  cancellationNote?: string | null;
   /** אופן הטיפול בתשלום בעת ביטול ההזמנה */
   cancellation_payment_resolution?: 'credit_kept' | 'refund_manual' | 'pending_rejected' | 'unpaid' | null;
   /** ערכים לפני הביטול — לצורך שחזור הזמנה שבוטלה בטעות */
@@ -417,6 +436,9 @@ export interface BusinessSettings {
   pickup_hours?: string;
   order_phone?: string;
   admin_whatsapp_phone: string;
+  /** alias קנוני לוואטסאפ המוכר לקבלת הזמנות לקוחות (אליה) — מסונכרן עם admin_whatsapp_phone */
+  seller_whatsapp_phone?: string;
+  enabled_payment_methods?: PaymentMethod[];
   default_delivery_fee: number;
   free_delivery_threshold?: number;
   whatsapp_footer: string;

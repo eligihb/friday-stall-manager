@@ -1,5 +1,4 @@
 import { APP_VERSION } from './version';
-import { ORDERS_WHATSAPP_LOCAL_PHONE } from './constants';
 
 const APP_VERSION_STORAGE_KEY = 'fsm_app_version_v1';
 
@@ -9,32 +8,8 @@ const APP_VERSION_STORAGE_KEY = 'fsm_app_version_v1';
  */
 const STALE_UI_KEY_PREFIXES = ['fsm_ui_cache_', 'fsm_temp_', 'fsm_stale_'];
 
-/** דריסה בטוחה של מספר וואטסאפ ישן בלבד בתוך הגדרות מקומיות (ללא שום נגיעה בהזמנות/לקוחות/מחירון) */
-function enforceOrdersWhatsappPhoneInLocalCache(): void {
-  try {
-    const raw = localStorage.getItem('ht_static_db_v1');
-    if (!raw) return;
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || !parsed.settings) return;
-    const curDigits = String(parsed.settings.admin_whatsapp_phone || '').replace(/\D/g, '');
-    if (
-      !curDigits ||
-      curDigits.endsWith('542452100') ||
-      curDigits.endsWith('505551000')
-    ) {
-      parsed.settings.admin_whatsapp_phone = ORDERS_WHATSAPP_LOCAL_PHONE;
-      localStorage.setItem('ht_static_db_v1', JSON.stringify(parsed));
-    }
-  } catch {
-    // ignore parse/storage errors
-  }
-}
-
 export function runSafeCacheCleanup(): void {
   try {
-    // תמיד ודא שמספר וואטסאפ ישן בהגדרות המקומיות נדרס למספר של אליה כהן
-    enforceOrdersWhatsappPhoneInLocalCache();
-
     const prevVersion = localStorage.getItem(APP_VERSION_STORAGE_KEY);
     if (prevVersion === APP_VERSION) return;
 

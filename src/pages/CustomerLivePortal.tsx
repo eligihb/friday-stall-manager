@@ -14,7 +14,11 @@ import {
   Tag,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { ORDERS_WHATSAPP_PHONE } from '../lib/constants';
+import {
+  buildSellerOrderWhatsAppUrl,
+  isOrderHiddenFromCustomer,
+  SELLER_WHATSAPP_MISSING_ERROR,
+} from '../lib/businessConfig';
 import { getOrderProgressMeta } from '../lib/orderProgress';
 import { ensureInitialCloudHydration } from '../lib/supabaseSync';
 import {
@@ -130,9 +134,9 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
 
         if (!active) return;
         setCustomer(histRes.customer);
-        const sorted = [...(histRes.orders || [])].sort(
-          (a, b) => b.friday_date.localeCompare(a.friday_date) || b.id - a.id
-        );
+        const sorted = [...(histRes.orders || [])]
+          .filter((o) => !isOrderHiddenFromCustomer(o))
+          .sort((a, b) => b.friday_date.localeCompare(a.friday_date) || b.id - a.id);
         setOrders(sorted);
         if (sorted.length > 0) {
           setSelectedOrderId(sorted[0].id);
@@ -225,8 +229,11 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
         total_amount: cancelTarget.total_amount,
         notes: cancelTarget.notes,
       });
-      const waUrl = buildWhatsAppShareUrl(waText, ORDERS_WHATSAPP_PHONE);
-      setCancelWaUrl(waUrl);
+      const waUrl = buildSellerOrderWhatsAppUrl(settings, waText);
+      if (!waUrl) {
+        setError(SELLER_WHATSAPP_MISSING_ERROR);
+      }
+      setCancelWaUrl(waUrl || '');
       setCancelNoticeOrderId(cancelTarget.id);
       setCancelTarget(null);
       setCancelConfirmStep(1);
@@ -602,20 +609,32 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
                             <Lock className="w-4 h-4 shrink-0 text-slate-500" />
                             <span>{CUSTOMER_LOCKED_MESSAGE}</span>
                           </div>
-                          <a
-                            href={buildWhatsAppShareUrl(
+                          {(() => {
+                            const sellerHref = buildSellerOrderWhatsAppUrl(
+                              settings,
                               `שלום, לגבי הזמנה #${focusedOrder.id} (${
                                 customer?.name || focusedOrder.recipient_name
-                              }) ל-${formatFridayLabel(focusedOrder.friday_date)}: אשמח לעדכן / לשאול לגבי ההזמנה.`,
-                              ORDERS_WHATSAPP_PHONE
-                            )}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="w-full py-2.5 px-4 rounded-xl bg-[#25D366] hover:bg-[#1EB958] text-white font-extrabold text-xs inline-flex items-center justify-center gap-1.5 shadow-sm transition-colors"
-                          >
-                            <ExternalLink className="w-4 h-4 shrink-0" />
-                            <span>💬 פנייה ישירה למוכר בוואטסאפ</span>
-                          </a>
+                              }) ל-${formatFridayLabel(focusedOrder.friday_date)}: אשמח לעדכן / לשאול לגבי ההזמנה.`
+                            );
+                            if (!sellerHref) {
+                              return (
+                                <div className="text-[11px] font-bold text-red-700">
+                                  {SELLER_WHATSAPP_MISSING_ERROR}
+                                </div>
+                              );
+                            }
+                            return (
+                              <a
+                                href={sellerHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="w-full py-2.5 px-4 rounded-xl bg-[#25D366] hover:bg-[#1EB958] text-white font-extrabold text-xs inline-flex items-center justify-center gap-1.5 shadow-sm transition-colors"
+                              >
+                                <ExternalLink className="w-4 h-4 shrink-0" />
+                                <span>💬 פנייה ישירה למוכר בוואטסאפ</span>
+                              </a>
+                            );
+                          })()}
                         </div>
                       )}
                     </div>

@@ -45,6 +45,15 @@ export function getOrderProgressMeta(status: OrderStatus): OrderProgressMeta {
       badgeCls: 'bg-emerald-100 text-emerald-900',
     };
   }
+  if (status === 'cancel_pending') {
+    return {
+      percent: 25,
+      shortLabel: 'ממתין לביטול',
+      rowCls: 'bg-orange-50/90 hover:bg-orange-100/70 border-r-4 border-r-orange-500',
+      barCls: 'bg-orange-500',
+      badgeCls: 'bg-orange-100 text-orange-950',
+    };
+  }
   // pending / awaiting_approval / cancel_requested
   return {
     percent: 25,

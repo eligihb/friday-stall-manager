@@ -59,7 +59,7 @@ export function isBeforePreorderCutoff(
 }
 
 /**
- * האם הלקוחה עדיין רשאית לבטל בעצמה הזמנה לשישי הנתון (עד חמישי 23:59:59 IST).
+ * האם הלקוח עדיין רשאי לבטל בעצמו הזמנה לשישי הנתון (עד חמישי 23:59:59 IST).
  */
 export function canCustomerSelfCancel(fridayDateISO: string, now: Date = new Date()): boolean {
   return isBeforePreorderCutoff(fridayDateISO, now);
