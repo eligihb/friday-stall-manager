@@ -20,6 +20,7 @@ import { BakeryLedgerModal } from './BakeryLedgerModal';
 import { IconTooltipButton } from './ui/IconTooltipButton';
 import { useAuth } from '../context/AuthContext';
 import { apiFetch } from '../lib/api';
+import { formatISOToDDMMYYYY } from '../lib/ledgerFormat';
 import { pushLocalStateToCloud } from '../lib/supabaseSync';
 import {
   CUSTOMER_TYPE_LABELS,
@@ -1650,8 +1651,17 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                                     ) : (
                                       <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                                     ))}
-                                  <span className="text-[11px] font-bold text-slate-400">
-                                    {row.date}
+                                  <span dir="ltr" className="inline-block text-[11px] font-bold text-slate-500 tabular-nums">
+                                    {formatISOToDDMMYYYY(t?.paymentDate || row.date)}
+                                  </span>
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                      row.kind === 'credit'
+                                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                        : 'bg-red-50 text-red-700 border border-red-200'
+                                    }`}
+                                  >
+                                    {row.kind === 'credit' ? 'זכות' : 'חובה'}
                                   </span>
                                   {isGroupedFriday ? (
                                     <span className="font-extrabold text-slate-900">
@@ -1729,7 +1739,8 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
 
                               <div className="text-left shrink-0 space-y-0.5">
                                 <div
-                                  className={`font-extrabold text-sm ${
+                                  dir="ltr"
+                                  className={`inline-block font-extrabold text-sm ${
                                     t?.status === 'refunded'
                                       ? 'line-through text-slate-400'
                                       : row.kind === 'credit'

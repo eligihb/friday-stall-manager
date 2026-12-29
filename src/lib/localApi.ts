@@ -2030,6 +2030,24 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     db.uuidBackfillV325 = true;
     dbMutated = true;
   }
+  {
+    let maxCustNum = 1000;
+    for (const u of db.users) {
+      if (typeof u.customerNumber === 'number' && u.customerNumber > maxCustNum) {
+        maxCustNum = u.customerNumber;
+      }
+    }
+    const missingNumUsers = db.users
+      .filter((u) => u.role !== 'admin' && u.role !== 'staff' && !(typeof u.customerNumber === 'number' && u.customerNumber >= 1001))
+      .sort((a, b) => Number(a.id) - Number(b.id));
+    if (missingNumUsers.length > 0) {
+      for (const u of missingNumUsers) {
+        maxCustNum += 1;
+        u.customerNumber = maxCustNum;
+      }
+      dbMutated = true;
+    }
+  }
 
   if (dbMutated) {
     saveDb(db, false, false);
@@ -4058,6 +4076,21 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             ? String(body.stall_closing_date || ord.stall_closing_date || ord.friday_date || '').slice(0, 10) || null
             : null;
 
+          const payDateIso =
+            typeof body.paymentDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.paymentDate.slice(0, 10))
+              ? body.paymentDate.slice(0, 10)
+              : typeof body.payment_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.payment_date.slice(0, 10))
+              ? body.payment_date.slice(0, 10)
+              : null;
+          const todayIsraelIso = getIsraelNowDateAndTime().date;
+          const cleanFriDisp =
+            ord.friday_date && /^\d{4}-\d{2}-\d{2}$/.test(ord.friday_date.slice(0, 10))
+              ? `${ord.friday_date.slice(8, 10)}/${ord.friday_date.slice(5, 7)}/${ord.friday_date.slice(0, 4)}`
+              : '';
+          const cleanOrderAllocNote = cleanFriDisp
+            ? `הזמנה #${oid} · שישי ${cleanFriDisp}`
+            : `הזמנה #${oid}`;
+
           if (nextPaid <= 0.005) {
             // איפוס תשלום: סימון תנועות מקושרות כ-refunded (בלי מחיקה הרסנית) כך ש-paidAmount יהפוך מיד ל-0
             for (const tx of linkedActiveTxs) {
@@ -4066,11 +4099,15 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
               tx.notes = `${tx.notes || ''} [אופס בעריכת תשלום]`.trim();
             }
           } else if (linkedActiveTxs.length > 0 && (editExistingPayment || nextPaid <= existingSum + 0.005)) {
-            // עריכת תשלום קיים / הפחתה: מעדכן את הרשומה הקיימת בלי ליצור כפילות בכרטסת
+            // עריכת תשלום קיים / הפחתה: מעדכן את הרשומה הקיימת בלי ליצור כפילות ובלי לדרוס paymentDate קיים
             const primaryTx = linkedActiveTxs[linkedActiveTxs.length - 1];
             primaryTx.payment_method = pm;
             primaryTx.amount = nextPaid;
             primaryTx.order_id = ord.id;
+            if (payDateIso) {
+              primaryTx.paymentDate = payDateIso;
+              primaryTx.date = payDateIso;
+            }
             if (body.payment_reference !== undefined) {
               primaryTx.reference = String(body.payment_reference || '').trim() || undefined;
               primaryTx.payment_reference = String(body.payment_reference || '').trim() || undefined;
@@ -4088,11 +4125,13 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             }
           } else if (nextPaid > existingSum + 0.005) {
             const deltaAmt = round2(nextPaid - existingSum);
+            const effectivePayDate = payDateIso || todayIsraelIso;
             upsertTransactionSafe(
               db,
               {
                 uid: generateUniqueId('pay'),
-                date: new Date().toISOString().slice(0, 10),
+                date: effectivePayDate,
+                paymentDate: effectivePayDate,
                 friday_date: ord.friday_date,
                 type: 'income',
                 category: ord.order_type === 'supplier' ? 'תשלום הזמנת ספק' : 'תשלום הזמנת לקוח',
@@ -4101,7 +4140,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
                 user_id: ord.user_id,
                 ...(ord.customer_uid ? { customer_uid: ord.customer_uid } : {}),
                 order_id: ord.id,
-                notes: `עדכון תשלום להזמנה #${oid} — ${ord.recipient_name}`,
+                notes: cleanOrderAllocNote,
                 ...(body.payment_reference ? { reference: String(body.payment_reference).trim() } : {}),
                 ...(body.payment_proof_image ? { payment_proof_image: String(body.payment_proof_image) } : {}),
                 ...(incClosing ? { included_in_stall_closing: true, stall_closing_date: closingDt } : {}),
@@ -4366,6 +4405,21 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             ? String(body.stall_closing_date || ord.stall_closing_date || ord.friday_date || '').slice(0, 10) || null
             : null;
 
+          const payDateIso =
+            typeof body.paymentDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.paymentDate.slice(0, 10))
+              ? body.paymentDate.slice(0, 10)
+              : typeof body.payment_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.payment_date.slice(0, 10))
+              ? body.payment_date.slice(0, 10)
+              : null;
+          const todayIsraelIso = getIsraelNowDateAndTime().date;
+          const cleanFriDisp =
+            ord.friday_date && /^\d{4}-\d{2}-\d{2}$/.test(ord.friday_date.slice(0, 10))
+              ? `${ord.friday_date.slice(8, 10)}/${ord.friday_date.slice(5, 7)}/${ord.friday_date.slice(0, 4)}`
+              : '';
+          const cleanOrderAllocNote = cleanFriDisp
+            ? `הזמנה #${oid} · שישי ${cleanFriDisp}`
+            : `הזמנה #${oid}`;
+
           if (nextPaid <= 0.005) {
             for (const tx of linkedActiveTxs) {
               tx.status = 'refunded';
@@ -4377,6 +4431,10 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             primaryTx.payment_method = pm;
             primaryTx.amount = nextPaid;
             primaryTx.order_id = ord.id;
+            if (payDateIso) {
+              primaryTx.paymentDate = payDateIso;
+              primaryTx.date = payDateIso;
+            }
             if (body.payment_reference !== undefined) {
               primaryTx.reference = String(body.payment_reference || '').trim() || undefined;
               primaryTx.payment_reference = String(body.payment_reference || '').trim() || undefined;
@@ -4394,11 +4452,13 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             }
           } else if (nextPaid > existingSum + 0.005) {
             const deltaAmt = round2(nextPaid - existingSum);
+            const effectivePayDate = payDateIso || todayIsraelIso;
             upsertTransactionSafe(
               db,
               {
                 uid: generateUniqueId('pay'),
-                date: new Date().toISOString().slice(0, 10),
+                date: effectivePayDate,
+                paymentDate: effectivePayDate,
                 friday_date: ord.friday_date,
                 type: 'income',
                 category: ord.order_type === 'supplier' ? 'תשלום הזמנת ספק' : 'תשלום הזמנת לקוח',
@@ -4407,7 +4467,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
                 user_id: ord.user_id,
                 ...(ord.customer_uid ? { customer_uid: ord.customer_uid } : {}),
                 order_id: ord.id,
-                notes: `עדכון תשלום להזמנה #${oid} — ${ord.recipient_name}`,
+                notes: cleanOrderAllocNote,
                 ...(body.payment_reference ? { reference: String(body.payment_reference).trim() } : {}),
                 ...(body.payment_proof_image ? { payment_proof_image: String(body.payment_proof_image) } : {}),
                 ...(incClosing ? { included_in_stall_closing: true, stall_closing_date: closingDt } : {}),
@@ -4662,8 +4722,19 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     const initialPassword = isCustomer
       ? ''
       : String(body.password || DEFAULT_TEMP_PASSWORD).trim() || DEFAULT_TEMP_PASSWORD;
+    const nextCustomerNumber = (() => {
+      if (requestedRole === 'admin' || requestedRole === 'staff') return undefined;
+      let maxNum = 1000;
+      for (const existing of db.users) {
+        if (typeof existing.customerNumber === 'number' && existing.customerNumber > maxNum) {
+          maxNum = existing.customerNumber;
+        }
+      }
+      return maxNum + 1;
+    })();
     const user: StoredUser = {
       id: db.nextIds.users++,
+      ...(nextCustomerNumber !== undefined ? { customerNumber: nextCustomerNumber } : {}),
       uid: generateUniqueId('usr'),
       name,
       phone,

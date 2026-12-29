@@ -18,6 +18,7 @@ import {
   Clock,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { formatLedgerRow6Fields } from '../lib/ledgerFormat';
 import {
   formatFridayLabel,
   formatHebrewDate,
@@ -1491,154 +1492,270 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
                   אין תנועות בתאריך/סינון זה ({periodBounds.current.label}).
                 </div>
               </div>
-            ) : (
-              <div className="divide-y divide-[#F3E9DC]">
-                {periodFilteredTransactions.map((t) => {
-                  const isUnpaidExpense =
-                    t.type === 'expense' && (t.status === 'unpaid' || t.is_paid === false);
-                  const isPendingIncome = t.type === 'income' && t.status === 'pending';
-                  const isRecRow = Boolean(t.recurring_expense_template_id || t.recurring_key);
-                  const scope = t.type === 'expense' ? resolveExpenseScope(t) : null;
-                  const timeStr =
-                    t.occurred_at && t.occurred_at.length >= 16 ? t.occurred_at.slice(11, 16) : '';
-                  return (
-                    <div key={t.id} className="py-3 flex items-center justify-between gap-3 text-xs">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          {isRecRow && (
-                            <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-900 text-[10px] font-extrabold">
-                              🔄
-                            </span>
-                          )}
-                          <span className="font-extrabold text-slate-900">{t.category}</span>
-                          {scope && (
-                            <span
-                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                                scope === 'period_overhead'
-                                  ? 'bg-indigo-50 text-indigo-800 border border-indigo-200'
-                                  : 'bg-amber-50 text-amber-900 border border-amber-200'
-                              }`}
-                            >
-                              {scope === 'period_overhead' ? 'כללית' : 'שישי'}
-                            </span>
-                          )}
-                          {t.type === 'expense' && (
-                            <span
-                              className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
-                                isUnpaidExpense
-                                  ? 'bg-orange-100 text-orange-900 border border-orange-300'
-                                  : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                              }`}
-                            >
-                              {isUnpaidExpense ? 'חובה (לא שולם)' : 'שולם ✓'}
-                            </span>
-                          )}
-                          {isPendingIncome && (
-                            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-sky-100 text-sky-900 border border-sky-300">
-                              ⏳ ממתין לאישור תשלום
-                            </span>
-                          )}
-                          {t.status === 'refunded' && (
-                            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-slate-200 text-slate-700 border border-slate-300">
-                              הוחזר{t.refunded_at ? ` · ${t.refunded_at}` : ''}
-                            </span>
-                          )}
-                          {t.is_opening_balance && (
-                            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-purple-50 text-purple-900 border border-purple-200">
-                              יתרת פתיחה בזכות
-                            </span>
-                          )}
-                          <PaymentProofViewerButton
-                            proofImage={t.payment_proof_image}
-                            reference={t.reference}
-                          />
-                          <span className="px-2 py-0.5 rounded-full bg-[#FAF6F0] border border-[#E8D5BE] text-[10px] font-bold text-slate-600">
-                            {PAYMENT_METHOD_LABELS[t.payment_method] || t.payment_method}
-                          </span>
-                          {t.user_id && t.user_name && (
-                            <button
-                              type="button"
-                              onClick={() => openContactById(t.user_id!)}
-                              className="text-[#C85A17] font-bold hover:underline"
-                            >
-                              {t.user_name}
-                            </button>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1.5 flex-wrap">
-                          <span>{formatHebrewDate(t.friday_date || t.date)}</span>
-                          {timeStr && <span dir="ltr">· {timeStr}</span>}
-                          {t.notes && <span>· {t.notes}</span>}
-                        </div>
-                      </div>
+            ) : (() => {
+              const usersById = new Map(users.map((u) => [Number(u.id), u]));
+              const ordersById = new Map(orders.map((o) => [Number(o.id), o]));
+              return (
+                <>
+                  {/* תצוגת דסקטופ (md+): טבלת 6 עמודות מיושרת */}
+                  <div className="hidden md:block overflow-x-auto">
+                    <table className="w-full text-right text-xs border-collapse">
+                      <thead>
+                        <tr className="border-b border-[#E8D5BE] text-[11px] font-extrabold text-slate-500">
+                          <th className="py-2 px-2">מזהה לקוח</th>
+                          <th className="py-2 px-2">סוג תנועה</th>
+                          <th className="py-2 px-2">סכום</th>
+                          <th className="py-2 px-2">זכות / חובה</th>
+                          <th className="py-2 px-2">תאריך תשלום</th>
+                          <th className="py-2 px-2">שיוך להזמנה / מקדמה</th>
+                          <th className="py-2 px-2 text-left">פעולות</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#F3E9DC]">
+                        {periodFilteredTransactions.map((t) => {
+                          const row = formatLedgerRow6Fields(t, { usersById, ordersById });
+                          const isUnpaidExpense =
+                            t.type === 'expense' && (t.status === 'unpaid' || t.is_paid === false);
+                          const isPendingIncome = t.type === 'income' && t.status === 'pending';
+                          return (
+                            <tr key={t.id} className="hover:bg-[#FFFBF7]">
+                              <td className="py-2.5 px-2 whitespace-nowrap">
+                                <div className="font-black text-slate-900 tabular-nums">{row.customerNumberLabel}</div>
+                                {row.customerName && t.user_id && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openContactById(t.user_id!)}
+                                    className="text-[11px] font-bold text-[#C85A17] hover:underline block truncate max-w-[120px]"
+                                  >
+                                    {row.customerName}
+                                  </button>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-2">
+                                <div className="flex items-center gap-1 flex-wrap">
+                                  <span className="font-extrabold text-slate-900">{row.txTypeLabel}</span>
+                                  {row.paymentMethodLabel && (
+                                    <span className="px-1.5 py-0.5 rounded-full bg-[#FAF6F0] border border-[#E8D5BE] text-[10px] font-bold text-slate-600">
+                                      {row.paymentMethodLabel}
+                                    </span>
+                                  )}
+                                  {isPendingIncome && (
+                                    <span className="px-1.5 py-0.5 rounded-full bg-sky-100 text-sky-900 text-[10px] font-extrabold">
+                                      ממתין לאישור
+                                    </span>
+                                  )}
+                                  {isUnpaidExpense && (
+                                    <span className="px-1.5 py-0.5 rounded-full bg-orange-100 text-orange-900 text-[10px] font-extrabold">
+                                      לא שולם
+                                    </span>
+                                  )}
+                                  <PaymentProofViewerButton proofImage={t.payment_proof_image} reference={t.reference} />
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-2 whitespace-nowrap tabular-nums">
+                                <span
+                                  dir="ltr"
+                                  className={`inline-block font-black text-sm ${
+                                    row.side === 'credit' ? 'text-emerald-700' : 'text-red-600'
+                                  }`}
+                                >
+                                  {row.signedAmountText}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-2 whitespace-nowrap">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                    row.side === 'credit'
+                                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                      : 'bg-red-50 text-red-700 border border-red-200'
+                                  }`}
+                                >
+                                  {row.sideLabel}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-2 whitespace-nowrap text-slate-700 font-bold tabular-nums">
+                                <span dir="ltr" className="inline-block">{row.paymentDateDisplay}</span>
+                              </td>
+                              <td className="py-2.5 px-2 text-slate-700 font-semibold">
+                                {row.allocationLabel}
+                              </td>
+                              <td className="py-2.5 px-2 whitespace-nowrap">
+                                <div className="flex items-center justify-end gap-1">
+                                  {isPendingIncome && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          await apiFetch(`/api/transactions/${t.id}/approve`, { method: 'POST' });
+                                          await loadAll();
+                                        }}
+                                        className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-extrabold"
+                                      >
+                                        ✓ אשר
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          if (!window.confirm('לדחות ולמחוק את דיווח התשלום הממתין?')) return;
+                                          await apiFetch(`/api/transactions/${t.id}/reject`, { method: 'POST' });
+                                          await loadAll();
+                                        }}
+                                        className="px-2 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[10px] font-extrabold"
+                                      >
+                                        דחה
+                                      </button>
+                                    </>
+                                  )}
+                                  {isUnpaidExpense && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openMarkPaidModal(t)}
+                                      className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-extrabold"
+                                    >
+                                      ✓ שולם
+                                    </button>
+                                  )}
+                                  {t.type === 'expense' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openExpenseModal('weekly', t)}
+                                      className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500"
+                                      title="ערוך"
+                                    >
+                                      <Edit3 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => setDeleteTxId(t.id)}
+                                    className="p-1.5 rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-600"
+                                    title="מחק"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
-                        {isPendingIncome && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                await apiFetch(`/api/transactions/${t.id}/approve`, { method: 'POST' });
-                                await loadAll();
-                              }}
-                              className="px-2.5 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-extrabold"
-                            >
-                              ✓ אשר תשלום
-                            </button>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                if (!window.confirm('לדחות ולמחוק את דיווח התשלום הממתין?')) return;
-                                await apiFetch(`/api/transactions/${t.id}/reject`, { method: 'POST' });
-                                await loadAll();
-                              }}
-                              className="px-2 py-1 rounded-xl bg-red-600 hover:bg-red-700 text-white text-[10px] font-extrabold"
-                            >
-                              דחה
-                            </button>
-                          </>
-                        )}
-                        {isUnpaidExpense && (
-                          <button
-                            type="button"
-                            onClick={() => openMarkPaidModal(t)}
-                            className="px-2.5 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-extrabold"
-                          >
-                            ✓ סמן שולם
-                          </button>
-                        )}
-                        <span
-                          className={`font-extrabold text-sm ${
-                            t.type === 'income' ? 'text-emerald-700' : 'text-red-600'
-                          }`}
-                        >
-                          {t.type === 'income' ? '+' : '-'}
-                          {formatILS(t.amount)}
-                        </span>
-                        {t.type === 'expense' && (
-                          <button
-                            type="button"
-                            onClick={() => openExpenseModal('weekly', t)}
-                            className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500"
-                            title="ערוך"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setDeleteTxId(t.id)}
-                          className="p-1.5 rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-600"
-                          title="מחק"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+                  {/* תצוגת מובייל (360px): כרטיס קומפקטי מסודר של 2–3 שורות עם 6 השדות */}
+                  <div className="md:hidden divide-y divide-[#F3E9DC]">
+                    {periodFilteredTransactions.map((t) => {
+                      const row = formatLedgerRow6Fields(t, { usersById, ordersById });
+                      const isUnpaidExpense =
+                        t.type === 'expense' && (t.status === 'unpaid' || t.is_paid === false);
+                      const isPendingIncome = t.type === 'income' && t.status === 'pending';
+                      return (
+                        <div key={t.id} className="py-2.5 space-y-1.5 text-xs">
+                          {/* שורה 1: מזהה לקוח + שם + סוג תנועה + אמצעי תשלום | סכום (dir="ltr") + תגית זכות/חובה */}
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 text-[10px] font-black tabular-nums">
+                                #{row.customerNumberLabel}
+                              </span>
+                              {row.customerName && t.user_id && (
+                                <button
+                                  type="button"
+                                  onClick={() => openContactById(t.user_id!)}
+                                  className="text-[#C85A17] font-extrabold truncate max-w-[110px]"
+                                >
+                                  {row.customerName}
+                                </button>
+                              )}
+                              <span className="font-extrabold text-slate-900">{row.txTypeLabel}</span>
+                              {row.paymentMethodLabel && (
+                                <span className="px-1.5 py-0.5 rounded-full bg-[#FAF6F0] border border-[#E8D5BE] text-[10px] font-bold text-slate-600">
+                                  {row.paymentMethodLabel}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
+                              <span
+                                dir="ltr"
+                                className={`inline-block font-black text-sm ${
+                                  row.side === 'credit' ? 'text-emerald-700' : 'text-red-600'
+                                }`}
+                              >
+                                {row.signedAmountText}
+                              </span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                  row.side === 'credit'
+                                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                    : 'bg-red-50 text-red-700 border border-red-200'
+                                }`}
+                              >
+                                {row.sideLabel}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* שורה 2: תאריך תשלום בפועל + שיוך להזמנה/מקדמה + אייקוני פעולה */}
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                            <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
+                              <span>
+                                תאריך תשלום:{' '}
+                                <strong dir="ltr" className="inline-block text-slate-800 tabular-nums">
+                                  {row.paymentDateDisplay}
+                                </strong>
+                              </span>
+                              <span>·</span>
+                              <span className="font-bold text-slate-700 truncate">{row.allocationLabel}</span>
+                              <PaymentProofViewerButton proofImage={t.payment_proof_image} reference={t.reference} />
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {isPendingIncome && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await apiFetch(`/api/transactions/${t.id}/approve`, { method: 'POST' });
+                                    await loadAll();
+                                  }}
+                                  className="px-2 py-0.5 rounded-lg bg-emerald-600 text-white text-[10px] font-extrabold"
+                                >
+                                  ✓ אשר
+                                </button>
+                              )}
+                              {isUnpaidExpense && (
+                                <button
+                                  type="button"
+                                  onClick={() => openMarkPaidModal(t)}
+                                  className="px-2 py-0.5 rounded-lg bg-emerald-600 text-white text-[10px] font-extrabold"
+                                >
+                                  ✓ שולם
+                                </button>
+                              )}
+                              {t.type === 'expense' && (
+                                <button
+                                  type="button"
+                                  onClick={() => openExpenseModal('weekly', t)}
+                                  className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500"
+                                  title="ערוך"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setDeleteTxId(t.id)}
+                                className="p-1.5 rounded-lg hover:bg-red-50 text-slate-400 hover:text-red-600"
+                                title="מחק"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              );
+            })()}
           </section>
         </div>
       )}

@@ -719,6 +719,7 @@ export function CustomerOrdersPage() {
         paid_amount: paid,
         payment_method: method,
         ...(options?.editExistingPayment ? { edit_existing_payment: true } : {}),
+        ...(options?.paymentDate ? { paymentDate: options.paymentDate } : {}),
         ...(options?.paymentProofImage ? { payment_proof_image: options.paymentProofImage } : {}),
         ...(options?.paymentReference ? { payment_reference: options.paymentReference } : {}),
       }),

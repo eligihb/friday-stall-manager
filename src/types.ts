@@ -20,6 +20,8 @@ export interface UserAuditRef {
 
 export interface User {
   id: number;
+  /** מס' לקוח מספרי קבוע ורציף (1001+) — תואם אחורה, אינו תלוי באינדקס תצוגה */
+  customerNumber?: number;
   /** מזהה UUID ייחודי קבוע (usr_<uuid>) — עמיד בפני התנגשויות ושינויי שם */
   uid?: string;
   name: string;
@@ -287,6 +289,8 @@ export interface Transaction {
   /** מזהה UUID ייחודי קבוע (pay_<uuid> או exp_<uuid>) */
   uid?: string;
   date: string;
+  /** תאריך תשלום בפועל (YYYY-MM-DD) — מופרד לחלוטין מתאריך יום השישי של ההזמנה */
+  paymentDate?: string | null;
   friday_date: string | null;
   type: 'income' | 'expense';
   category: string;

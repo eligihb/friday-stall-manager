@@ -54,6 +54,7 @@ import {
   ORDER_STATUS_LABELS,
 } from '../lib/format';
 import { getOrderPaymentSummary, resolveAccountingFriday } from '../lib/accountingEngine';
+import { formatOrderFridayContext, getIsraelTodayISO } from '../lib/ledgerFormat';
 import {
   canCustomerSelfCancel,
   isBeforePreorderCutoff,
@@ -484,6 +485,7 @@ export function UnifiedOrderFlow({
   const [paymentProofImage, setPaymentProofImage] = useState<string | null>(null);
   const [isEditingExistingPayment, setIsEditingExistingPayment] = useState(false);
   const [adminPaymentAmountInput, setAdminPaymentAmountInput] = useState('');
+  const [adminPaymentDate, setAdminPaymentDate] = useState(() => getIsraelTodayISO());
   const [paymentMethodSelected, setPaymentMethodSelected] = useState(false);
   const [bitAmountEditing, setBitAmountEditing] = useState(false);
   const [customerBitAmountInput, setCustomerBitAmountInput] = useState('');
@@ -726,6 +728,11 @@ export function UnifiedOrderFlow({
           if (mode === 'edit' && initialOrder) {
             const sum = getOrderPaymentSummary(initialOrder, loadedTxs);
             setAdminPaymentAmountInput(sum.paidAmount > 0 ? String(sum.paidAmount) : '');
+            setAdminPaymentDate(
+              sum.latestPayment?.paidAt && /^\d{4}-\d{2}-\d{2}/.test(sum.latestPayment.paidAt)
+                ? sum.latestPayment.paidAt.slice(0, 10)
+                : getIsraelTodayISO()
+            );
             setPayAtStall(!sum.hasRecordedPayment);
             const m = sum.latestPayment?.method;
             if (m === 'bit' || m === 'paybox' || m === 'transfer' || m === 'other') {
@@ -1294,6 +1301,7 @@ export function UnifiedOrderFlow({
               ? {
                   paid_amount: step3AdminPaidValue,
                   payment_method: chosenPm,
+                  paymentDate: adminPaymentDate || getIsraelTodayISO(),
                   edit_existing_payment: Boolean(editPaymentSummary?.hasRecordedPayment),
                 }
               : {}),
@@ -2465,6 +2473,26 @@ export function UnifiedOrderFlow({
               {normalizedRole !== 'supplier' && (
                 <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3 space-y-3">
                   {/* מצב תשלום קנוני מהכרטסת + היסטוריית עריכה + נעילת תשלום קיים (למנהל בלבד) */}
+                  {effectiveIsAdmin && mode === 'edit' && initialOrder && (
+                    <div className="px-3 py-1.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] text-[11px] font-extrabold text-slate-700">
+                      {formatOrderFridayContext(initialOrder.id, orderFridayDate)}
+                    </div>
+                  )}
+                  {effectiveIsAdmin && orderType !== 'charity' && (
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">
+                        תאריך תשלום בפועל
+                      </label>
+                      <input
+                        type="date"
+                        dir="ltr"
+                        disabled={isAdminPaymentLocked}
+                        value={adminPaymentDate}
+                        onChange={(e) => setAdminPaymentDate(e.target.value)}
+                        className="w-full px-3 py-1.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:opacity-60 text-left tabular-nums font-bold text-xs"
+                      />
+                    </div>
+                  )}
                   {effectiveIsAdmin && mode === 'edit' && initialOrder?.lastEditSummary && (
                     <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-950 text-xs font-extrabold">
                       ✏️ {initialOrder.lastEditSummary}

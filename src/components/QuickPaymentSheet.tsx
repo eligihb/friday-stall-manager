@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { formatILS } from '../lib/format';
 import { getOrderPaymentSummary } from '../lib/accountingEngine';
+import { formatOrderFridayContext, getIsraelTodayISO } from '../lib/ledgerFormat';
 import {
   getCurrentHHMM,
   getOrderPaymentMeta,
@@ -27,6 +28,7 @@ import type { Order, PaymentMethod, Transaction, User } from '../types';
 
 export interface QuickPaymentConfirmOptions {
   editExistingPayment?: boolean;
+  paymentDate?: string;
   paymentProofImage?: string | null;
   paymentReference?: string;
 }
@@ -74,6 +76,7 @@ export function QuickPaymentSheet({
 
   const [partialAmount, setPartialAmount] = useState('');
   const [methodChoice, setMethodChoice] = useState<PaymentMethodChoice>('paybox');
+  const [paymentDate, setPaymentDate] = useState(() => getIsraelTodayISO());
   const [paidTime, setPaidTime] = useState(() => getCurrentHHMM());
   const [proofImage, setProofImage] = useState<string | null>(null);
   const [paymentRef, setPaymentRef] = useState('');
@@ -86,6 +89,11 @@ export function QuickPaymentSheet({
     if (!order || !paySummary) return;
     const existingMeta = getOrderPaymentMeta(order.id);
     setPartialAmount(paySummary.paidAmount > 0 ? String(paySummary.paidAmount) : '');
+    setPaymentDate(
+      paySummary.latestPayment?.paidAt && /^\d{4}-\d{2}-\d{2}/.test(paySummary.latestPayment.paidAt)
+        ? paySummary.latestPayment.paidAt.slice(0, 10)
+        : getIsraelTodayISO()
+    );
     setProofImage(order.payment_proof_image || null);
     setPaymentRef(paySummary.latestPayment?.ref || order.payment_reference || '');
     setValidationError('');
@@ -167,6 +175,7 @@ export function QuickPaymentSheet({
       }
       await onConfirm(order.id, Math.max(0, finalAmount), apiMethod, {
         editExistingPayment: Boolean(paySummary.hasRecordedPayment),
+        paymentDate: paymentDate || getIsraelTodayISO(),
         paymentProofImage: proofImage,
         paymentReference: paymentRef.trim(),
       });
@@ -190,6 +199,11 @@ export function QuickPaymentSheet({
     >
       {order && paySummary && (
         <div className="space-y-3.5">
+          {/* שורת הקשר שיוך להזמנה ויום השישי (מופרדת מתאריך התשלום בפועל) */}
+          <div className="px-3 py-1.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] text-[11px] font-extrabold text-slate-700">
+            {formatOrderFridayContext(order.id, order.friday_date)}
+          </div>
+
           {/* תיעוד עריכת הזמנה (סכום קודם -> סכום חדש) אם קיימת עריכה */}
           {order.lastEditSummary && (
             <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-950 text-xs font-extrabold">
@@ -294,19 +308,34 @@ export function QuickPaymentSheet({
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-bold text-slate-600 mb-1 flex items-center gap-1">
-              <Clock className="w-3.5 h-3.5 text-[#C85A17]" />
-              <span>שעת תשלום / העברה</span>
-            </label>
-            <input
-              type="time"
-              dir="ltr"
-              disabled={isLocked}
-              value={paidTime}
-              onChange={(e) => setPaidTime(e.target.value)}
-              className="w-full px-3.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:opacity-60 text-left tabular-nums font-bold text-sm"
-            />
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1">
+                תאריך תשלום בפועל
+              </label>
+              <input
+                type="date"
+                dir="ltr"
+                disabled={isLocked}
+                value={paymentDate}
+                onChange={(e) => setPaymentDate(e.target.value)}
+                className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:opacity-60 text-left tabular-nums font-bold text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1 flex items-center gap-1">
+                <Clock className="w-3.5 h-3.5 text-[#C85A17]" />
+                <span>שעת תשלום</span>
+              </label>
+              <input
+                type="time"
+                dir="ltr"
+                disabled={isLocked}
+                value={paidTime}
+                onChange={(e) => setPaidTime(e.target.value)}
+                className="w-full px-2.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:opacity-60 text-left tabular-nums font-bold text-xs"
+              />
+            </div>
           </div>
 
           {!isLocked && isDigitalPaymentMethod(methodChoice) && (
