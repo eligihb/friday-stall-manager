@@ -2062,12 +2062,30 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     [...list].sort((a, b) => (a.sort_order ?? a.id) - (b.sort_order ?? b.id) || a.id - b.id);
 
   if (path === '/api/public/storefront' && method === 'GET') {
+    await ensureInitialCloudHydration(false).catch(() => false);
+    db = loadDb();
+    const resolvedSellerWa =
+      db.settings.seller_whatsapp_phone ||
+      db.settings.admin_whatsapp_phone ||
+      ORDERS_WHATSAPP_LOCAL_PHONE;
     return {
       business_name: db.settings.business_name || 'דוכן שישי תימני',
       business_address: db.settings.business_address || '',
-      pickup_hours: '08:00–13:00',
-      admin_whatsapp_phone: ORDERS_WHATSAPP_LOCAL_PHONE,
+      pickup_hours: db.settings.pickup_hours || '08:00–13:00',
+      admin_whatsapp_phone: resolvedSellerWa,
+      seller_whatsapp_phone: resolvedSellerWa,
       whatsapp_footer: db.settings.whatsapp_footer || 'שבת שלום ומבורכת! 🕯️',
+      settings: {
+        business_name: db.settings.business_name || 'דוכן שישי תימני',
+        business_address: db.settings.business_address || '',
+        pickup_hours: db.settings.pickup_hours || '08:00–13:00',
+        admin_whatsapp_phone: resolvedSellerWa,
+        seller_whatsapp_phone: resolvedSellerWa,
+        enabled_payment_methods: db.settings.enabled_payment_methods,
+        default_delivery_fee: db.settings.default_delivery_fee || 0,
+        free_delivery_threshold: db.settings.free_delivery_threshold || 0,
+        whatsapp_footer: db.settings.whatsapp_footer || 'שבת שלום ומבורכת! 🕯️',
+      },
       products: sortProducts(db.products)
         .filter((p) => p.is_active)
         .map((p) => ({

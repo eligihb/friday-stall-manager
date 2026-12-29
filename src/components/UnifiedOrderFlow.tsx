@@ -692,13 +692,65 @@ export function UnifiedOrderFlow({
     if (!justOpened) return;
 
     hydrateOnOpen();
+    setActiveCategory('pastries');
+    setSearchOpen(false);
+    setSearchQuery('');
 
     let active = true;
     setLoading(true);
-    const loaders: Promise<unknown>[] = [
-      apiFetch<{ products: AdminProduct[] }>('/api/products'),
-      apiFetch<{ settings: BusinessSettings }>('/api/settings').catch(() => ({ settings: null })),
-    ];
+    const isGuest = !currentUser;
+    const loadCatalogAndSettings = async (): Promise<{
+      products: AdminProduct[];
+      settings: BusinessSettings | null;
+    }> => {
+      if (isGuest) {
+        const pub = await apiFetch<{
+          products?: AdminProduct[];
+          settings?: BusinessSettings | null;
+          business_name?: string;
+          business_address?: string;
+          pickup_hours?: string;
+          admin_whatsapp_phone?: string;
+          seller_whatsapp_phone?: string;
+          whatsapp_footer?: string;
+        }>('/api/public/storefront');
+        const fallbackSettings: BusinessSettings | null =
+          pub.settings ||
+          (pub.business_name
+            ? {
+                business_name: pub.business_name,
+                business_address: pub.business_address || '',
+                pickup_hours: pub.pickup_hours || '08:00–13:00',
+                admin_whatsapp_phone: pub.seller_whatsapp_phone || pub.admin_whatsapp_phone || '',
+                seller_whatsapp_phone: pub.seller_whatsapp_phone || pub.admin_whatsapp_phone || '',
+                default_delivery_fee: 0,
+                whatsapp_footer: pub.whatsapp_footer || '',
+              }
+            : null);
+        return { products: pub.products || [], settings: fallbackSettings };
+      }
+      try {
+        const [prodRes, settingsRes] = await Promise.all([
+          apiFetch<{ products: AdminProduct[] }>('/api/products'),
+          apiFetch<{ settings: BusinessSettings }>('/api/settings').catch(() => ({ settings: null })),
+        ]);
+        return {
+          products: prodRes.products || [],
+          settings: settingsRes?.settings || null,
+        };
+      } catch {
+        const pub = await apiFetch<{
+          products?: AdminProduct[];
+          settings?: BusinessSettings | null;
+        }>('/api/public/storefront');
+        return {
+          products: pub.products || [],
+          settings: pub.settings || null,
+        };
+      }
+    };
+
+    const loaders: Promise<unknown>[] = [loadCatalogAndSettings()];
     if (normalizedRole === 'admin') {
       loaders.push(apiFetch<{ users: User[] }>('/api/users').catch(() => ({ users: [] as User[] })));
       loaders.push(
@@ -711,15 +763,17 @@ export function UnifiedOrderFlow({
     Promise.all(loaders)
       .then((results) => {
         if (!active) return;
-        const prodRes = results[0] as { products: AdminProduct[] };
-        const settingsRes = results[1] as { settings: BusinessSettings | null };
-        const sortedProds = [...(prodRes.products || [])]
+        const catalogRes = results[0] as {
+          products: AdminProduct[];
+          settings: BusinessSettings | null;
+        };
+        const sortedProds = [...(catalogRes.products || [])]
           .filter((p) => p.is_active !== false)
           .sort((a, b) => (a.sort_order ?? 999) - (b.sort_order ?? 999) || a.id - b.id);
         setProducts(sortedProds);
-        if (settingsRes?.settings) setBizSettings(settingsRes.settings);
-        if (normalizedRole === 'admin' && results[2]) {
-          const usrRes = results[2] as { users: User[] };
+        if (catalogRes.settings) setBizSettings(catalogRes.settings);
+        if (normalizedRole === 'admin' && results[1]) {
+          const usrRes = results[1] as { users: User[] };
           const nonAdmins = (usrRes.users || []).filter((u) => u.role !== 'admin');
           setUsers(nonAdmins);
           if (mode === 'edit' && initialOrder?.user_id) {
@@ -727,8 +781,8 @@ export function UnifiedOrderFlow({
             setSelectedUser(matched);
           }
         }
-        if (normalizedRole === 'admin' && results[3]) {
-          const txRes = results[3] as { transactions: Transaction[] };
+        if (normalizedRole === 'admin' && results[2]) {
+          const txRes = results[2] as { transactions: Transaction[] };
           const loadedTxs = txRes.transactions || [];
           setAllTransactions(loadedTxs);
           if (mode === 'edit' && initialOrder) {
@@ -760,7 +814,7 @@ export function UnifiedOrderFlow({
     return () => {
       active = false;
     };
-  }, [open, hydrateOnOpen, normalizedRole, mode, initialOrder]);
+  }, [open, hydrateOnOpen, currentUser, normalizedRole, mode, initialOrder]);
 
   useEffect(() => {
     if (!open) return;
@@ -869,7 +923,13 @@ export function UnifiedOrderFlow({
         (g) =>
           g.category === 'packs' ||
           g.hasPackVariant ||
-          g.variants.some((v) => isVariantPackOrTray(v))
+          g.variants.some(
+            (v) =>
+              isVariantPackOrTray(v) ||
+              (v.unitsPerPack || 1) > 1 ||
+              v.product.sale_format === 'pack' ||
+              v.product.sale_format === 'tray'
+          )
       );
     }
     return allGroups.filter((g) => g.category === activeCategory);
@@ -1340,6 +1400,31 @@ export function UnifiedOrderFlow({
           }),
         });
         savedOrderId = Number(res.id) || 0;
+      } else if (!currentUser && normalizedRole === 'customer') {
+        const payPrefVal = payAtStall
+          ? 'cash_pickup'
+          : prepayMethod === 'bit'
+          ? 'bit'
+          : prepayMethod === 'paybox'
+          ? 'paybox'
+          : prepayMethod === 'transfer'
+          ? 'bank_transfer'
+          : 'cash_pickup';
+        const res = await apiFetch<{ id?: number; order_id?: number; total_amount?: number }>(
+          '/api/public/orders',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              friday_date: resolvedAccountingFriday,
+              recipient_name: cleanName,
+              phone: phoneInput.trim(),
+              payment_preference: payPrefVal,
+              notes: combinedNotes,
+              items: itemsPayload,
+            }),
+          }
+        );
+        savedOrderId = Number(res.id || res.order_id || 0);
       } else {
         const res = await apiFetch<{ id: number; total_amount: number }>('/api/orders', {
           method: 'POST',
@@ -1369,7 +1454,7 @@ export function UnifiedOrderFlow({
         savedOrderId = res.id;
       }
 
-      if (normalizedRole === 'customer' && !payAtStall && savedOrderId) {
+      if (currentUser && normalizedRole === 'customer' && !payAtStall && savedOrderId) {
         const declaredAmount =
           prepayMethod === 'bit' && bitPayNow > 0 ? bitPayNow : totals.amount;
         await apiFetch(`/api/orders/${savedOrderId}/payment-proof`, {
@@ -1536,10 +1621,19 @@ export function UnifiedOrderFlow({
     setCancellingOrder(true);
     setError('');
     try {
-      const res = await apiFetch<{ ok: boolean; customer_message?: string }>(
-        `/api/orders/${completedReceipt.orderId}/cancel`,
-        { method: 'POST', body: JSON.stringify({ reason: 'בוטלה על ידי הלקוח' }) }
-      );
+      const res = !currentUser
+        ? await apiFetch<{ ok: boolean; customer_message?: string }>('/api/public/request-cancel', {
+            method: 'POST',
+            body: JSON.stringify({
+              order_id: completedReceipt.orderId,
+              phone: phoneInput.trim(),
+              reason: 'בוטלה על ידי הלקוח',
+            }),
+          })
+        : await apiFetch<{ ok: boolean; customer_message?: string }>(
+            `/api/orders/${completedReceipt.orderId}/cancel`,
+            { method: 'POST', body: JSON.stringify({ reason: 'בוטלה על ידי הלקוח' }) }
+          );
       setCompletedReceipt((prev) =>
         prev
           ? {
@@ -1587,17 +1681,17 @@ export function UnifiedOrderFlow({
       }
     >
       <div
-        className={`w-full bg-[#FAF6F0] overflow-hidden flex flex-col ${
+        className={`w-full bg-[#FAF6F0] flex flex-col ${
           embedded
-            ? 'max-w-2xl mx-auto flex-1 min-h-[100dvh] sm:min-h-[100dvh] sm:border-x sm:border-[#E8D5BE] shadow-sm'
+            ? 'max-w-2xl mx-auto sm:border-x sm:border-[#E8D5BE] shadow-sm min-h-[100dvh]'
             : isGuestStep1Compact
-            ? 'max-w-sm mx-3 rounded-3xl border border-[#E8D5BE] h-auto max-h-[85dvh] shadow-2xl'
-            : 'max-w-2xl rounded-none sm:rounded-3xl border-0 sm:border sm:border-[#E8D5BE] h-[100dvh] sm:h-[92dvh] shadow-2xl'
+            ? 'max-w-sm mx-3 rounded-3xl border border-[#E8D5BE] h-auto max-h-[85dvh] shadow-2xl overflow-hidden'
+            : 'max-w-2xl rounded-none sm:rounded-3xl border-0 sm:border sm:border-[#E8D5BE] h-[100dvh] sm:h-[92dvh] shadow-2xl overflow-hidden'
         }`}
       >
         {/* ================= בר עליון נגיש: שורה 1 (% + ⚙ + × יציאה), שורה 2 (גריד שלבים מלא ללא חיתוך ב-360px) ================= */}
         <header
-          className="shrink-0 bg-[#231A14] text-white"
+          className={`shrink-0 bg-[#231A14] text-white ${embedded ? 'sticky top-0 z-30' : ''}`}
           style={{ paddingTop: 'max(0.4rem, env(safe-area-inset-top))' }}
         >
           {/* שורה 1: פס התקדמות באחוזים (%) + כפתורי עזר (⚙ מנהל בלבד + × יציאה) */}
@@ -1690,7 +1784,13 @@ export function UnifiedOrderFlow({
         </header>
 
         {/* ================= גוף המסך ================= */}
-        <main className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-3">
+        <main
+          className={
+            embedded
+              ? 'px-3 py-3 space-y-3'
+              : 'flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-3'
+          }
+        >
           {error && (
             <div className="px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold">
               {error}
@@ -1804,27 +1904,29 @@ export function UnifiedOrderFlow({
                   )}
                 </div>
 
-                {isGuestStep1Compact && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!customerName.trim()) {
-                        setError('יש להזין שם');
-                        return;
-                      }
-                      if (phoneInput.replace(/\D/g, '').length < 9) {
-                        setError('יש להזין טלפון תקין');
-                        return;
-                      }
-                      setError('');
-                      setStep(2);
-                    }}
-                    className="w-full h-11 rounded-2xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-sm font-black inline-flex items-center justify-center gap-1.5"
-                  >
-                    <Check className="w-4 h-4" />
-                    <span>אישור</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!(selectedUser?.name || customerName).trim()) {
+                      setError('יש להזין שם');
+                      return;
+                    }
+                    if (
+                      normalizedRole === 'customer' &&
+                      !isRegisteredCustomer &&
+                      phoneInput.replace(/\D/g, '').length < 9
+                    ) {
+                      setError('יש להזין טלפון תקין');
+                      return;
+                    }
+                    setError('');
+                    setStep(2);
+                  }}
+                  className="w-full h-11 rounded-2xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-sm font-black inline-flex items-center justify-center gap-1.5 shadow-sm"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>אישור</span>
+                </button>
               </div>
             </div>
           )}
@@ -3177,29 +3279,20 @@ export function UnifiedOrderFlow({
           )}
         </main>
 
-        {/* ================= כפתור פעולה ראשי קבוע בתחתית (מוסתר בשלב 2 כי סרגל הסל העליון כבר כולל המשך) ================= */}
-        {!isGuestStep1Compact && step !== 2 && (
+        {/* ================= כפתור פעולה ראשי (שלב 1 מוטמע בתוך הכרטיס ושלב 2 בסרגל הסל העליון) ================= */}
+        {step !== 1 && step !== 2 && (
           <footer
-            className="shrink-0 bg-white border-t border-[#E8D5BE] px-3 pt-2.5"
-            style={{ paddingBottom: 'max(0.85rem, env(safe-area-inset-bottom))' }}
+            className={
+              embedded
+                ? 'shrink-0 px-3 pt-2'
+                : 'shrink-0 bg-white border-t border-[#E8D5BE] px-3 pt-2.5'
+            }
+            style={{
+              paddingBottom: embedded
+                ? 'max(2.25rem, calc(env(safe-area-inset-bottom) + 1rem))'
+                : 'max(1.35rem, calc(env(safe-area-inset-bottom) + 0.5rem))',
+            }}
           >
-            {step === 1 && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (!(selectedUser?.name || customerName).trim()) {
-                    setError('יש להזין שם');
-                    return;
-                  }
-                  setError('');
-                  setStep(2);
-                }}
-                className="w-full h-11 rounded-2xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-sm font-black inline-flex items-center justify-center gap-1.5"
-              >
-                <Check className="w-4 h-4" />
-                <span>אישור</span>
-              </button>
-            )}
 
             {step === 3 && (
               normalizedRole === 'admin' ? (
