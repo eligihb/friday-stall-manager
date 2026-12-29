@@ -172,9 +172,7 @@ export interface Order {
   bundle_name?: string | null;
   /** אישור חריג מהמנהל לפתוח עריכה/ביטול ללקוח גם לאחר חמישי בחצות */
   allow_late_override?: boolean;
-  /** חותמת זמן פתיחת וואטסאפ (לפני אישור שליחה מפורש) */
-  whatsappOpenedAt?: string | null;
-  /** חותמת זמן שליחה בוואטסאפ (ISO) — מוצגת כ"נשלח בוואטסאפ ✓" */
+  /** חותמת זמן שליחה בוואטסאפ (ISO) — מקור אמת יחיד לסטטוס "נשלח בוואטסאפ ✓" */
   whatsapp_sent_at?: string | null;
   delivery_fee: number;
   credit_discount: number;

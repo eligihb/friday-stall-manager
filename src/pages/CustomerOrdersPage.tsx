@@ -127,6 +127,8 @@ export function CustomerOrdersPage() {
   const [bulkSelectMode, setBulkSelectMode] = useState(false);
   const [selectedOrderIds, setSelectedOrderIds] = useState<number[]>([]);
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkStatusChoice, setBulkStatusChoice] = useState<OrderStatus>('received');
+  const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = useState(false);
   const [viewMode, setViewMode] = useState<'list' | 'cards'>('list');
   const [quickAdminOpen, setQuickAdminOpen] = useState(false);
   const [quickAdminPresetCustomer, setQuickAdminPresetCustomer] = useState<User | null>(null);
@@ -547,6 +549,42 @@ export function CustomerOrdersPage() {
       if (allPresent) return prev.filter((id) => !ids.includes(id));
       return Array.from(new Set([...prev, ...ids]));
     });
+  };
+
+  useEffect(() => {
+    setSelectedOrderIds([]);
+  }, [fridayDate, quickFilter, statusFilter]);
+
+  const handleBulkDeleteConfirm = async () => {
+    const targets = filteredOrders.filter((o) => selectedOrderIds.includes(o.id));
+    if (targets.length === 0) {
+      setBulkDeleteConfirmOpen(false);
+      return;
+    }
+    setBulkBusy(true);
+    try {
+      for (const ord of targets) {
+        await apiFetch(`/api/orders/${ord.id}/cancel`, {
+          method: 'POST',
+          body: JSON.stringify({
+            mode: 'admin_delete',
+            cancellationReason: 'admin_delete',
+            cancellationVisibility: 'hidden',
+            cancellationNote: 'מחיקה מרוכזת ממסך ההזמנות',
+          }),
+        });
+      }
+      setSelectedOrderIds([]);
+      setBulkSelectMode(false);
+      setBulkDeleteConfirmOpen(false);
+      await loadData();
+      setSaveToast(`✓ נמחקו ${targets.length} הזמנות`);
+      window.setTimeout(() => setSaveToast(''), 3500);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה במחיקה מרוכזת');
+    } finally {
+      setBulkBusy(false);
+    }
   };
 
   const handleBulkStatusApply = async (nextStatus: OrderStatus, explicitOrders?: Order[]) => {
@@ -1182,6 +1220,81 @@ export function CustomerOrdersPage() {
               </div>
             )}
 
+            {/* סרגל "סמן הכל" + פס פעולות מרוכזות (שינוי סטטוס / מחיקה מרוכזת / בטל בחירה) */}
+            {filteredOrders.length > 0 && (() => {
+              const visibleSelected = filteredOrders.filter((o) => selectedOrderIds.includes(o.id));
+              const allVisibleSelected =
+                filteredOrders.length > 0 && visibleSelected.length === filteredOrders.length;
+              return (
+                <div className="pt-1.5 border-t border-[#F1E6D8] space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-2 min-h-[32px] px-2 rounded-lg bg-[#FAF6F0] hover:bg-amber-50 border border-[#E8D5BE] cursor-pointer font-extrabold text-slate-800 select-none">
+                      <input
+                        type="checkbox"
+                        checked={allVisibleSelected}
+                        onChange={() =>
+                          setSelectedOrderIds(
+                            allVisibleSelected ? [] : filteredOrders.map((o) => o.id)
+                          )
+                        }
+                        className="w-4 h-4 accent-[#C85A17] cursor-pointer"
+                      />
+                      <span>סמן הכל</span>
+                    </label>
+                    <span className="font-bold text-slate-600 tabular-nums">
+                      נבחרו <strong className="text-slate-900">{visibleSelected.length}</strong> מתוך{' '}
+                      <strong className="text-slate-900">{filteredOrders.length}</strong>
+                    </span>
+                  </div>
+
+                  {visibleSelected.length > 0 && (
+                    <div className="p-2 rounded-xl bg-[#231A14] text-white flex flex-wrap items-center gap-1.5">
+                      <select
+                        aria-label="בחר סטטוס להחלה מרוכזת"
+                        value={bulkStatusChoice}
+                        onChange={(e) => setBulkStatusChoice(e.target.value as OrderStatus)}
+                        className="h-9 px-2 rounded-lg bg-white text-slate-900 text-xs font-extrabold flex-1 min-w-[110px]"
+                      >
+                        {(['pending', 'received', 'ready', 'delivered', 'cancelled'] as OrderStatus[]).map(
+                          (st) => (
+                            <option key={st} value={st}>
+                              {ORDER_STATUS_LABELS[st]}
+                            </option>
+                          )
+                        )}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={bulkBusy}
+                        onClick={() => void handleBulkStatusApply(bulkStatusChoice)}
+                        className="h-9 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-black shrink-0"
+                      >
+                        {bulkBusy ? 'מעדכן...' : 'החל סטטוס'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={bulkBusy}
+                        onClick={() => setBulkDeleteConfirmOpen(true)}
+                        className="h-9 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-black shrink-0"
+                      >
+                        מחק נבחרים
+                      </button>
+                      <button
+                        type="button"
+                        disabled={bulkBusy}
+                        onClick={() => {
+                          setSelectedOrderIds([]);
+                          setBulkSelectMode(false);
+                        }}
+                        className="h-9 px-2 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-bold shrink-0"
+                      >
+                        בטל בחירה
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
             {/* סרגל בחירה מרובה קומפקטי כשמצב בחירה מרובה פעיל */}
             {bulkSelectMode && (
               <div className="pt-1.5 border-t border-[#F1E6D8] flex items-center justify-between gap-2 text-xs">
@@ -1239,7 +1352,19 @@ export function CustomerOrdersPage() {
                 const o = entry.order;
                 const isChecked = selectedOrderIds.includes(o.id);
                 return (
-                  <div key={o.id} className="relative">
+                  <div key={o.id} className={`relative rounded-2xl transition-shadow ${isChecked ? 'ring-2 ring-[#C85A17]/70' : ''}`}>
+                    <label
+                      className="absolute top-2.5 left-2.5 z-10 min-w-[32px] min-h-[32px] bg-white/95 rounded-xl shadow-xs border border-[#E8D5BE] flex items-center justify-center cursor-pointer"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <input
+                        type="checkbox"
+                        aria-label={`בחר הזמנה #${o.id}`}
+                        checked={isChecked}
+                        onChange={() => toggleOrderIdsSelection([o.id])}
+                        className="w-4 h-4 accent-[#C85A17] cursor-pointer"
+                      />
+                    </label>
                     {bulkSelectMode && (
                       <div
                         className="absolute top-3 left-3 z-10 bg-white/95 rounded-lg p-1 shadow border border-[#E8D5BE]"
@@ -1563,6 +1688,18 @@ export function CustomerOrdersPage() {
                     {/* שורה 1: אייקון סוג + #מספר + שם הלקוח המלא + אייקון כרטסת | משמאל: סכום + מחיקה (ללא חפיפה במובייל) */}
                     <div className="flex items-start justify-between gap-2 min-w-0">
                       <div className="flex items-center gap-1.5 min-w-0 flex-1 flex-wrap">
+                        <label
+                          onClick={(e) => e.stopPropagation()}
+                          className="min-w-[32px] min-h-[32px] -mr-1 rounded-lg hover:bg-amber-50 flex items-center justify-center shrink-0 cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            aria-label={`בחר הזמנה #${o.id}`}
+                            checked={isChecked}
+                            onChange={() => toggleOrderIdsSelection([o.id])}
+                            className="w-4 h-4 accent-[#C85A17] cursor-pointer"
+                          />
+                        </label>
                         {bulkSelectMode && (
                           <input
                             type="checkbox"
@@ -2569,6 +2706,51 @@ export function CustomerOrdersPage() {
         onClose={() => setPayOrder(null)}
         onConfirm={handleConfirmQuickPay}
       />
+
+      {/* חלונית אישור מחיקה מרוכזת (כולל אזהרה אם חלק מההזמנות משולמות לפי הכרטסת) */}
+      <BottomSheet
+        open={bulkDeleteConfirmOpen}
+        onClose={() => !bulkBusy && setBulkDeleteConfirmOpen(false)}
+        title="אישור מחיקה מרוכזת"
+        maxWidthClass="md:max-w-md"
+      >
+        {(() => {
+          const targets = filteredOrders.filter((o) => selectedOrderIds.includes(o.id));
+          const paidTargetsCount = targets.filter(
+            (o) => getOrderPaymentSummary(o, allTransactions).hasRecordedPayment
+          ).length;
+          return (
+            <div className="space-y-4 text-xs">
+              <p className="text-sm font-extrabold text-slate-900">
+                האם למחוק {targets.length} הזמנות שנבחרו?
+              </p>
+              {paidTargetsCount > 0 && (
+                <div className="p-3 rounded-xl bg-amber-100 border-2 border-amber-400 text-amber-950 font-extrabold">
+                  ⚠️ שים לב: ל-{paidTargetsCount} מתוך {targets.length} ההזמנות שנבחרו קיים תשלום רשום בכרטסת.
+                </div>
+              )}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={() => setBulkDeleteConfirmOpen(false)}
+                  className="h-11 rounded-xl bg-white border border-[#E8D5BE] text-slate-700 font-extrabold"
+                >
+                  ביטול
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkBusy || targets.length === 0}
+                  onClick={() => void handleBulkDeleteConfirm()}
+                  className="h-11 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-black"
+                >
+                  {bulkBusy ? 'מוחק...' : `מחק ${targets.length} הזמנות`}
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+      </BottomSheet>
 
       {/* חלונית כרטסת לקוח מאוחדת */}
       <BottomSheet

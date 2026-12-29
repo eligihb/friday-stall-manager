@@ -1431,10 +1431,10 @@ export function UnifiedOrderFlow({
         if (!waUrl) {
           setError(SELLER_WHATSAPP_MISSING_ERROR);
         } else {
+          // שמירה סינכרונית של whatsapp_sent_at לפני פתיחת וואטסאפ כדי שלא יאבד במעבר אפליקציה במובייל
           if (savedOrderId) {
-            void apiFetch(`/api/orders/${savedOrderId}/whatsapp-sent`, {
+            await apiFetch(`/api/orders/${savedOrderId}/whatsapp-sent`, {
               method: 'POST',
-              body: JSON.stringify({ action: 'opened' }),
             }).catch(() => {});
           }
           window.open(waUrl, '_blank', 'noopener,noreferrer');

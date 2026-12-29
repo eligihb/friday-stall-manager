@@ -4149,8 +4149,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       if (body.bundle_id !== undefined) ord.bundle_id = body.bundle_id ? String(body.bundle_id).trim() : null;
       if (body.bundle_name !== undefined) ord.bundle_name = body.bundle_name ? String(body.bundle_name).trim() : null;
       if (body.allow_late_override !== undefined) ord.allow_late_override = Boolean(body.allow_late_override);
-      if (body.whatsapp_sent_at !== undefined) {
-        ord.whatsapp_sent_at = body.whatsapp_sent_at ? String(body.whatsapp_sent_at) : null;
+      if (body.whatsapp_sent_at !== undefined && body.whatsapp_sent_at) {
+        ord.whatsapp_sent_at = String(body.whatsapp_sent_at);
       }
       if (body.payment_proof_image !== undefined) {
         ord.payment_proof_image = body.payment_proof_image ? String(body.payment_proof_image) : null;
@@ -5388,22 +5388,14 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       throwErr('אין הרשאה לעדכן הזמנה זו', 403);
     }
     const nowIso = new Date().toISOString();
-    if (body.action === 'opened') {
-      ord.whatsappOpenedAt = nowIso;
-      ord.updated_at = nowIso;
-      saveDb(db, false);
-      await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
-      return { ok: true, whatsappOpenedAt: nowIso } as T;
-    }
-    ord.whatsapp_sent_at = nowIso;
-    if (!ord.whatsappOpenedAt) ord.whatsappOpenedAt = nowIso;
+    ord.whatsapp_sent_at = ord.whatsapp_sent_at || nowIso;
     if (ord.status === 'awaiting_approval') {
       ord.status = 'pending';
     }
     ord.updated_at = nowIso;
     saveDb(db, false);
-    await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
-    return { ok: true, whatsapp_sent_at: nowIso, status: ord.status } as T;
+    void pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+    return { ok: true, whatsapp_sent_at: ord.whatsapp_sent_at, status: ord.status } as T;
   }
 
   // --- CUSTOMER / IMPERSONATION BIT PAYMENT PROOF UPLOAD (PENDING APPROVAL IN db.transactions) ---

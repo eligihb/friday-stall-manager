@@ -1,4 +1,78 @@
 import type { Order, OrderStatus } from '../types';
+import { ORDER_STATUS_LABELS } from './format';
+
+/**
+ * מקור אמת יחיד לזיהוי האם הזמנת לקוח כבר נשלחה בוואטסאפ למוכר
+ * (מאחד שדה קנוני whatsapp_sent_at + תמיכה אחורה בשדות ישנים + סטטוסים מתקדמים).
+ */
+export function isOrderWhatsAppSent(
+  order: Pick<Order, 'status' | 'whatsapp_sent_at'> & Record<string, unknown>
+): boolean {
+  if (
+    order.status === 'received' ||
+    order.status === 'ready' ||
+    order.status === 'delivered' ||
+    order.status === 'cancelled' ||
+    order.status === 'deleted_by_vendor'
+  ) {
+    return true;
+  }
+  const raw = order as Record<string, unknown>;
+  return Boolean(
+    order.whatsapp_sent_at ||
+      raw.whatsappSentAt ||
+      raw.whatsappSent === true ||
+      raw.whatsapp_sent === true
+  );
+}
+
+/**
+ * מחזיר את תווית הסטטוס הקנונית להצגה ללקוח:
+ * - טרם נשלחה בוואטסאפ (הזמנת לקוח חדשה) -> 'ממתינה לשליחה בוואטסאפ'
+ * - נשלחה בוואטסאפ ועדיין ב-pending/awaiting_approval -> 'ממתין לאישור מוכר'
+ * - כל שאר הסטטוסים הקיימים במערכת -> תווית ה-enum הקנונית ללא שינוי.
+ */
+export function resolveCustomerOrderStatusDisplay(
+  order: Pick<Order, 'status' | 'whatsapp_sent_at'> & Record<string, unknown>
+): { label: string; isMissingWhatsApp: boolean; isCancelPending: boolean } {
+  const isCancelPending =
+    order.status === 'cancel_pending' || order.status === 'cancel_requested';
+  if (isCancelPending) {
+    return {
+      label: 'ממתין לביטול · ממתין לאישור מוכר',
+      isMissingWhatsApp: false,
+      isCancelPending: true,
+    };
+  }
+  const isInactive = order.status === 'cancelled' || order.status === 'deleted_by_vendor';
+  if (isInactive) {
+    return {
+      label: ORDER_STATUS_LABELS[order.status] || order.status,
+      isMissingWhatsApp: false,
+      isCancelPending: false,
+    };
+  }
+  const sent = isOrderWhatsAppSent(order);
+  if (!sent && (order.status === 'pending' || order.status === 'awaiting_approval')) {
+    return {
+      label: 'ממתינה לשליחה בוואטסאפ',
+      isMissingWhatsApp: true,
+      isCancelPending: false,
+    };
+  }
+  if (order.status === 'pending' || order.status === 'awaiting_approval') {
+    return {
+      label: 'ממתין לאישור מוכר',
+      isMissingWhatsApp: false,
+      isCancelPending: false,
+    };
+  }
+  return {
+    label: ORDER_STATUS_LABELS[order.status] || order.status,
+    isMissingWhatsApp: false,
+    isCancelPending: false,
+  };
+}
 
 export interface OrderProgressMeta {
   percent: number;

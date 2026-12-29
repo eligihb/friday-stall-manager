@@ -25,6 +25,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { getOrderPaymentSummary } from '../lib/accountingEngine';
+import { resolveCustomerOrderStatusDisplay } from '../lib/orderProgress';
 import { apiFetch } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { ORDERS_WHATSAPP_LOCAL_PHONE } from '../lib/constants';
@@ -509,42 +510,43 @@ export function CustomerPortal() {
     }
   };
 
-  const handleOpenWhatsAppOnly = async (orderId: number, waUrl: string) => {
+  const handleSendOrderToSellerWhatsApp = async (
+    orderId: number,
+    waUrl: string,
+    fromHandoff = false
+  ) => {
     if (!waUrl) {
       showToast(SELLER_WHATSAPP_MISSING_ERROR);
       return;
     }
-    window.open(waUrl, '_blank', 'noopener,noreferrer');
-    try {
-      await apiFetch(`/api/orders/${orderId}/whatsapp-sent`, {
-        method: 'POST',
-        body: JSON.stringify({ action: 'opened' }),
-      });
-    } catch {
-      // non-fatal
-    }
-    await loadData();
-  };
-
-  const handleMarkWhatsAppSentExplicit = async (orderId: number, fromHandoff = false) => {
-    try {
-      await apiFetch(`/api/orders/${orderId}/whatsapp-sent`, {
-        method: 'POST',
-        body: JSON.stringify({ action: 'sent' }),
-      });
-      showToast('אושרה שליחה בוואטסאפ · ההזמנה ממתינה לאישור מוכר');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'שגיאה בעדכון סטטוס השליחה');
-      return;
-    }
+    const nowIso = new Date().toISOString();
+    // 1. עדכון state מיידי + שמירה מקומית סינכרונית לפני מעבר לאפליקציית וואטסאפ (מונע איבוד עדכון במובייל)
+    setOrders((prev) =>
+      prev.map((ord) =>
+        ord.id === orderId
+          ? {
+              ...ord,
+              whatsapp_sent_at: ord.whatsapp_sent_at || nowIso,
+              status: ord.status === 'awaiting_approval' ? 'pending' : ord.status,
+            }
+          : ord
+      )
+    );
     if (fromHandoff) {
       setHandoffOrder((prev) => (prev && prev.id === orderId ? { ...prev, whatsappSent: true } : prev));
     }
-    await loadData();
+    try {
+      await apiFetch(`/api/orders/${orderId}/whatsapp-sent`, { method: 'POST' });
+    } catch {
+      // non-fatal
+    }
+    // 2. פתיחת וואטסאפ רק לאחר שהסטטוס כבר נשמר ב-localStorage ונשלח לסנכרון
+    window.open(waUrl, '_blank', 'noopener,noreferrer');
+    void loadData();
   };
 
-  const handleConfirmWhatsAppSend = async (orderId: number, waUrl: string, _fromHandoff = false) => {
-    await handleOpenWhatsAppOnly(orderId, waUrl);
+  const handleConfirmWhatsAppSend = async (orderId: number, waUrl: string, fromHandoff = false) => {
+    await handleSendOrderToSellerWhatsApp(orderId, waUrl, fromHandoff);
   };
 
   // עדכון אסמכתא/צילום להזמנה קיימת
@@ -1031,10 +1033,13 @@ export function CustomerPortal() {
                 .filter((o) => !isOrderHiddenFromCustomer(o))
                 .map((o) => {
                 const payBadge = getOrderPaymentBadge(o);
-                const isCancelPending = o.status === 'cancel_pending' || o.status === 'cancel_requested';
+                const statusDisplay = resolveCustomerOrderStatusDisplay(
+                  o as unknown as Order & Record<string, unknown>
+                );
+                const isCancelPending = statusDisplay.isCancelPending;
                 const isInactive = o.status === 'cancelled' || o.status === 'deleted_by_vendor';
                 const cancelLabel = formatCustomerCancellationLabel(o);
-                const missingWhatsApp = !isInactive && !isCancelPending && !o.whatsapp_sent_at;
+                const missingWhatsApp = statusDisplay.isMissingWhatsApp;
                 const refDisplay = payBadge.pendingTx?.payment_reference || payBadge.pendingTx?.reference || o.payment_reference || '';
                 const waUrl = buildSellerWhatsAppLink({
                   orderId: o.id,
@@ -1127,26 +1132,29 @@ export function CustomerPortal() {
                           <span className="px-2 py-0.5 rounded-full bg-[#FAF6F0] border border-[#E8D5BE] text-[11px] font-bold text-slate-700">
                             שישי {formatDDMM(o.friday_date)}
                           </span>
-                          {isCancelPending ? (
-                            <span className="px-2 py-0.5 rounded-full bg-orange-100 border border-orange-300 text-orange-950 text-[11px] font-extrabold">
-                              ממתין לביטול · ממתין לאישור מוכר
-                            </span>
-                          ) : missingWhatsApp ? (
-                            <span className="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-950 text-[11px] font-extrabold inline-flex items-center gap-1">
-                              <AlertCircle className="w-3 h-3" />
-                              <span>
-                                {o.whatsappOpenedAt
-                                  ? 'וואטסאפ נפתח — טרם אושרה שליחה'
-                                  : 'ממתינה לשליחה בוואטסאפ'}
+                          {(() => {
+                            const stDisp = resolveCustomerOrderStatusDisplay(o as unknown as Order & Record<string, unknown>);
+                            if (stDisp.isCancelPending) {
+                              return (
+                                <span className="px-2 py-0.5 rounded-full bg-orange-100 border border-orange-300 text-orange-950 text-[11px] font-extrabold">
+                                  {stDisp.label}
+                                </span>
+                              );
+                            }
+                            if (stDisp.isMissingWhatsApp) {
+                              return (
+                                <span className="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-950 text-[11px] font-extrabold inline-flex items-center gap-1">
+                                  <AlertCircle className="w-3 h-3" />
+                                  <span>{stDisp.label}</span>
+                                </span>
+                              );
+                            }
+                            return (
+                              <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-800 text-[11px] font-extrabold">
+                                {stDisp.label}
                               </span>
-                            </span>
-                          ) : (
-                            <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-800 text-[11px] font-extrabold">
-                              {o.status === 'pending' || o.status === 'awaiting_approval'
-                                ? 'ממתינה לאישור מוכר'
-                                : ORDER_STATUS_LABELS[o.status] || o.status}
-                            </span>
-                          )}
+                            );
+                          })()}
                         </div>
                         {o.status === 'cancelled' && (
                           <div className="mt-1.5 space-y-1">
@@ -1208,24 +1216,14 @@ export function CustomerPortal() {
                     {!isInactive && (
                       <div className="flex items-center gap-2 flex-wrap pt-1">
                         {missingWhatsApp && (
-                          <div className="w-full flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => void handleOpenWhatsAppOnly(o.id, waUrl)}
-                              className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-sm"
-                            >
-                              <MessageCircle className="w-4 h-4" />
-                              <span>שלח הזמנה למוכר</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleMarkWhatsAppSentExplicit(o.id, false)}
-                              className="py-2.5 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-extrabold inline-flex items-center justify-center gap-1 shrink-0"
-                            >
-                              <Check className="w-3.5 h-3.5" />
-                              <span>שלחתי בוואטסאפ</span>
-                            </button>
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleSendOrderToSellerWhatsApp(o.id, waUrl, false)}
+                            className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-sm"
+                          >
+                            <MessageCircle className="w-4 h-4" />
+                            <span>שלח הזמנה למוכר</span>
+                          </button>
                         )}
                         {payBadge.state !== 'paid' && (
                           <button
@@ -1243,7 +1241,7 @@ export function CustomerPortal() {
                               setProofNoteInput('');
                               setProofError('');
                             }}
-                            className="flex-1 min-w-[160px] py-2 px-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
+                            className="w-1/3 min-w-[118px] max-w-[160px] whitespace-nowrap mx-auto py-2 px-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-xs"
                           >
                             <Upload className="w-3.5 h-3.5" />
                             <span>

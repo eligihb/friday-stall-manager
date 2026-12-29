@@ -421,11 +421,43 @@ function mergeRemoteAndLocalMainDb(
         const baseTs = getOrderTs(baseOrd);
         const winner = secTs > baseTs ? ord : baseOrd;
         const loser = secTs > baseTs ? baseOrd : ord;
+        const canonicalWaSentAt =
+          winner.whatsapp_sent_at ||
+          loser.whatsapp_sent_at ||
+          winner.whatsappSentAt ||
+          loser.whatsappSentAt ||
+          (winner.whatsappSent === true ||
+          loser.whatsappSent === true ||
+          winner.whatsapp_sent === true ||
+          loser.whatsapp_sent === true
+            ? new Date().toISOString()
+            : null);
+
+        const STATUS_RANK: Record<string, number> = {
+          awaiting_approval: 1,
+          pending: 2,
+          received: 3,
+          ready: 4,
+          delivered: 5,
+          cancel_pending: 6,
+          cancel_requested: 6,
+          cancelled: 7,
+          deleted_by_vendor: 8,
+        };
+        const wRank = STATUS_RANK[String(winner.status || '')] || 0;
+        const lRank = STATUS_RANK[String(loser.status || '')] || 0;
+        // לעולם לא להחזיר הזמנה אחורה ל-awaiting_approval כשכבר סומנה כנשלחה בוואטסאפ או התקדמה
+        let mergedStatus = winner.status;
+        if (canonicalWaSentAt && mergedStatus === 'awaiting_approval') {
+          mergedStatus = lRank >= 2 ? loser.status : 'pending';
+        } else if (wRank === 1 && lRank >= 2 && lRank <= 5) {
+          mergedStatus = loser.status;
+        }
+
         const mergedOrd: Record<string, unknown> & { id: number } = {
           ...winner,
-          ...(winner.whatsapp_sent_at || loser.whatsapp_sent_at
-            ? { whatsapp_sent_at: winner.whatsapp_sent_at || loser.whatsapp_sent_at }
-            : {}),
+          status: mergedStatus,
+          ...(canonicalWaSentAt ? { whatsapp_sent_at: canonicalWaSentAt } : {}),
           ...(winner.payment_reference || loser.payment_reference
             ? { payment_reference: winner.payment_reference || loser.payment_reference }
             : {}),
