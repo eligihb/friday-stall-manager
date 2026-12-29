@@ -1,6 +1,19 @@
-import React, { useEffect, useState } from 'react';
-import { Banknote, Smartphone, Landmark, CheckCircle2, Wallet, Clock } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Banknote,
+  Smartphone,
+  Landmark,
+  CheckCircle2,
+  Wallet,
+  Clock,
+  Lock,
+  Edit3,
+  X,
+  MoreHorizontal,
+  AlertTriangle,
+} from 'lucide-react';
 import { formatILS } from '../lib/format';
+import { getOrderPaymentSummary } from '../lib/accountingEngine';
 import {
   getCurrentHHMM,
   getOrderPaymentMeta,
@@ -10,54 +23,129 @@ import {
 import { BottomSheet } from './BottomSheet';
 import { PaymentProofUpload, isDigitalPaymentMethod } from './PaymentProofUpload';
 import { apiFetch } from '../lib/api';
-import type { Order, PaymentMethod, User } from '../types';
+import type { Order, PaymentMethod, Transaction, User } from '../types';
+
+export interface QuickPaymentConfirmOptions {
+  editExistingPayment?: boolean;
+  paymentProofImage?: string | null;
+  paymentReference?: string;
+}
 
 interface QuickPaymentSheetProps {
   order: Order | null;
   orderUser?: User | null;
+  transactions?: Transaction[];
   onClose: () => void;
-  onConfirm: (orderId: number, paidAmount: number, method: PaymentMethod) => Promise<void>;
+  onConfirm: (
+    orderId: number,
+    paidAmount: number,
+    method: PaymentMethod,
+    options?: QuickPaymentConfirmOptions
+  ) => Promise<void>;
 }
 
-type PaymentMethodChoice = 'cash' | 'paybox' | 'bit' | 'transfer';
+type PaymentMethodChoice = 'cash' | 'bit' | 'paybox' | 'transfer' | 'other';
 
 const CHOICE_TO_LABEL: Record<PaymentMethodChoice, PaymentMethodLabel> = {
   cash: 'מזומן',
-  paybox: 'פייבוקס',
   bit: 'ביט',
+  paybox: 'פייבוקס',
   transfer: 'העברה בנקאית',
+  other: 'מזומן',
 };
 
-export function QuickPaymentSheet({ order, onClose, onConfirm }: QuickPaymentSheetProps) {
+function normalizeChoice(raw?: string | null): PaymentMethodChoice {
+  if (raw === 'cash' || raw === 'bit' || raw === 'paybox' || raw === 'transfer' || raw === 'other') {
+    return raw;
+  }
+  return 'paybox';
+}
+
+export function QuickPaymentSheet({
+  order,
+  transactions = [],
+  onClose,
+  onConfirm,
+}: QuickPaymentSheetProps) {
+  const paySummary = useMemo(
+    () => (order ? getOrderPaymentSummary(order, transactions) : null),
+    [order, transactions]
+  );
+
   const [partialAmount, setPartialAmount] = useState('');
   const [methodChoice, setMethodChoice] = useState<PaymentMethodChoice>('paybox');
   const [paidTime, setPaidTime] = useState(() => getCurrentHHMM());
   const [proofImage, setProofImage] = useState<string | null>(null);
   const [paymentRef, setPaymentRef] = useState('');
+  const [isEditingExisting, setIsEditingExisting] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [validationError, setValidationError] = useState('');
+  const amountInputRef = useRef<HTMLInputElement | null>(null);
+
+  const hydrateFromOrder = () => {
+    if (!order || !paySummary) return;
+    const existingMeta = getOrderPaymentMeta(order.id);
+    setPartialAmount(paySummary.paidAmount > 0 ? String(paySummary.paidAmount) : '');
+    setProofImage(order.payment_proof_image || null);
+    setPaymentRef(paySummary.latestPayment?.ref || order.payment_reference || '');
+    setValidationError('');
+    if (paySummary.latestPayment?.method) {
+      setMethodChoice(normalizeChoice(paySummary.latestPayment.method));
+      setPaidTime(existingMeta?.paidTime || getCurrentHHMM());
+    } else if (existingMeta) {
+      const found = (
+        Object.entries(CHOICE_TO_LABEL) as Array<[PaymentMethodChoice, PaymentMethodLabel]>
+      ).find(([, lbl]) => lbl === existingMeta.methodLabel);
+      setMethodChoice(found ? found[0] : 'paybox');
+      setPaidTime(existingMeta.paidTime || getCurrentHHMM());
+    } else {
+      setMethodChoice('paybox');
+      setPaidTime(getCurrentHHMM());
+    }
+    setIsEditingExisting(false);
+  };
 
   useEffect(() => {
     if (order) {
-      const existingMeta = getOrderPaymentMeta(order.id);
-      setPartialAmount(order.paid_amount > 0 ? String(order.paid_amount) : '');
-      setProofImage(order.payment_proof_image || null);
-      setPaymentRef(order.payment_reference || '');
-      if (existingMeta) {
-        const found = (
-          Object.entries(CHOICE_TO_LABEL) as Array<[PaymentMethodChoice, PaymentMethodLabel]>
-        ).find(([, lbl]) => lbl === existingMeta.methodLabel);
-        setMethodChoice(found ? found[0] : 'paybox');
-        setPaidTime(existingMeta.paidTime || getCurrentHHMM());
-      } else {
-        setMethodChoice('paybox');
-        setPaidTime(getCurrentHHMM());
-      }
+      hydrateFromOrder();
     }
-  }, [order]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [order?.id]);
+
+  const isLocked = Boolean(paySummary?.hasRecordedPayment && !isEditingExisting);
+  const orderTotal = paySummary?.orderTotal ?? order?.total_amount ?? 0;
+
+  const rawNum = partialAmount.trim() === '' ? 0 : Number(partialAmount);
+  const isInvalidNumber = Number.isNaN(rawNum) || rawNum < 0;
+  const exceedsOrderTotal = !isInvalidNumber && orderTotal > 0 && rawNum > orderTotal + 0.005;
+  const numPartial = isInvalidNumber ? 0 : Math.round(rawNum * 100) / 100;
+  const isPartialInput = Boolean(
+    order && !isInvalidNumber && !exceedsOrderTotal && numPartial > 0 && numPartial < orderTotal - 0.005
+  );
+
+  const handleSelectMethod = (pm: PaymentMethodChoice) => {
+    if (isLocked) return;
+    setMethodChoice(pm);
+    setValidationError('');
+    // מילוי אוטומטי לסכום מלא בבחירת "ביט" (בתשלום חדש או לאחר לחיצה על ערוך תשלום)
+    if (pm === 'bit' && orderTotal > 0) {
+      setPartialAmount(String(orderTotal));
+    }
+  };
 
   const commitPayment = async (finalAmount: number) => {
-    if (!order) return;
+    if (!order || !paySummary) return;
+    if (Number.isNaN(finalAmount) || finalAmount < 0) {
+      setValidationError('יש להזין סכום תקין (0 ומעלה)');
+      return;
+    }
+    if (orderTotal > 0 && finalAmount > orderTotal + 0.005) {
+      setValidationError(`לא ניתן להזין סכום גבוה מסך הכל ההזמנה (${formatILS(orderTotal)})`);
+      return;
+    }
+
     setSaving(true);
+    setValidationError('');
     try {
       const apiMethod: PaymentMethod = methodChoice;
       if (finalAmount > 0) {
@@ -77,15 +165,18 @@ export function QuickPaymentSheet({ order, onClose, onConfirm }: QuickPaymentShe
           }),
         }).catch(() => {});
       }
-      await onConfirm(order.id, Math.max(0, finalAmount), apiMethod);
+      await onConfirm(order.id, Math.max(0, finalAmount), apiMethod, {
+        editExistingPayment: Boolean(paySummary.hasRecordedPayment),
+        paymentProofImage: proofImage,
+        paymentReference: paymentRef.trim(),
+      });
       onClose();
+    } catch (err) {
+      setValidationError(err instanceof Error ? err.message : 'שגיאה בעדכון התשלום');
     } finally {
       setSaving(false);
     }
   };
-
-  const numPartial = Math.max(0, Number(partialAmount) || 0);
-  const isPartial = Boolean(order && numPartial > 0 && numPartial < order.total_amount);
 
   return (
     <BottomSheet
@@ -93,22 +184,93 @@ export function QuickPaymentSheet({ order, onClose, onConfirm }: QuickPaymentShe
       onClose={onClose}
       title={order ? `עדכון תשלום — ${order.recipient_name}` : ''}
       subtitle={
-        order ? `הזמנה #${order.id} · סה״כ לחיוב: ${formatILS(order.total_amount)}` : undefined
+        order ? `הזמנה #${order.id} · סה״כ לחיוב: ${formatILS(orderTotal)}` : undefined
       }
       maxWidthClass="md:max-w-md"
     >
-      {order && (
-        <div className="space-y-4">
-          {/* אמצעי תשלום ושעה */}
+      {order && paySummary && (
+        <div className="space-y-3.5">
+          {/* תיעוד עריכת הזמנה (סכום קודם -> סכום חדש) אם קיימת עריכה */}
+          {order.lastEditSummary && (
+            <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-950 text-xs font-extrabold">
+              ✏️ {order.lastEditSummary}
+            </div>
+          )}
+
+          {/* באנר מצב תשלום קנוני מהכרטסת (מקור אמת יחיד) */}
+          <div
+            className={`p-3 rounded-2xl border text-xs font-extrabold flex items-center justify-between gap-2 tabular-nums ${
+              paySummary.status === 'paid'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                : paySummary.status === 'partial'
+                ? 'bg-amber-50 border-amber-300 text-amber-950'
+                : 'bg-slate-50 border-slate-200 text-slate-800'
+            }`}
+          >
+            <div>
+              {paySummary.status === 'paid' ? (
+                <span>
+                  ✅ שולם במלואו: {formatILS(paySummary.paidAmount)} מתוך {formatILS(orderTotal)}
+                </span>
+              ) : paySummary.status === 'partial' ? (
+                <span>
+                  ⚠️ שולם חלקית: {formatILS(paySummary.paidAmount)} מתוך {formatILS(orderTotal)} (נותר{' '}
+                  {formatILS(paySummary.remainingAmount)})
+                </span>
+              ) : (
+                <span>לא שולם · נותר לגבייה: {formatILS(orderTotal)}</span>
+              )}
+              {paySummary.overpaidCredit > 0.005 && (
+                <div className="text-[11px] text-emerald-800 mt-0.5">
+                  עודף זכות בכרטסת: {formatILS(paySummary.overpaidCredit)}
+                </div>
+              )}
+            </div>
+            <span className="px-2 py-0.5 rounded-full bg-white/80 border border-black/10 text-[11px] font-black shrink-0">
+              {paySummary.percent}%
+            </span>
+          </div>
+
+          {/* פס נעילת תשלום קיים + כפתור ערוך תשלום / ביטול עריכה */}
+          {paySummary.hasRecordedPayment && (
+            <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] flex items-center justify-between gap-2 text-xs">
+              <div className="inline-flex items-center gap-1.5 font-extrabold text-slate-800">
+                <Lock className="w-3.5 h-3.5 text-[#C85A17]" />
+                <span>{isLocked ? 'תשלום רשום — נעול' : 'מצב עריכת תשלום קיים'}</span>
+              </div>
+              {isLocked ? (
+                <button
+                  type="button"
+                  onClick={() => setIsEditingExisting(true)}
+                  className="px-3 py-1.5 rounded-lg bg-[#231A14] hover:bg-slate-800 text-white font-extrabold inline-flex items-center gap-1"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>ערוך תשלום</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={hydrateFromOrder}
+                  className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-[#E8D5BE] text-slate-700 font-extrabold inline-flex items-center gap-1"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>ביטול עריכה</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* אמצעי תשלום */}
           <div>
             <label className="block text-xs font-bold text-slate-600 mb-2">אמצעי תשלום</label>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
               {(
                 [
                   ['cash', 'מזומן', Banknote],
                   ['bit', 'ביט', Wallet],
                   ['paybox', 'פייבוקס', Smartphone],
-                  ['transfer', 'העברה בנקאית', Landmark],
+                  ['transfer', 'העברה', Landmark],
+                  ['other', 'אחר', MoreHorizontal],
                 ] as const
               ).map(([pm, label, Icon]) => {
                 const active = methodChoice === pm;
@@ -116,8 +278,9 @@ export function QuickPaymentSheet({ order, onClose, onConfirm }: QuickPaymentShe
                   <button
                     key={pm}
                     type="button"
-                    onClick={() => setMethodChoice(pm)}
-                    className={`min-h-[58px] px-2 rounded-2xl border-2 flex flex-col items-center justify-center gap-1 font-bold text-xs transition-all ${
+                    disabled={isLocked}
+                    onClick={() => handleSelectMethod(pm)}
+                    className={`min-h-[54px] px-1.5 rounded-xl border-2 flex flex-col items-center justify-center gap-1 font-bold text-[11px] transition-all disabled:opacity-55 disabled:cursor-not-allowed ${
                       active
                         ? 'border-[#C85A17] bg-[#FFF7ED] text-[#8A330B] shadow-sm'
                         : 'border-[#E8D5BE] bg-[#FDFBF7] text-slate-600'
@@ -139,13 +302,14 @@ export function QuickPaymentSheet({ order, onClose, onConfirm }: QuickPaymentShe
             <input
               type="time"
               dir="ltr"
+              disabled={isLocked}
               value={paidTime}
               onChange={(e) => setPaidTime(e.target.value)}
-              className="w-full px-3.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left tabular-nums font-bold text-sm"
+              className="w-full px-3.5 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] disabled:opacity-60 text-left tabular-nums font-bold text-sm"
             />
           </div>
 
-          {isDigitalPaymentMethod(methodChoice) && (
+          {!isLocked && isDigitalPaymentMethod(methodChoice) && (
             <PaymentProofUpload
               compact
               proofImage={proofImage}
@@ -155,53 +319,84 @@ export function QuickPaymentSheet({ order, onClose, onConfirm }: QuickPaymentShe
             />
           )}
 
-          {/* כפתור ראשי אחד: שולם הכל */}
+          {/* כפתור ראשי: שולם הכל */}
           <button
             type="button"
-            disabled={saving}
-            onClick={() => commitPayment(order.total_amount)}
-            className="w-full min-h-[52px] rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-base flex items-center justify-center gap-2 shadow-sm"
+            disabled={saving || isLocked}
+            onClick={() => commitPayment(orderTotal)}
+            className="w-full min-h-[48px] rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 disabled:cursor-not-allowed text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-sm"
           >
             <CheckCircle2 className="w-5 h-5" />
-            <span>{saving ? 'מעדכן...' : `שולם הכל (${formatILS(order.total_amount)})`}</span>
+            <span>{saving ? 'מעדכן...' : `שולם הכל (${formatILS(orderTotal)})`}</span>
           </button>
 
-          {/* שדה סכום חלקי — מסמן אוטומטית "שולם חלקית" */}
-          <div className="p-3.5 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] space-y-2.5">
-            <label className="block text-xs font-extrabold text-slate-700">
-              או הזן סכום ששולם (₪) לתשלום חלקי / איפוס:
-            </label>
+          {/* שדה סכום ששולם (₪) + כפתור מהיר "סכום חלקי" + תקרה קשיחה <= orderTotal */}
+          <div className="p-3 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-xs font-extrabold text-slate-700">
+                סכום ששולם (₪) — מקסימום {formatILS(orderTotal)}:
+              </label>
+              {!isLocked && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    amountInputRef.current?.focus();
+                    amountInputRef.current?.select();
+                  }}
+                  className="px-2 py-0.5 rounded-lg bg-white border border-[#C85A17]/50 text-[#9A3412] text-[11px] font-extrabold hover:bg-[#FFF7ED]"
+                >
+                  סכום חלקי
+                </button>
+              )}
+            </div>
             <div className="flex items-center gap-2">
               <input
+                ref={amountInputRef}
                 type="number"
                 inputMode="decimal"
                 step="0.5"
                 min="0"
+                max={orderTotal}
                 dir="ltr"
+                disabled={isLocked}
                 value={partialAmount}
-                onChange={(e) => setPartialAmount(e.target.value)}
+                onChange={(e) => {
+                  setPartialAmount(e.target.value);
+                  setValidationError('');
+                }}
                 placeholder="0.00"
-                className="flex-1 px-3.5 py-2.5 rounded-xl border border-[#E8D5BE] bg-white text-left tabular-nums font-extrabold text-base"
+                className="flex-1 px-3.5 py-2.5 rounded-xl border border-[#E8D5BE] bg-white disabled:bg-slate-100 disabled:text-slate-500 text-left tabular-nums font-extrabold text-base"
               />
               <button
                 type="button"
-                disabled={saving}
+                disabled={saving || isLocked || isInvalidNumber || exceedsOrderTotal}
                 onClick={() => commitPayment(numPartial)}
-                className={`px-4 py-2.5 rounded-xl font-extrabold text-xs text-white shrink-0 ${
-                  isPartial
+                className={`px-4 py-2.5 rounded-xl font-extrabold text-xs text-white shrink-0 disabled:opacity-45 disabled:cursor-not-allowed ${
+                  isPartialInput
                     ? 'bg-amber-600 hover:bg-amber-700'
                     : numPartial === 0
                     ? 'bg-red-600 hover:bg-red-700'
                     : 'bg-emerald-600 hover:bg-emerald-700'
                 }`}
               >
-                {isPartial ? 'עדכן חלקי' : numPartial === 0 ? 'סמן לא שולם' : 'עדכן'}
+                {isPartialInput ? 'עדכן חלקי' : numPartial === 0 ? 'סמן לא שולם' : 'עדכן'}
               </button>
             </div>
-            {isPartial && (
+
+            {(exceedsOrderTotal || validationError) && (
+              <div className="p-2 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-extrabold flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  {validationError ||
+                    `לא ניתן להזין סכום גבוה מסך הכל ההזמנה (${formatILS(orderTotal)})`}
+                </span>
+              </div>
+            )}
+
+            {isPartialInput && !exceedsOrderTotal && (
               <div className="p-2 rounded-xl bg-amber-100 border border-amber-300 text-amber-950 text-xs font-extrabold tabular-nums">
-                שולם חלקית: {formatILS(numPartial)} מתוך {formatILS(order.total_amount)} (נותר{' '}
-                {formatILS(Math.max(0, order.total_amount - numPartial))})
+                שולם חלקית: {formatILS(numPartial)} מתוך {formatILS(orderTotal)} (נותר{' '}
+                {formatILS(Math.max(0, orderTotal - numPartial))})
               </div>
             )}
           </div>

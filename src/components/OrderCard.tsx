@@ -30,7 +30,7 @@ import {
 import { PaymentProofViewerButton } from './PaymentProofUpload';
 import { isCustomerEditLocked } from '../lib/orderLifecycle';
 import { isBeforePreorderCutoff } from '../lib/orderCutoff';
-import { formatDeliveryDayBadge } from '../lib/accountingEngine';
+import { formatDeliveryDayBadge, getOrderPaymentSummary } from '../lib/accountingEngine';
 import { apiFetch } from '../lib/api';
 import { OrderCancelDeleteModal } from './OrderCancelDeleteModal';
 import { IconTooltipButton } from './ui/IconTooltipButton';
@@ -113,6 +113,8 @@ interface OrderCardProps {
   };
   /** דיווח תשלום בביט/דיגיטל שהועלה ע"י הלקוח וממתין לאישור מנהל */
   pendingPaymentTx?: Transaction | null;
+  /** תנועות כרטסת לחישוב קנוני אחיד של מצב התשלום */
+  transactions?: Transaction[];
   onApprovePendingPayment?: (txId: number) => Promise<void>;
   onRejectPendingPayment?: (txId: number) => Promise<void>;
 }
@@ -132,6 +134,7 @@ export function OrderCard({
   accountCreditStatus,
   ledgerCoverage,
   pendingPaymentTx,
+  transactions = [],
   onApprovePendingPayment,
   onRejectPendingPayment,
 }: OrderCardProps) {
@@ -310,7 +313,12 @@ export function OrderCard({
   };
 
   const isCharity = order.order_type === 'charity';
-  const payState = getPaymentVisualState(order);
+  const orderPaySummary = getOrderPaymentSummary(order, transactions);
+  const payState = getPaymentVisualState({
+    ...order,
+    total_amount: orderPaySummary.orderTotal > 0 ? orderPaySummary.orderTotal : order.total_amount,
+    paid_amount: orderPaySummary.paidAmount,
+  });
 
   const typeBadgeCls = (t: OrderType) => {
     if (t === 'supplier') return 'bg-orange-100 text-[#8A330B]';
@@ -791,7 +799,7 @@ export function OrderCard({
           ))}
         </div>
 
-        {(order.delivery_fee > 0 || order.credit_discount > 0 || order.include_vat || order.notes) && (
+        {(order.delivery_fee > 0 || order.credit_discount > 0 || order.include_vat || order.notes || order.lastEditSummary) && (
           <div className="mt-2.5 space-y-1 text-xs">
             {(order.delivery_fee > 0 || order.credit_discount > 0 || order.include_vat) && (
               <div className="flex flex-wrap gap-3 text-slate-500 tabular-nums">
@@ -812,6 +820,11 @@ export function OrderCard({
                   </span>
                 )}
               </div>
+            )}
+            {order.lastEditSummary && (
+              <p className="text-indigo-950 bg-indigo-50 border border-indigo-200 rounded-xl px-3 py-1.5 font-extrabold">
+                ✏️ {order.lastEditSummary}
+              </p>
             )}
             {order.notes && (
               <p className="text-amber-950 bg-amber-50/80 rounded-xl px-3 py-1.5">{order.notes}</p>

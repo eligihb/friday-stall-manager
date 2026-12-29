@@ -28,7 +28,7 @@ import { useContactDrawer } from '../context/ContactDrawerContext';
 import { FridaySelector } from '../components/FridaySelector';
 import { OrderCard } from '../components/OrderCard';
 import { BottomSheet } from '../components/BottomSheet';
-import { QuickPaymentSheet } from '../components/QuickPaymentSheet';
+import { QuickPaymentSheet, type QuickPaymentConfirmOptions } from '../components/QuickPaymentSheet';
 import { UnifiedOrderFlow } from '../components/UnifiedOrderFlow';
 import { BundleOrdersModal, type OrderBundleGroup } from '../components/BundleOrdersModal';
 import { ReportExportBar } from '../components/ReportExportBar';
@@ -37,6 +37,7 @@ import {
   computeOrderFinancials,
   computeUserLedger,
   formatDeliveryDayBadge,
+  getOrderPaymentSummary,
   resolveOrderLedgerCoverage,
   type UserLedgerResult,
 } from '../lib/accountingEngine';
@@ -337,13 +338,18 @@ export function CustomerOrdersPage() {
       const userLedger = ownerId ? ledgerByUserId[ownerId] || null : null;
       const effTotal = computeEffectiveOrderTotal(o);
       return resolveOrderLedgerCoverage({
-        order: o,
+        order: {
+          ...o,
+          paid_amount: getOrderPaymentSummary(o, allTransactions, {
+            effectiveTotalOverride: computeEffectiveOrderTotal(o),
+          }).paidAmount,
+        },
         ownerUser,
         userLedger,
         effectiveTotal: effTotal,
       });
     },
-    [userByIdMap, ledgerByUserId]
+    [userByIdMap, ledgerByUserId, allTransactions]
   );
 
   const filteredOrders = useMemo(() => {
@@ -666,11 +672,18 @@ export function CustomerOrdersPage() {
   const handleConfirmQuickPay = async (
     orderId: number,
     paid: number,
-    method: PaymentMethod
+    method: PaymentMethod,
+    options?: QuickPaymentConfirmOptions
   ) => {
     await apiFetch(`/api/orders/${orderId}`, {
       method: 'PATCH',
-      body: JSON.stringify({ paid_amount: paid, payment_method: method }),
+      body: JSON.stringify({
+        paid_amount: paid,
+        payment_method: method,
+        ...(options?.editExistingPayment ? { edit_existing_payment: true } : {}),
+        ...(options?.paymentProofImage ? { payment_proof_image: options.paymentProofImage } : {}),
+        ...(options?.paymentReference ? { payment_reference: options.paymentReference } : {}),
+      }),
     });
     await loadData();
   };
@@ -805,7 +818,12 @@ export function CustomerOrdersPage() {
     let totalFutureDue = 0;
     for (const o of activeVisible) {
       const fin = computeOrderFinancials({
-        order: o,
+        order: {
+          ...o,
+          paid_amount: getOrderPaymentSummary(o, allTransactions, {
+            effectiveTotalOverride: computeEffectiveOrderTotal(o),
+          }).paidAmount,
+        },
         products,
         transactions: allTransactions,
         paidOverride: paidByOrderFromLedger[o.id],
@@ -890,6 +908,20 @@ export function CustomerOrdersPage() {
       {saveToast && (
         <div className="px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-extrabold flex items-center justify-between shadow-sm">
           <span>{saveToast}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setSaveToast('');
+              setQuickAdminPresetCustomer(null);
+              setUnifiedFlowOrder(null);
+              setUnifiedFlowDuplicate(null);
+              setUnifiedFlowMode('create');
+              setQuickAdminOpen(true);
+            }}
+            className="px-2.5 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-white text-xs font-black mr-auto ml-2"
+          >
+            + בצע הזמנה נוספת
+          </button>
           <button type="button" onClick={() => setSaveToast('')} className="text-xs opacity-80 hover:opacity-100">
             ✕
           </button>
@@ -1227,6 +1259,7 @@ export function CustomerOrdersPage() {
                       showFridayDate={!fridayDate || quickFilter === 'deleted'}
                       ledgerCoverage={getOrderCoverage(o)}
                       pendingPaymentTx={pendingTxByOrderId.get(o.id) || null}
+                      transactions={allTransactions}
                       onApprovePendingPayment={handleApprovePendingTx}
                       onRejectPendingPayment={handleRejectPendingTx}
                       onCycleStatus={handleCycleStatus}
@@ -1329,7 +1362,12 @@ export function CustomerOrdersPage() {
               headers={['#', 'לקוח / מקבל', 'שישי', 'אספקה', 'סטטוס', 'סכום', 'שולם']}
               rows={filteredOrders.map((o) => {
                 const fin = computeOrderFinancials({
-                  order: o,
+                  order: {
+          ...o,
+          paid_amount: getOrderPaymentSummary(o, allTransactions, {
+            effectiveTotalOverride: computeEffectiveOrderTotal(o),
+          }).paidAmount,
+        },
                   products,
                   transactions: allTransactions,
                   paidOverride: paidByOrderFromLedger[o.id],
@@ -1555,7 +1593,12 @@ export function CustomerOrdersPage() {
                               const targetUser = payerUser || ownerUser;
                               const ledgerObj = targetId ? ledgerByUserId[targetId] : undefined;
                               setLedgerInfoTarget({
-                                order: o,
+                                order: {
+          ...o,
+          paid_amount: getOrderPaymentSummary(o, allTransactions, {
+            effectiveTotalOverride: computeEffectiveOrderTotal(o),
+          }).paidAmount,
+        },
                                 label: cov.label || 'מכוסה בכרטסת ✓',
                                 ownerName: o.payer_name || targetUser?.name || o.recipient_name,
                                 ownerId: targetId,
@@ -1811,7 +1854,12 @@ export function CustomerOrdersPage() {
           );
           const matching = activeList.filter((o) => {
             const fin = computeOrderFinancials({
-              order: o,
+              order: {
+          ...o,
+          paid_amount: getOrderPaymentSummary(o, allTransactions, {
+            effectiveTotalOverride: computeEffectiveOrderTotal(o),
+          }).paidAmount,
+        },
               products,
               transactions: allTransactions,
               paidOverride: paidByOrderFromLedger[o.id],
@@ -1834,7 +1882,12 @@ export function CustomerOrdersPage() {
             <div className="divide-y divide-[#F1E6D8] border border-[#E8D5BE] rounded-2xl overflow-hidden bg-white max-h-[65vh] overflow-y-auto">
               {matching.map((o) => {
                 const fin = computeOrderFinancials({
-                  order: o,
+                  order: {
+          ...o,
+          paid_amount: getOrderPaymentSummary(o, allTransactions, {
+            effectiveTotalOverride: computeEffectiveOrderTotal(o),
+          }).paidAmount,
+        },
                   products,
                   transactions: allTransactions,
                   paidOverride: paidByOrderFromLedger[o.id],
@@ -2116,6 +2169,12 @@ export function CustomerOrdersPage() {
                   {isBeforePreorderCutoff(viewOrder.friday_date, viewOrder.created_at) ? 'הנחה מכירה מוקדמת' : 'הנחה'}: -{formatILS(viewOrder.credit_discount)}
                   {(viewOrder.discount_percent ?? 0) > 0 ? ` (${viewOrder.discount_percent}%)` : ''}
                   {viewOrder.manager_discount_note ? ` · ${viewOrder.manager_discount_note}` : ''}
+                </div>
+              )}
+
+              {viewOrder.lastEditSummary && (
+                <div className="px-3 py-2 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-950 font-extrabold">
+                  ✏️ {viewOrder.lastEditSummary}
                 </div>
               )}
 
@@ -2506,6 +2565,7 @@ export function CustomerOrdersPage() {
             ? allNonAdminUsers.find((u) => u.id === payOrder.user_id) || null
             : null
         }
+        transactions={allTransactions}
         onClose={() => setPayOrder(null)}
         onConfirm={handleConfirmQuickPay}
       />
@@ -2652,7 +2712,12 @@ export function CustomerOrdersPage() {
         initialOrderType={unifiedFlowOrderType}
         initialCustomer={quickAdminPresetCustomer}
         initialFridayDate={fridayDate || getActiveWeekRange().fridayDate}
-        onOrderSaved={() => void loadData()}
+        onOrderSaved={(savedId) => {
+          void loadData();
+          if (unifiedFlowMode === 'edit' && savedId) {
+            showToast(`הזמנה #${savedId} עודכנה בהצלחה`);
+          }
+        }}
       />
 
       {/* מודאל "כל הלקוחות" לבחירה מהירה ופתיחת הזמנה חדשה מיד */}

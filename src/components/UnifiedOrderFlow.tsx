@@ -1058,6 +1058,12 @@ export function UnifiedOrderFlow({
         isEdit: mode === 'edit',
       });
 
+      // בעריכת הזמנה קיימת ע"י מנהל: דלג לחלוטין על מסך "ההזמנה נשלחה בהצלחה" וחזור מיד למסך ההזמנות
+      if (normalizedRole === 'admin' && mode === 'edit') {
+        onClose();
+        return;
+      }
+
       const basePmLabel =
         normalizedRole === 'supplier'
           ? 'הזמנת ספק'
@@ -1133,6 +1139,38 @@ export function UnifiedOrderFlow({
     }
     void executeSubmit(openWhatsAppNow);
   };
+
+  const startFreshNewOrder = useCallback(() => {
+    setCompletedReceipt(null);
+    setError('');
+    setQuantities({});
+    setSelectedFlavors({});
+    setFrozenPrices({});
+    setItemPriceOverrides({});
+    setNotes('');
+    setInternalNotes('');
+    setPayAtStall(true);
+    setPrepayMethod('bit');
+    setPaymentReference('');
+    setPaymentProofImage(null);
+    setManagerPaidMode('unpaid');
+    setManagerPaidAmount('');
+    setDiscountPercent('0');
+    setFixedDiscount('0');
+    setDeliveryFee('0');
+    setIncludeVat(false);
+    setSearchOpen(false);
+    setSearchQuery('');
+    setActiveCategory('pastries');
+    if (normalizedRole === 'admin') {
+      setCustomerName('');
+      setPhoneInput('');
+      setSelectedUser(null);
+      setStep(1);
+    } else {
+      setStep(isRegisteredCustomer ? 2 : 1);
+    }
+  }, [normalizedRole, isRegisteredCustomer]);
 
   const handleSelfCancelReceiptOrder = async () => {
     if (!completedReceipt || completedReceipt.orderId <= 0) return;
@@ -2260,6 +2298,8 @@ export function UnifiedOrderFlow({
                 <h3 className="text-xl font-black text-slate-900">
                   {completedReceipt.cancelled
                     ? 'בקשת הביטול נשלחה'
+                    : normalizedRole === 'admin'
+                    ? `הזמנה ${completedReceipt.orderId > 0 ? formatOrderCode(completedReceipt.orderId) : ''} נשמרה בהצלחה`
                     : completedReceipt.isEdit
                     ? 'ההזמנה עודכנה בהצלחה'
                     : 'ההזמנה נשלחה בהצלחה'}
@@ -2274,50 +2314,74 @@ export function UnifiedOrderFlow({
                 )}
               </div>
 
-              {/* פרטי איסוף + סטטוס דינמי מתוך מקור הגדרות העסק (getBusinessConfig) */}
-              <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3.5 text-right space-y-2.5 text-xs">
-                <div
-                  className={`px-3 py-2 rounded-xl border font-black flex items-center justify-between gap-2 ${
-                    completedReceipt.status === 'cancel_pending'
-                      ? 'bg-orange-50 border-orange-200 text-orange-950'
-                      : completedReceipt.status === 'received' || completedReceipt.status === 'confirmed'
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
-                      : 'bg-amber-50 border-amber-200 text-amber-950'
-                  }`}
-                >
-                  <span>סטטוס הזמנה:</span>
-                  <span>{getConfirmationStatusLabel(completedReceipt.status)}</span>
+              {normalizedRole === 'admin' ? (
+                <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3.5 text-right space-y-2 text-xs">
+                  <div className="flex justify-between">
+                    <span className="text-slate-500 font-bold">לקוח:</span>
+                    <span className="font-extrabold text-slate-900">{completedReceipt.customerName}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500 font-bold">ליום שישי:</span>
+                    <span className="font-extrabold text-slate-900">{formatFridayLabel(completedReceipt.fridayDate)}</span>
+                  </div>
+                  <div className="pt-2 border-t border-[#F3E9DC] flex justify-between text-sm">
+                    <span className="font-extrabold">סך הכל להזמנה:</span>
+                    <span className="font-black text-[#C85A17] tabular-nums">
+                      {formatILS(completedReceipt.totalAmount)}
+                    </span>
+                  </div>
                 </div>
+              ) : (
+                /* פרטי העסק, איסוף + סטטוס דינמי מתוך מקור הגדרות העסק (getBusinessConfig) */
+                <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3.5 text-right space-y-2.5 text-xs">
+                  {bizConfig.businessName && (
+                    <div className="font-black text-sm text-slate-900 border-b border-[#F3E9DC] pb-1.5">
+                      {bizConfig.businessName}
+                    </div>
+                  )}
+                  <div
+                    className={`px-3 py-2 rounded-xl border font-black flex items-center justify-between gap-2 ${
+                      completedReceipt.status === 'cancel_pending'
+                        ? 'bg-orange-50 border-orange-200 text-orange-950'
+                        : completedReceipt.status === 'received' || completedReceipt.status === 'confirmed'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                        : 'bg-amber-50 border-amber-200 text-amber-950'
+                    }`}
+                  >
+                    <span>סטטוס הזמנה:</span>
+                    <span>{getConfirmationStatusLabel(completedReceipt.status)}</span>
+                  </div>
 
-                {!completedReceipt.cancelled && (
-                  <>
-                    <div className="flex items-start gap-2">
-                      <Clock className="w-4 h-4 text-[#C85A17] shrink-0 mt-0.5" />
-                      <div>
-                        <div className="font-extrabold text-slate-800">שעות איסוף</div>
-                        <div className="text-slate-600">
-                          {bizConfig.pickupHours || 'יימסרו באישור המוכר'}
+                  {!completedReceipt.cancelled && (
+                    <>
+                      <div className="flex items-start gap-2">
+                        <Clock className="w-4 h-4 text-[#C85A17] shrink-0 mt-0.5" />
+                        <div>
+                          <div className="font-extrabold text-slate-800">שעות איסוף</div>
+                          <div className="text-slate-600">
+                            {bizConfig.pickupHours || 'יימסרו באישור המוכר'}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                    <div className="flex items-start gap-2">
-                      <MapPin className="w-4 h-4 text-[#C85A17] shrink-0 mt-0.5" />
-                      <div>
-                        <div className="font-extrabold text-slate-800">כתובת הדוכן</div>
-                        <div className="text-slate-600">
-                          {bizConfig.pickupAddress || 'תועבר באישור המוכר'}
+                      <div className="flex items-start gap-2">
+                        <MapPin className="w-4 h-4 text-[#C85A17] shrink-0 mt-0.5" />
+                        <div>
+                          <div className="font-extrabold text-slate-800">כתובת הדוכן</div>
+                          <div className="text-slate-600">
+                            {bizConfig.pickupAddress || 'תועבר באישור המוכר'}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                    <div className="pt-2 border-t border-[#F3E9DC] flex justify-between text-sm">
-                      <span className="font-extrabold">סך הכל להזמנה:</span>
-                      <span className="font-black text-[#C85A17] tabular-nums">
-                        {formatILS(completedReceipt.totalAmount)}
-                      </span>
-                    </div>
-                  </>
-                )}
-              </div>
+                      <div className="pt-2 border-t border-[#F3E9DC] flex justify-between text-sm">
+                        <span className="font-extrabold">סך הכל להזמנה:</span>
+                        <span className="font-black text-[#C85A17] tabular-nums">
+                          {formatILS(completedReceipt.totalAmount)}
+                        </span>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
 
               {/* פעולות גיבוי + ביטול עצמי עד חמישי 23:59:59 IST (ללקוח בלבד — ללא וואטסאפ למנהל!) */}
               {!completedReceipt.cancelled && (
@@ -2431,35 +2495,30 @@ export function UnifiedOrderFlow({
 
             {step === 5 && (
               <div className="grid grid-cols-2 gap-2">
-                {onViewOrder && completedReceipt && completedReceipt.orderId > 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onViewOrder(completedReceipt.orderId);
-                    }}
-                    className="h-11 rounded-2xl bg-[#231A14] text-white text-xs font-black inline-flex items-center justify-center gap-1"
-                  >
-                    <ListChecks className="w-4 h-4" />
-                    <span>להזמנה</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => hydrateOnOpen()}
-                    className="h-11 rounded-2xl bg-[#FFF7ED] border border-[#C85A17] text-[#9A3412] text-xs font-black inline-flex items-center justify-center gap-1"
-                  >
-                    <Plus className="w-4 h-4" />
-                    <span>חדשה</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={startFreshNewOrder}
+                  className="h-11 rounded-2xl bg-[#FFF7ED] hover:bg-amber-100 border border-[#C85A17] text-[#9A3412] text-xs font-black inline-flex items-center justify-center gap-1"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>בצע הזמנה נוספת</span>
+                </button>
                 <button
                   type="button"
                   onClick={onClose}
-                  className="h-11 rounded-2xl bg-[#C85A17] text-white text-xs font-black inline-flex items-center justify-center gap-1"
+                  className="h-11 rounded-2xl bg-[#231A14] hover:bg-slate-800 text-white text-xs font-black inline-flex items-center justify-center gap-1"
                 >
-                  <X className="w-4 h-4" />
-                  <span>יציאה</span>
+                  {normalizedRole === 'admin' ? (
+                    <>
+                      <ListChecks className="w-4 h-4" />
+                      <span>חזור להזמנות</span>
+                    </>
+                  ) : (
+                    <>
+                      <X className="w-4 h-4" />
+                      <span>יציאה</span>
+                    </>
+                  )}
                 </button>
               </div>
             )}

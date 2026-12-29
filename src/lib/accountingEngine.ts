@@ -6,6 +6,7 @@ import type {
   Order,
   OrderItem,
   OrderPriceTier,
+  PaymentMethod,
   ProductPriceHistoryEntry,
   Transaction,
   User,
@@ -637,18 +638,8 @@ export function resolveOrderLedgerCoverage(params: {
     };
   }
 
-  // 3. הזמנה מחויבת ב-totalDebit: אם הלקוח מאוזן או בזכות בכרטסת — החוב כוסה בפועל
-  if (userLedger && userLedger.balance >= -0.01) {
-    return {
-      kind: 'covered_by_ledger',
-      label: 'מכוסה בכרטסת ✓',
-      isCollectibleUnpaid: false,
-      openCollectibleAmount: 0,
-      effectivePaidAmount: total,
-      futureDueAmount: 0,
-    };
-  }
-
+  // 3. הזמנה מחויבת ב-totalDebit: משקפת אך ורק את התשלום בפועל (או כיסוי FIFO מפורש מהכרטסת)
+  // הוסר קיצור-הדרך של balance >= -0.01 שמחק יתרות חלקיות כשהיו תנועות כפולות/עודף לא משויך
   if (effectivePaid >= total - 0.01) {
     const coveredViaGeneralTx = ledgerPaid !== undefined && ledgerPaid > rawPaid + 0.01;
     return {
@@ -680,6 +671,151 @@ export function resolveOrderLedgerCoverage(params: {
     openCollectibleAmount: openAmt,
     effectivePaidAmount: 0,
     futureDueAmount: 0,
+  };
+}
+
+export type OrderPaymentSummaryStatus = 'not_charged' | 'unpaid' | 'partial' | 'paid';
+
+export interface OrderLatestPaymentInfo {
+  id: number;
+  amount: number;
+  method: PaymentMethod;
+  ref: string;
+  paidAt: string;
+  note: string;
+}
+
+export interface OrderPaymentSummary {
+  orderTotal: number;
+  paidAmount: number;
+  remainingAmount: number;
+  overpaidCredit: number;
+  status: OrderPaymentSummaryStatus;
+  percent: number;
+  hasRecordedPayment: boolean;
+  latestPayment: OrderLatestPaymentInfo | null;
+}
+
+/**
+ * מקור אמת יחיד לסטטוס ולסכומי התשלום של הזמנה — נגזר אך ורק מיומן התשלומים / הכרטסת.
+ * מבצע דה-דופליקציה הגנתית על תנועות זהות (למניעת ספירה כפולה כגון #92) ואינו משנה נתונים.
+ */
+export function getOrderPaymentSummary(
+  order: Pick<
+    Order,
+    'id' | 'user_id' | 'order_type' | 'status' | 'total_amount' | 'paid_amount' | 'is_test_order'
+  > & { friday_date?: string },
+  transactions: Transaction[] = [],
+  options?: { effectiveTotalOverride?: number }
+): OrderPaymentSummary {
+  const isNotCharged =
+    Boolean(order.is_test_order) ||
+    order.order_type === 'charity' ||
+    order.status === 'cancelled' ||
+    order.status === 'deleted_by_vendor';
+
+  const rawTotal =
+    options?.effectiveTotalOverride !== undefined
+      ? options.effectiveTotalOverride
+      : Number(order.total_amount) || 0;
+  const orderTotal = isNotCharged ? 0 : round2(Math.max(0, rawTotal));
+
+  if (isNotCharged || orderTotal <= 0) {
+    return {
+      orderTotal: 0,
+      paidAmount: 0,
+      remainingAmount: 0,
+      overpaidCredit: 0,
+      status: 'not_charged',
+      percent: 0,
+      hasRecordedPayment: false,
+      latestPayment: null,
+    };
+  }
+
+  const oid = Number(order.id);
+  const seenUids = new Set<string>();
+  const seenSigs = new Set<string>();
+  const linkedTxs: Transaction[] = [];
+
+  for (const t of transactions || []) {
+    if (!t || t.type !== 'income') continue;
+    const st = String(t.status || '').toLowerCase();
+    if (st === 'pending' || st === 'refunded' || st === 'rejected' || st === 'cancelled') continue;
+    const amt = round2(Number(t.amount) || 0);
+    if (amt <= 0) continue;
+
+    const explicitOid = t.order_id != null ? Number(t.order_id) : null;
+    const noteMatch = explicitOid == null ? String(t.notes || '').match(/#(\d+)/) : null;
+    const inferredOid = noteMatch ? Number(noteMatch[1]) : null;
+    const isLinkedToOrder =
+      explicitOid === oid ||
+      (explicitOid == null &&
+        inferredOid === oid &&
+        (order.user_id == null || t.user_id == null || Number(t.user_id) === Number(order.user_id)));
+
+    if (!isLinkedToOrder) continue;
+
+    if (t.uid && seenUids.has(t.uid)) continue;
+    if (t.uid) seenUids.add(t.uid);
+
+    // דה-דופליקציה הגנתית על רשומות זהות לחלוטין ללא idempotency_key נפרד
+    const sig = [
+      oid,
+      t.user_id ?? '',
+      String(t.date || '').slice(0, 10),
+      t.payment_method || '',
+      amt.toFixed(2),
+      t.idempotency_key || '',
+    ].join('|');
+    if (seenSigs.has(sig)) continue;
+    seenSigs.add(sig);
+
+    linkedTxs.push(t);
+  }
+
+  linkedTxs.sort((a, b) => {
+    const dc = String(b.date || '').localeCompare(String(a.date || ''));
+    return dc !== 0 ? dc : Number(b.id) - Number(a.id);
+  });
+
+  const ledgerSum = round2(linkedTxs.reduce((s, t) => s + (Number(t.amount) || 0), 0));
+  const legacyOrderPaid = round2(Math.max(0, Number(order.paid_amount) || 0));
+  const paidAmount = linkedTxs.length > 0 ? ledgerSum : legacyOrderPaid;
+  const remainingAmount = Math.max(0, round2(orderTotal - paidAmount));
+  const overpaidCredit = Math.max(0, round2(paidAmount - orderTotal));
+
+  const status: OrderPaymentSummaryStatus =
+    paidAmount <= 0.005
+      ? 'unpaid'
+      : paidAmount >= orderTotal - 0.005
+      ? 'paid'
+      : 'partial';
+
+  const percent =
+    orderTotal > 0 ? Math.max(0, Math.min(100, Math.round((paidAmount / orderTotal) * 100))) : 0;
+
+  const topTx = linkedTxs[0] || null;
+  const latestPayment: OrderLatestPaymentInfo | null = topTx
+    ? {
+        id: Number(topTx.id) || 0,
+        amount: round2(Number(topTx.amount) || 0),
+        method: topTx.payment_method || 'cash',
+        ref: String(topTx.payment_reference || topTx.reference || '').trim(),
+        paidAt: String(topTx.date || '').trim(),
+        note: String(topTx.notes || '').trim(),
+      }
+    : null;
+
+  return {
+    orderTotal,
+    paidAmount,
+    remainingAmount,
+    overpaidCredit,
+    status,
+    percent,
+    hasRecordedPayment: paidAmount > 0.005 || linkedTxs.length > 0,
+    latestPayment,
   };
 }
 

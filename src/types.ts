@@ -213,6 +213,17 @@ export interface Order {
   cancellationResolvedAt?: string | null;
   cancellationResolvedBy?: string | null;
   cancellationNote?: string | null;
+  /** היסטוריית עריכות הזמנה (סכום קודם -> סכום חדש) */
+  editHistory?: Array<{
+    editedAt: string;
+    editedBy: string;
+    editedByRole: 'customer' | 'admin' | string;
+    previousTotal: number;
+    newTotal: number;
+    note?: string;
+  }>;
+  /** תמצית העריכה האחרונה להצגה בכרטיס ובמודאל תשלום */
+  lastEditSummary?: string | null;
   /** אופן הטיפול בתשלום בעת ביטול ההזמנה */
   cancellation_payment_resolution?: 'credit_kept' | 'refund_manual' | 'pending_rejected' | 'unpaid' | null;
   /** ערכים לפני הביטול — לצורך שחזור הזמנה שבוטלה בטעות */

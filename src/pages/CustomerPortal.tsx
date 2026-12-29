@@ -22,6 +22,7 @@ import {
   User as UserIcon,
   Wallet,
 } from 'lucide-react';
+import { getOrderPaymentSummary } from '../lib/accountingEngine';
 import { apiFetch } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { ORDERS_WHATSAPP_LOCAL_PHONE } from '../lib/constants';
@@ -363,9 +364,10 @@ export function CustomerPortal() {
 
   const getOrderPaymentBadge = (o: Order) => {
     const txInfo = txByOrderId.get(o.id);
-    const approvedPaid = Math.max(txInfo?.approved ?? 0, Number(o.paid_amount) || 0);
-    const total = Number(o.total_amount) || 0;
-    if (total > 0 && approvedPaid >= total - 0.01) {
+    const paySum = getOrderPaymentSummary(o, transactions);
+    const approvedPaid = paySum.paidAmount;
+    const total = paySum.orderTotal;
+    if (paySum.status === 'paid') {
       return {
         state: 'paid' as const,
         label: 'שולם',
@@ -385,7 +387,7 @@ export function CustomerPortal() {
         pendingTx: txInfo.pendingTx,
       };
     }
-    if (approvedPaid > 0.01) {
+    if (paySum.status === 'partial') {
       return {
         state: 'partial' as const,
         label: 'שולם חלקית',
