@@ -19,6 +19,7 @@ import {
   Send,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { getOrderPaymentSummary } from '../lib/accountingEngine';
 import { computeEffectiveOrderTotal, formatFridayLabel, formatILS, getNextFridayISO } from '../lib/format';
 import { ensureInitialCloudHydration } from '../lib/supabaseSync';
 import { formatAuditTimestamp, loadActivityLog, type ActivityLogEntry } from '../lib/activityLog';
@@ -29,7 +30,7 @@ import { FridaySelector } from '../components/FridaySelector';
 import { UnifiedOrderFlow } from '../components/UnifiedOrderFlow';
 import { WhatsAppShareModal } from '../components/WhatsAppShareModal';
 import type { AdminTab } from '../components/Layout';
-import type { AdminProduct, Order } from '../types';
+import type { AdminProduct, Order, Transaction } from '../types';
 
 interface AdminDashboardProps {
   onNavigate: (tab: AdminTab) => void;
@@ -43,6 +44,7 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
   const [orders, setOrders] = useState<Order[]>([]);
   const [futureOrders, setFutureOrders] = useState<Order[]>([]);
   const [products, setProducts] = useState<AdminProduct[]>([]);
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [recentLogs, setRecentLogs] = useState<ActivityLogEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -53,12 +55,13 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
     setLoading(true);
     try {
       const nextFri = getNextFridayISO();
-      const [ordRes, allOrdRes, prodRes] = await Promise.all([
+      const [ordRes, allOrdRes, prodRes, txRes] = await Promise.all([
         apiFetch<{ orders: Order[] }>(
           `/api/orders?friday_date=${encodeURIComponent(fridayDate)}`
         ),
         apiFetch<{ orders: Order[] }>('/api/orders').catch(() => ({ orders: [] as Order[] })),
         apiFetch<{ products: AdminProduct[] }>('/api/products').catch(() => ({ products: [] as AdminProduct[] })),
+        apiFetch<{ transactions: Transaction[] }>('/api/finance/transactions').catch(() => ({ transactions: [] as Transaction[] })),
       ]);
       setOrders(
         (ordRes.orders || []).filter(
@@ -77,6 +80,7 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
           .sort((a, b) => a.friday_date.localeCompare(b.friday_date))
       );
       setProducts(prodRes.products || []);
+      setTransactions(txRes.transactions || []);
       if (isOwner) {
         setRecentLogs(loadActivityLog().slice(0, 6));
       }
@@ -119,13 +123,17 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
       }
     }
 
-    const billableOrders = orders.filter((o) => o.order_type !== 'charity');
-    const expectedRevenue = Math.round(
-      billableOrders.reduce((s, o) => s + computeEffectiveOrderTotal(o), 0) * 100
-    ) / 100;
-    const collectedAmount = Math.round(
-      billableOrders.reduce((s, o) => s + (Number(o.paid_amount) || 0), 0) * 100
-    ) / 100;
+    const billableOrders = orders.filter((o) => o.order_type !== 'charity' && !o.is_test_order);
+    let expectedRevenue = 0;
+    let collectedAmount = 0;
+    for (const o of billableOrders) {
+      const effTotal = computeEffectiveOrderTotal(o);
+      const paySum = getOrderPaymentSummary(o, transactions, { effectiveTotalOverride: effTotal });
+      expectedRevenue += paySum.orderTotal;
+      collectedAmount += Math.min(paySum.orderTotal, paySum.paidAmount);
+    }
+    expectedRevenue = Math.round(expectedRevenue * 100) / 100;
+    collectedAmount = Math.round(collectedAmount * 100) / 100;
     const unpaidAmount = Math.max(0, Math.round((expectedRevenue - collectedAmount) * 100) / 100);
     const collectionPct =
       expectedRevenue > 0 ? Math.min(100, Math.round((collectedAmount / expectedRevenue) * 100)) : 0;
@@ -144,7 +152,7 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
       unpaidAmount,
       collectionPct,
     };
-  }, [orders, products, fridayDate]);
+  }, [orders, products, transactions, fridayDate]);
 
   const openOrdersWithStatus = (status: 'pending' | 'received' | 'ready' | 'delivered') => {
     try {
@@ -165,11 +173,11 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
   };
 
   return (
-    <div className="max-w-3xl mx-auto space-y-4">
-      {/* כותרת עליונה נקייה + אייקון רענן משמאל */}
-      <div className="space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <h1 className="text-xl font-extrabold text-slate-900">מסך ניהול ראשי</h1>
+    <div className="max-w-3xl mx-auto space-y-2.5">
+      {/* כותרת עליונה צפופה + בורר תאריך נמוך + 2 כפתורי פעולה חיים */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-2 py-0.5">
+          <h1 className="text-lg font-black text-slate-900">מסך ניהול ראשי</h1>
           <div className="flex items-center gap-1.5">
             {futureOrders.length > 0 && (
               <button
@@ -178,7 +186,7 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
                   setFridayDate(futureOrders[0].friday_date);
                   onNavigate('customer-orders');
                 }}
-                className="inline-flex items-center gap-1 px-2.5 h-9 rounded-xl bg-purple-50 hover:bg-purple-100 border border-purple-300 text-purple-900 text-[11px] font-extrabold"
+                className="inline-flex items-center gap-1 px-2 h-8 rounded-xl bg-purple-100 hover:bg-purple-200 border border-purple-300 text-purple-950 text-[11px] font-extrabold"
                 title={`לחץ לצפייה בהזמנה העתידית הקרובה (${formatFridayLabel(futureOrders[0].friday_date)})`}
               >
                 <span>📅 עתידיות: {futureOrders.length}</span>
@@ -188,26 +196,26 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
               type="button"
               disabled={refreshing}
               onClick={handleRefresh}
-              className="w-9 h-9 rounded-xl bg-white border border-[#E8D5BE] hover:bg-[#FAF6F0] text-slate-600 disabled:opacity-50 inline-flex items-center justify-center shrink-0"
+              className="w-8 h-8 rounded-xl bg-white border border-[#DFC7AC] hover:bg-[#FAF6F0] text-slate-700 disabled:opacity-50 inline-flex items-center justify-center shrink-0 shadow-xs"
               title="רענן מהענן"
               aria-label="רענן מהענן"
             >
-              <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
             </button>
           </div>
         </div>
 
-        {/* בורר תאריך אחד בלבד — רוחב מלא וממורכז */}
-        <div className="w-full flex justify-center bg-white rounded-2xl border border-[#E8D5BE] px-3 py-2 shadow-sm">
+        {/* בורר תאריך קומפקטי (~40px) */}
+        <div className="w-full min-h-[40px] flex items-center justify-center bg-white rounded-xl border border-[#DFC7AC] px-2.5 py-1 shadow-xs">
           <FridaySelector value={fridayDate} onChange={setFridayDate} />
         </div>
 
-        {/* שורת פעולות סימטרית 2×1 — עיצוב נקי ואחיד */}
+        {/* שני כפתורי פעולה חיים וברורים (~40px) */}
         <div className="grid grid-cols-2 gap-2 w-full">
           <button
             type="button"
             onClick={() => onNavigate('eliyah-handoff')}
-            className="h-10 w-full px-3 rounded-xl bg-white hover:bg-[#FAF6F0] border border-[#E8D5BE] text-slate-800 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm transition-colors"
+            className="h-10 w-full px-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors"
           >
             <Send className="w-3.5 h-3.5 text-[#C85A17] shrink-0" />
             <span className="truncate">העברת לקוחות לאליה</span>
@@ -215,7 +223,7 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
           <button
             type="button"
             onClick={() => setWaShareOpen(true)}
-            className="h-10 w-full px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm transition-colors"
+            className="h-10 w-full px-2.5 rounded-xl bg-emerald-100/80 hover:bg-emerald-200/80 border border-emerald-400 text-emerald-950 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors"
           >
             <Share2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
             <span className="truncate">שתף לוואטסאפ</span>
@@ -223,18 +231,18 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
         </div>
       </div>
 
-      {/* 4 כרטיסיות סטטוס קבועות בראש המסך — מובילות ישירות לרשימה המסוננת */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 tabular-nums">
+      {/* 4 סטטוסי הזמנות — שורה אחת צפופה (grid-cols-4, ~62px) עם צבעוניות חיה */}
+      <div className="grid grid-cols-4 gap-1.5 tabular-nums">
         <button
           type="button"
           onClick={() => openOrdersWithStatus('pending')}
-          className="rounded-2xl border border-amber-300 bg-amber-50/80 hover:bg-amber-100/80 p-3 text-right transition-colors"
+          className="min-h-[62px] rounded-xl border border-amber-300 border-t-[3px] border-t-amber-500 bg-amber-50 hover:bg-amber-100 px-1.5 py-1.5 flex flex-col items-center justify-center gap-0.5 shadow-xs transition-colors"
         >
-          <div className="flex items-center justify-between text-[11px] font-extrabold text-amber-950">
-            <span>הזמנות ממתינות</span>
-            <Clock className="w-3.5 h-3.5 text-amber-700" />
+          <div className="flex items-center gap-1 text-[11px] font-extrabold text-amber-950">
+            <Clock className="w-3 h-3 text-amber-600 shrink-0" />
+            <span>ממתינות</span>
           </div>
-          <div className="text-2xl font-extrabold text-amber-900 mt-1">
+          <div className="text-xl font-black text-amber-900 leading-tight">
             {loading ? '—' : metrics.pendingCount}
           </div>
         </button>
@@ -242,13 +250,13 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
         <button
           type="button"
           onClick={() => openOrdersWithStatus('received')}
-          className="rounded-2xl border border-sky-300 bg-sky-50/80 hover:bg-sky-100/80 p-3 text-right transition-colors"
+          className="min-h-[62px] rounded-xl border border-sky-300 border-t-[3px] border-t-sky-500 bg-sky-50 hover:bg-sky-100 px-1.5 py-1.5 flex flex-col items-center justify-center gap-0.5 shadow-xs transition-colors"
         >
-          <div className="flex items-center justify-between text-[11px] font-extrabold text-sky-950">
-            <span>הזמנות שהתקבלו</span>
-            <CheckCircle2 className="w-3.5 h-3.5 text-sky-700" />
+          <div className="flex items-center gap-1 text-[11px] font-extrabold text-sky-950">
+            <CheckCircle2 className="w-3 h-3 text-sky-600 shrink-0" />
+            <span>התקבלו</span>
           </div>
-          <div className="text-2xl font-extrabold text-sky-900 mt-1">
+          <div className="text-xl font-black text-sky-900 leading-tight">
             {loading ? '—' : metrics.receivedCount}
           </div>
         </button>
@@ -256,13 +264,13 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
         <button
           type="button"
           onClick={() => openOrdersWithStatus('ready')}
-          className="rounded-2xl border border-emerald-300 bg-emerald-50/80 hover:bg-emerald-100/80 p-3 text-right transition-colors"
+          className="min-h-[62px] rounded-xl border border-emerald-300 border-t-[3px] border-t-emerald-500 bg-emerald-50 hover:bg-emerald-100 px-1.5 py-1.5 flex flex-col items-center justify-center gap-0.5 shadow-xs transition-colors"
         >
-          <div className="flex items-center justify-between text-[11px] font-extrabold text-emerald-950">
-            <span>הזמנות מוכנות</span>
-            <PackageCheck className="w-3.5 h-3.5 text-emerald-700" />
+          <div className="flex items-center gap-1 text-[11px] font-extrabold text-emerald-950">
+            <PackageCheck className="w-3 h-3 text-emerald-600 shrink-0" />
+            <span>מוכנות</span>
           </div>
-          <div className="text-2xl font-extrabold text-emerald-900 mt-1">
+          <div className="text-xl font-black text-emerald-900 leading-tight">
             {loading ? '—' : metrics.readyCount}
           </div>
         </button>
@@ -270,95 +278,95 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
         <button
           type="button"
           onClick={() => openOrdersWithStatus('delivered')}
-          className="rounded-2xl border border-slate-300 bg-slate-100/80 hover:bg-slate-200/70 p-3 text-right transition-colors"
+          className="min-h-[62px] rounded-xl border border-teal-300 border-t-[3px] border-t-teal-700 bg-teal-50/80 hover:bg-teal-100/80 px-1.5 py-1.5 flex flex-col items-center justify-center gap-0.5 shadow-xs transition-colors"
         >
-          <div className="flex items-center justify-between text-[11px] font-extrabold text-slate-800">
-            <span>הזמנות שנמסרו</span>
-            <Truck className="w-3.5 h-3.5 text-slate-600" />
+          <div className="flex items-center gap-1 text-[11px] font-extrabold text-teal-950">
+            <Truck className="w-3 h-3 text-teal-700 shrink-0" />
+            <span>נמסרו</span>
           </div>
-          <div className="text-2xl font-extrabold text-slate-900 mt-1">
+          <div className="text-xl font-black text-teal-900 leading-tight">
             {loading ? '—' : metrics.deliveredCount}
           </div>
         </button>
       </div>
 
-      {/* כרטיסי סיכום ויזואליים (KPIs) לשישי הקרוב */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 tabular-nums">
+      {/* 4 מדדי קופה, הזמנות ואפייה — גריד 2×2 אופקי נמוך (~54px) + סטטוס גבייה קומפקטי */}
+      <div className="grid grid-cols-2 gap-2 tabular-nums">
         <button
           type="button"
           onClick={() => onNavigate('cash-waste')}
-          className="bg-white rounded-2xl border border-[#E8D5BE] p-3.5 text-right hover:border-[#C85A17] transition-colors"
+          className="min-h-[54px] bg-white hover:bg-[#FFFBF5] rounded-xl border border-[#DFC7AC] px-2.5 py-2 flex items-center justify-between gap-2 shadow-xs transition-colors"
         >
-          <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
-            <span>יתרת פתיחה קופה</span>
-            <Coins className="w-3.5 h-3.5 text-amber-600" />
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Coins className="w-4 h-4 text-amber-600 shrink-0" />
+            <span className="text-[11px] font-extrabold text-slate-600 truncate">יתרת קופה</span>
           </div>
-          <div className="text-xl font-extrabold text-slate-900 mt-1">
+          <span className="text-sm font-black text-slate-900 shrink-0">
             {loading ? '—' : formatILS(metrics.openingCash)}
-          </div>
+          </span>
         </button>
 
         <button
           type="button"
           onClick={() => onNavigate('customer-orders')}
-          className="bg-white rounded-2xl border border-[#E8D5BE] p-3.5 text-right hover:border-[#C85A17] transition-colors"
+          className="min-h-[54px] bg-white hover:bg-[#FFFBF5] rounded-xl border border-[#DFC7AC] px-2.5 py-2 flex items-center justify-between gap-2 shadow-xs transition-colors"
         >
-          <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
-            <span>סה״כ הזמנות</span>
-            <ClipboardList className="w-3.5 h-3.5 text-[#C85A17]" />
+          <div className="flex items-center gap-1.5 min-w-0">
+            <ClipboardList className="w-4 h-4 text-[#C85A17] shrink-0" />
+            <span className="text-[11px] font-extrabold text-slate-600 truncate">סה״כ הזמנות</span>
           </div>
-          <div className="text-xl font-extrabold text-slate-900 mt-1">
+          <span className="text-base font-black text-slate-900 shrink-0">
             {loading ? '—' : metrics.totalOrders}
-          </div>
+          </span>
         </button>
 
         <button
           type="button"
           onClick={() => onNavigate('cash-waste')}
-          className="bg-white rounded-2xl border border-[#E8D5BE] p-3.5 text-right hover:border-[#C85A17] transition-colors"
+          className="min-h-[54px] bg-orange-50/80 hover:bg-orange-100/80 rounded-xl border border-orange-300 px-2.5 py-2 flex items-center justify-between gap-2 shadow-xs transition-colors"
         >
-          <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
-            <span>יחידות לאפייה</span>
-            <Flame className="w-3.5 h-3.5 text-orange-600" />
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Flame className="w-4 h-4 text-orange-600 shrink-0" />
+            <span className="text-[11px] font-extrabold text-orange-950 truncate">יחידות לאפייה</span>
           </div>
-          <div className="text-xl font-extrabold text-[#8A330B] mt-1">
+          <span className="text-base font-black text-[#9A3412] shrink-0">
             {loading ? '—' : metrics.unitsToBake}
-          </div>
+          </span>
         </button>
 
         <button
           type="button"
           onClick={() => onNavigate('finance')}
-          className="bg-white rounded-2xl border border-[#E8D5BE] p-3.5 text-right hover:border-[#C85A17] transition-colors"
+          className="min-h-[54px] bg-emerald-50/80 hover:bg-emerald-100/80 rounded-xl border border-emerald-300 px-2.5 py-2 flex items-center justify-between gap-2 shadow-xs transition-colors"
         >
-          <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
-            <span>הכנסות צפויות</span>
-            <Wallet className="w-3.5 h-3.5 text-emerald-700" />
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Wallet className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span className="text-[11px] font-extrabold text-emerald-950 truncate">הכנסות צפויות</span>
           </div>
-          <div className="text-xl font-extrabold text-emerald-700 mt-1 truncate">
+          <span className="text-sm font-black text-emerald-800 shrink-0">
             {loading ? '—' : formatILS(metrics.expectedRevenue)}
-          </div>
+          </span>
         </button>
 
         <button
           type="button"
           onClick={() => onNavigate('customer-orders')}
-          className="col-span-2 bg-white rounded-2xl border border-[#E8D5BE] p-3.5 text-right hover:border-[#C85A17] transition-colors space-y-2"
+          className="col-span-2 bg-white rounded-xl border border-[#DFC7AC] px-3 py-2 text-right hover:border-[#C85A17] shadow-xs transition-colors space-y-1.5"
         >
-          <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-slate-500">
+          <div className="flex items-center justify-between gap-2 text-[11px] font-extrabold text-slate-700">
             <span className="inline-flex items-center gap-1">
               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
               <span>סטטוס גבייה</span>
             </span>
-            <span className="font-extrabold text-slate-800">{metrics.collectionPct}%</span>
+            <span className="font-black text-slate-900">{metrics.collectionPct}%</span>
           </div>
-          <div className="w-full h-2 rounded-full bg-[#F3E9DC] overflow-hidden">
+          <div className="w-full h-2 rounded-full bg-[#EFE4D6] overflow-hidden">
             <div
               className="h-full rounded-full bg-emerald-600 transition-all duration-300"
               style={{ width: `${metrics.collectionPct}%` }}
             />
           </div>
-          <div className="flex items-center justify-between text-xs font-bold">
+          <div className="flex items-center justify-between text-xs font-extrabold">
             <span className="text-emerald-700">שולם: {formatILS(metrics.collectedAmount)}</span>
             <span className={metrics.unpaidAmount > 0 ? 'text-red-700' : 'text-slate-500'}>
               לגבייה: {formatILS(metrics.unpaidAmount)}

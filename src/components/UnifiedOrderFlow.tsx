@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Banknote,
   Building2,
   Calendar,
@@ -8,8 +9,10 @@ import {
   ChevronDown,
   Clock,
   Copy,
+  Edit3,
   ExternalLink,
   ListChecks,
+  Lock,
   MapPin,
   MessageCircle,
   MessageSquareText,
@@ -49,7 +52,7 @@ import {
   getUpcomingFridays,
   ORDER_STATUS_LABELS,
 } from '../lib/format';
-import { resolveAccountingFriday } from '../lib/accountingEngine';
+import { getOrderPaymentSummary, resolveAccountingFriday } from '../lib/accountingEngine';
 import {
   canCustomerSelfCancel,
   isBeforePreorderCutoff,
@@ -88,6 +91,7 @@ import type {
   OrderType,
   PaymentMethod,
   Product,
+  Transaction,
   User,
 } from '../types';
 
@@ -301,6 +305,7 @@ export function UnifiedOrderFlow({
   // נתוני מערכת
   const [products, setProducts] = useState<AdminProduct[]>([]);
   const [users, setUsers] = useState<User[]>([]);
+  const [allTransactions, setAllTransactions] = useState<Transaction[]>([]);
   const [bizSettings, setBizSettings] = useState<BusinessSettings | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -356,11 +361,14 @@ export function UnifiedOrderFlow({
   } | null>(null);
   const undoTimerRef = useRef<number | null>(null);
 
-  // שלב 3: תשלום (תשלום בדוכן מנטרל השאר; אחרת ביט/פייבוקס/העברה/אחר + אסמכתא)
+  // שלב 3: תשלום (תשלום בדוכן מנטרל השאר; אחרת ביט/פייבוקס/העברה/אחר + אסמכתא; במנהל: נעילה + סכום + תקרה)
   const [payAtStall, setPayAtStall] = useState(true);
   const [prepayMethod, setPrepayMethod] = useState<'bit' | 'paybox' | 'transfer' | 'other'>('bit');
   const [paymentReference, setPaymentReference] = useState('');
   const [paymentProofImage, setPaymentProofImage] = useState<string | null>(null);
+  const [isEditingExistingPayment, setIsEditingExistingPayment] = useState(false);
+  const [adminPaymentAmountInput, setAdminPaymentAmountInput] = useState('');
+  const adminAmountInputRef = useRef<HTMLInputElement | null>(null);
   const [notes, setNotes] = useState('');
   const [copiedPhone, setCopiedPhone] = useState(false);
 
@@ -468,6 +476,8 @@ export function UnifiedOrderFlow({
       setIncludeVat(Boolean(initialOrder.include_vat));
       setManagerPaidMode((initialOrder.paid_amount || 0) > 0 ? 'paid' : 'unpaid');
       setManagerPaidAmount((initialOrder.paid_amount || 0) > 0 ? String(initialOrder.paid_amount) : '');
+      setAdminPaymentAmountInput((initialOrder.paid_amount || 0) > 0 ? String(initialOrder.paid_amount) : '');
+      setIsEditingExistingPayment(false);
       setPayAtStall((initialOrder.paid_amount || 0) <= 0 && !initialOrder.payment_proof_image);
       setPrepayMethod('bit');
       setPaymentReference(initialOrder.payment_reference || '');
@@ -520,6 +530,8 @@ export function UnifiedOrderFlow({
       setIncludeVat(false);
       setManagerPaidMode('unpaid');
       setManagerPaidAmount('');
+      setAdminPaymentAmountInput('');
+      setIsEditingExistingPayment(false);
       setPayAtStall(true);
       setPrepayMethod('bit');
       setPaymentReference('');
@@ -558,6 +570,11 @@ export function UnifiedOrderFlow({
     ];
     if (normalizedRole === 'admin') {
       loaders.push(apiFetch<{ users: User[] }>('/api/users').catch(() => ({ users: [] as User[] })));
+      loaders.push(
+        apiFetch<{ transactions: Transaction[] }>('/api/finance/transactions').catch(() => ({
+          transactions: [] as Transaction[],
+        }))
+      );
     }
 
     Promise.all(loaders)
@@ -577,6 +594,23 @@ export function UnifiedOrderFlow({
           if (mode === 'edit' && initialOrder?.user_id) {
             const matched = nonAdmins.find((u) => u.id === initialOrder.user_id) || null;
             setSelectedUser(matched);
+          }
+        }
+        if (normalizedRole === 'admin' && results[3]) {
+          const txRes = results[3] as { transactions: Transaction[] };
+          const loadedTxs = txRes.transactions || [];
+          setAllTransactions(loadedTxs);
+          if (mode === 'edit' && initialOrder) {
+            const sum = getOrderPaymentSummary(initialOrder, loadedTxs);
+            setAdminPaymentAmountInput(sum.paidAmount > 0 ? String(sum.paidAmount) : '');
+            setPayAtStall(!sum.hasRecordedPayment);
+            const m = sum.latestPayment?.method;
+            if (m === 'bit' || m === 'paybox' || m === 'transfer' || m === 'other') {
+              setPrepayMethod(m);
+            }
+            if (sum.latestPayment?.ref) {
+              setPaymentReference(sum.latestPayment.ref);
+            }
           }
         }
       })
@@ -744,6 +778,59 @@ export function UnifiedOrderFlow({
     const vat = includeVat ? round2(preVat * 0.18) : 0;
     return { units, subtotal, totalDiscount, delivery: deliv, vat, amount: round2(preVat + vat) };
   }, [selectedItems, effectiveIsAdmin, orderType, discountPercent, fixedDiscount, deliveryFee, includeVat]);
+
+  // מקור אמת יחיד למצב התשלום בעריכת מנהל (מתוך הכרטסת)
+  const editPaymentSummary = useMemo(() => {
+    if (!effectiveIsAdmin || mode !== 'edit' || !initialOrder) return null;
+    return getOrderPaymentSummary(initialOrder, allTransactions, {
+      effectiveTotalOverride: totals.amount,
+    });
+  }, [effectiveIsAdmin, mode, initialOrder, allTransactions, totals.amount]);
+
+  const isAdminPaymentLocked = Boolean(
+    effectiveIsAdmin &&
+      mode === 'edit' &&
+      editPaymentSummary?.hasRecordedPayment &&
+      !isEditingExistingPayment
+  );
+
+  const adminPaymentRawNum =
+    adminPaymentAmountInput.trim() === '' ? 0 : Number(adminPaymentAmountInput);
+  const adminPaymentInvalidNumber =
+    Number.isNaN(adminPaymentRawNum) || adminPaymentRawNum < 0;
+  const adminPaymentExceedsTotal =
+    !adminPaymentInvalidNumber &&
+    totals.amount > 0 &&
+    adminPaymentRawNum > totals.amount + 0.005;
+  const adminPaymentNum = adminPaymentInvalidNumber ? 0 : round2(adminPaymentRawNum);
+  const adminPaymentError =
+    effectiveIsAdmin && orderType !== 'charity' && !isAdminPaymentLocked && !payAtStall
+      ? adminPaymentInvalidNumber
+        ? 'יש להזין סכום תשלום תקין (0 ומעלה)'
+        : adminPaymentExceedsTotal
+        ? `לא ניתן להזין סכום גבוה מסך הכל ההזמנה (${formatILS(totals.amount)})`
+        : ''
+      : '';
+
+  const resetAdminPaymentToLedger = useCallback(() => {
+    if (!editPaymentSummary) {
+      setIsEditingExistingPayment(false);
+      return;
+    }
+    setAdminPaymentAmountInput(
+      editPaymentSummary.paidAmount > 0 ? String(editPaymentSummary.paidAmount) : ''
+    );
+    setPayAtStall(!editPaymentSummary.hasRecordedPayment);
+    const m = editPaymentSummary.latestPayment?.method;
+    if (m === 'bit' || m === 'paybox' || m === 'transfer' || m === 'other') {
+      setPrepayMethod(m);
+    }
+    if (editPaymentSummary.latestPayment?.ref) {
+      setPaymentReference(editPaymentSummary.latestPayment.ref);
+    }
+    setIsEditingExistingPayment(false);
+    setError('');
+  }, [editPaymentSummary]);
 
   const managerUserSuggestions = useMemo(() => {
     if (normalizedRole !== 'admin') return [];
@@ -929,11 +1016,24 @@ export function UnifiedOrderFlow({
           ? customerPriceTier
           : 'customer_price';
 
-      const managerPaidValue =
-        effectiveIsAdmin && orderType !== 'charity' && managerPaidMode === 'paid'
-          ? managerPaidAmount.trim() !== ''
-            ? Math.max(0, Number(managerPaidAmount) || 0)
-            : totals.amount
+      if (effectiveIsAdmin && adminPaymentError) {
+        setError(adminPaymentError);
+        setStep(3);
+        setSaving(false);
+        return;
+      }
+
+      const step3AdminPaidValue =
+        effectiveIsAdmin && orderType !== 'charity'
+          ? payAtStall
+            ? 0
+            : adminPaymentAmountInput.trim() !== ''
+            ? adminPaymentNum
+            : managerPaidMode === 'paid'
+            ? managerPaidAmount.trim() !== ''
+              ? Math.max(0, Number(managerPaidAmount) || 0)
+              : totals.amount
+            : 0
           : 0;
 
       const adminOverridePayload = effectiveIsAdmin
@@ -950,6 +1050,8 @@ export function UnifiedOrderFlow({
       let savedOrderId = initialOrder?.id || 0;
 
       if (mode === 'edit' && initialOrder) {
+        // אם תשלום קיים נשאר נעול (המנהל ערך רק מוצרים ולא לחץ "ערוך תשלום") — לא שולחים paid_amount כדי לשמר את הכרטסת ללא שינוי
+        const shouldSendPaymentUpdate = effectiveIsAdmin && !isAdminPaymentLocked;
         await apiFetch(`/api/orders/${initialOrder.id}`, {
           method: 'PUT',
           body: JSON.stringify({
@@ -961,7 +1063,13 @@ export function UnifiedOrderFlow({
             price_tier: effectivePriceTier,
             recipient_name: cleanName,
             ...adminOverridePayload,
-            ...(effectiveIsAdmin ? { paid_amount: managerPaidValue, payment_method: chosenPm } : {}),
+            ...(shouldSendPaymentUpdate
+              ? {
+                  paid_amount: step3AdminPaidValue,
+                  payment_method: chosenPm,
+                  edit_existing_payment: Boolean(editPaymentSummary?.hasRecordedPayment),
+                }
+              : {}),
             ...(paymentReference.trim() ? { payment_reference: paymentReference.trim() } : {}),
             ...(paymentProofImage ? { payment_proof_image: paymentProofImage } : {}),
             notes: combinedNotes,
@@ -1008,8 +1116,8 @@ export function UnifiedOrderFlow({
               : {}),
             recipient_name: cleanName,
             ...adminOverridePayload,
-            ...(effectiveIsAdmin && managerPaidValue > 0
-              ? { paid_amount: managerPaidValue, payment_method: chosenPm }
+            ...(effectiveIsAdmin && step3AdminPaidValue > 0
+              ? { paid_amount: step3AdminPaidValue, payment_method: chosenPm }
               : {}),
             ...(paymentReference.trim() ? { payment_reference: paymentReference.trim() } : {}),
             ...(paymentProofImage ? { payment_proof_image: paymentProofImage } : {}),
@@ -1155,6 +1263,8 @@ export function UnifiedOrderFlow({
     setPaymentProofImage(null);
     setManagerPaidMode('unpaid');
     setManagerPaidAmount('');
+    setAdminPaymentAmountInput('');
+    setIsEditingExistingPayment(false);
     setDiscountPercent('0');
     setFixedDiscount('0');
     setDeliveryFee('0');
@@ -1229,66 +1339,33 @@ export function UnifiedOrderFlow({
             : 'max-w-2xl rounded-none sm:rounded-3xl border-0 sm:border sm:border-[#E8D5BE] h-[100dvh] sm:h-[92dvh]'
         }`}
       >
-        {/* ================= בר עליון נגיש (פס % עליון + כפתורי שלבים min-h-[42px]) ================= */}
+        {/* ================= בר עליון נגיש: שורה 1 (% + ⚙ + × יציאה), שורה 2 (גריד שלבים מלא ללא חיתוך ב-360px) ================= */}
         <header
           className="shrink-0 bg-[#231A14] text-white"
-          style={{ paddingTop: 'max(0.5rem, env(safe-area-inset-top))' }}
+          style={{ paddingTop: 'max(0.4rem, env(safe-area-inset-top))' }}
         >
-          {/* שורה 1: פס התקדמות באחוזים (%) למעלה מעל השלבים */}
-          <div className="px-3 pt-1.5 pb-1.5 flex items-center gap-2">
-            <div className="h-1.5 flex-1 rounded-full bg-white/15 overflow-hidden">
-              <div
-                className="h-full rounded-full bg-[#C85A17] transition-all duration-200"
-                style={{ width: `${progressPct}%` }}
-              />
+          {/* שורה 1: פס התקדמות באחוזים (%) + כפתורי עזר (⚙ מנהל בלבד + × יציאה) */}
+          <div className="px-2.5 pt-1 pb-1.5 flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-1 min-w-0">
+              <div className="h-1.5 flex-1 rounded-full bg-white/15 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-[#C85A17] transition-all duration-200"
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+              <span className="text-[11px] font-black text-amber-200 tabular-nums shrink-0">
+                {progressPct}%
+              </span>
             </div>
-            <span className="text-[11px] font-black text-amber-200 tabular-nums shrink-0">
-              {progressPct}%
-            </span>
-          </div>
-
-          {/* שורה 2: סרגל מסכים לחיץ מוגדל ונוח לאגודל + הגדרות admin (⚙) + כפתור מפורש × יציאה */}
-          <div className="px-2.5 pt-1 pb-2.5 flex items-center justify-between gap-1.5">
-            <nav className="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto" style={{ scrollbarWidth: 'none' }}>
-              {visibleSteps.map((s) => {
-                const isActive = s.id === step;
-                const enabled = canJumpToStep(s.id);
-                const Icon = s.Icon;
-                return (
-                  <button
-                    key={s.id}
-                    type="button"
-                    disabled={!enabled && !isActive}
-                    onClick={() => {
-                      if (enabled) {
-                        setError('');
-                        setStep(s.id);
-                      }
-                    }}
-                    className={`min-h-[42px] px-2.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
-                      isActive
-                        ? 'bg-[#C85A17] text-white shadow-sm'
-                        : enabled
-                        ? 'bg-white/10 hover:bg-white/20 text-stone-100'
-                        : 'bg-white/5 text-stone-400 cursor-not-allowed'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
-                    <span>{s.label}</span>
-                  </button>
-                );
-              })}
-            </nav>
 
             <div className="flex items-center gap-1 shrink-0">
-              {/* מגירת הגדרות מנהל ⚙ — אך ורק למשתמש admin (לעולם לא ל-staff/supplier/customer) */}
               {effectiveIsAdmin && step !== 5 && (
                 <button
                   type="button"
                   onClick={() => setAdminDrawerOpen(true)}
                   aria-label="הגדרות מנהל"
                   title="הגדרות מנהל"
-                  className="min-h-[42px] min-w-[42px] rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-300/40 text-amber-200 flex items-center justify-center shrink-0"
+                  className="h-8 w-8 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-300/40 text-amber-200 flex items-center justify-center shrink-0"
                 >
                   <Settings className="w-4 h-4" />
                 </button>
@@ -1296,13 +1373,53 @@ export function UnifiedOrderFlow({
               <button
                 type="button"
                 onClick={onClose}
-                className="min-h-[42px] px-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-extrabold inline-flex items-center gap-1 shrink-0"
+                className="h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-extrabold inline-flex items-center gap-1 shrink-0"
               >
-                <X className="w-4 h-4" />
+                <X className="w-3.5 h-3.5" />
                 <span>יציאה</span>
               </button>
             </div>
           </div>
+
+          {/* שורה 2: כפתורי שלבים בלבד בגריד שווה — כל השמות המלאים כולל "אישור" נכנסים ב-360px ללא חיתוך */}
+          <nav
+            className={`px-2 pb-2 grid gap-1.5 ${
+              visibleSteps.length === 5
+                ? 'grid-cols-5'
+                : visibleSteps.length === 3
+                ? 'grid-cols-3'
+                : 'grid-cols-4'
+            }`}
+          >
+            {visibleSteps.map((s) => {
+              const isActive = s.id === step;
+              const enabled = canJumpToStep(s.id);
+              const Icon = s.Icon;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  disabled={!enabled && !isActive}
+                  onClick={() => {
+                    if (enabled) {
+                      setError('');
+                      setStep(s.id);
+                    }
+                  }}
+                  className={`min-h-[42px] min-w-0 px-1 rounded-xl text-[12px] font-extrabold inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
+                    isActive
+                      ? 'bg-[#C85A17] text-white shadow-sm'
+                      : enabled
+                      ? 'bg-white/10 hover:bg-white/20 text-stone-100'
+                      : 'bg-white/5 text-stone-400 cursor-not-allowed'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{s.label}</span>
+                </button>
+              );
+            })}
+          </nav>
         </header>
 
         {/* ================= גוף המסך ================= */}
@@ -2020,12 +2137,82 @@ export function UnifiedOrderFlow({
               {/* אמצעי תשלום (ללקוח או מנהל שמזמין ללקוח — לא בספק) */}
               {normalizedRole !== 'supplier' && (
                 <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3 space-y-3">
+                  {/* מצב תשלום קנוני מהכרטסת + היסטוריית עריכה + נעילת תשלום קיים (למנהל בלבד) */}
+                  {effectiveIsAdmin && mode === 'edit' && initialOrder?.lastEditSummary && (
+                    <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-950 text-xs font-extrabold">
+                      ✏️ {initialOrder.lastEditSummary}
+                    </div>
+                  )}
+
+                  {effectiveIsAdmin && mode === 'edit' && editPaymentSummary && (
+                    <>
+                      <div
+                        className={`p-2.5 rounded-xl border text-xs font-extrabold flex items-center justify-between gap-2 tabular-nums ${
+                          editPaymentSummary.status === 'paid'
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                            : editPaymentSummary.status === 'partial'
+                            ? 'bg-amber-50 border-amber-300 text-amber-950'
+                            : 'bg-slate-50 border-slate-200 text-slate-800'
+                        }`}
+                      >
+                        <div>
+                          {editPaymentSummary.status === 'paid' ? (
+                            <span>
+                              ✅ שולם במלואו: {formatILS(editPaymentSummary.paidAmount)} מתוך{' '}
+                              {formatILS(editPaymentSummary.orderTotal)}
+                            </span>
+                          ) : editPaymentSummary.status === 'partial' ? (
+                            <span>
+                              ⚠️ שולם חלקית: {formatILS(editPaymentSummary.paidAmount)} מתוך{' '}
+                              {formatILS(editPaymentSummary.orderTotal)} (נותר{' '}
+                              {formatILS(editPaymentSummary.remainingAmount)})
+                            </span>
+                          ) : (
+                            <span>לא שולם · נותר לגבייה: {formatILS(editPaymentSummary.orderTotal)}</span>
+                          )}
+                        </div>
+                        <span className="px-2 py-0.5 rounded-full bg-white/80 border border-black/10 text-[11px] font-black shrink-0">
+                          {editPaymentSummary.percent}%
+                        </span>
+                      </div>
+
+                      {editPaymentSummary.hasRecordedPayment && (
+                        <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] flex items-center justify-between gap-2 text-xs">
+                          <div className="inline-flex items-center gap-1.5 font-extrabold text-slate-800">
+                            <Lock className="w-3.5 h-3.5 text-[#C85A17]" />
+                            <span>{isAdminPaymentLocked ? 'תשלום רשום — נעול' : 'מצב עריכת תשלום קיים'}</span>
+                          </div>
+                          {isAdminPaymentLocked ? (
+                            <button
+                              type="button"
+                              onClick={() => setIsEditingExistingPayment(true)}
+                              className="px-3 py-1.5 rounded-lg bg-[#231A14] hover:bg-slate-800 text-white font-extrabold inline-flex items-center gap-1"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              <span>ערוך תשלום</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={resetAdminPaymentToLedger}
+                              className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-[#E8D5BE] text-slate-700 font-extrabold inline-flex items-center gap-1"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                              <span>ביטול עריכה</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
+
                   {/* בחירת תשלום בדוכן מול תשלום מראש */}
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
+                      disabled={isAdminPaymentLocked}
                       onClick={() => setPayAtStall(true)}
-                      className={`h-11 px-2 rounded-xl border-2 text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all ${
+                      className={`h-11 px-2 rounded-xl border-2 text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all disabled:opacity-55 disabled:cursor-not-allowed ${
                         payAtStall
                           ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
                           : 'bg-[#FAF6F0] border-[#E8D5BE] text-slate-700'
@@ -2036,8 +2223,14 @@ export function UnifiedOrderFlow({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setPayAtStall(false)}
-                      className={`h-11 px-2 rounded-xl border-2 text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all ${
+                      disabled={isAdminPaymentLocked}
+                      onClick={() => {
+                        setPayAtStall(false);
+                        if (effectiveIsAdmin && prepayMethod === 'bit' && totals.amount > 0 && !adminPaymentAmountInput) {
+                          setAdminPaymentAmountInput(String(totals.amount));
+                        }
+                      }}
+                      className={`h-11 px-2 rounded-xl border-2 text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all disabled:opacity-55 disabled:cursor-not-allowed ${
                         !payAtStall
                           ? 'bg-[#C85A17] border-[#C85A17] text-white shadow-sm'
                           : 'bg-[#FAF6F0] border-[#E8D5BE] text-slate-700'
@@ -2066,8 +2259,14 @@ export function UnifiedOrderFlow({
                             <button
                               key={opt.key}
                               type="button"
-                              onClick={() => setPrepayMethod(opt.key)}
-                              className={`py-2 px-1 rounded-xl border text-[11px] font-extrabold flex flex-col items-center gap-1 transition-colors ${
+                              disabled={isAdminPaymentLocked}
+                              onClick={() => {
+                                setPrepayMethod(opt.key);
+                                if (effectiveIsAdmin && opt.key === 'bit' && totals.amount > 0) {
+                                  setAdminPaymentAmountInput(String(totals.amount));
+                                }
+                              }}
+                              className={`py-2 px-1 rounded-xl border text-[11px] font-extrabold flex flex-col items-center gap-1 transition-colors disabled:opacity-55 disabled:cursor-not-allowed ${
                                 isSel
                                   ? 'bg-[#FFF7ED] border-[#C85A17] text-[#9A3412]'
                                   : 'bg-[#FAF6F0] border-[#E8D5BE] text-slate-700'
@@ -2079,6 +2278,52 @@ export function UnifiedOrderFlow({
                           );
                         })}
                       </div>
+
+                      {/* שדה סכום ששולם (₪) למנהל בלבד — עם מילוי אוטומטי בביט, כפתור "סכום חלקי" ותקרה קשיחה <= totals.amount */}
+                      {effectiveIsAdmin && orderType !== 'charity' && (
+                        <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="text-xs font-extrabold text-slate-700">
+                              סכום ששולם (₪) — מקסימום {formatILS(totals.amount)}:
+                            </label>
+                            {!isAdminPaymentLocked && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  adminAmountInputRef.current?.focus();
+                                  adminAmountInputRef.current?.select();
+                                }}
+                                className="px-2 py-0.5 rounded-lg bg-white border border-[#C85A17]/50 text-[#9A3412] text-[11px] font-extrabold hover:bg-[#FFF7ED]"
+                              >
+                                סכום חלקי
+                              </button>
+                            )}
+                          </div>
+                          <input
+                            ref={adminAmountInputRef}
+                            type="number"
+                            inputMode="decimal"
+                            step="0.5"
+                            min="0"
+                            max={totals.amount}
+                            dir="ltr"
+                            disabled={isAdminPaymentLocked}
+                            value={adminPaymentAmountInput}
+                            onChange={(e) => {
+                              setAdminPaymentAmountInput(e.target.value);
+                              setError('');
+                            }}
+                            placeholder={String(totals.amount)}
+                            className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-white disabled:bg-slate-100 disabled:text-slate-500 text-left tabular-nums font-extrabold text-sm"
+                          />
+                          {adminPaymentError && (
+                            <div className="p-2 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-extrabold flex items-center gap-1.5">
+                              <AlertTriangle className="w-4 h-4 shrink-0" />
+                              <span>{adminPaymentError}</span>
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       {(prepayMethod === 'bit' || prepayMethod === 'paybox') && (
                         <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] space-y-2">
@@ -2452,7 +2697,7 @@ export function UnifiedOrderFlow({
               normalizedRole === 'admin' ? (
                 <button
                   type="button"
-                  disabled={saving || selectedItems.length === 0}
+                  disabled={saving || selectedItems.length === 0 || Boolean(adminPaymentError)}
                   onClick={() => handleTriggerSubmit(false)}
                   className="w-full h-11 rounded-2xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-45 text-white text-sm font-black inline-flex items-center justify-center gap-1.5"
                 >

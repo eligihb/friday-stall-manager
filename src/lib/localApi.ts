@@ -4338,23 +4338,62 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
           throwErr(`לא ניתן להזין סכום גבוה מסך הכל ההזמנה (₪${ord.total_amount.toFixed(2)})`, 400);
         }
         const nextPaid = round2(rawPaid);
-        const paidDiff = round2(nextPaid - ord.paid_amount);
-        ord.paid_amount = nextPaid;
-        if (paidDiff !== 0) {
-          if (ord.user_id) {
-            const u = userMap.get(ord.user_id);
-            if (u) u.balance = round2(u.balance + paidDiff);
-          }
-          if (paidDiff > 0) {
-            const pm: PaymentMethod = normalizePM(body.payment_method, 'cash');
-            const incClosing = Boolean(
-              body.included_in_stall_closing !== undefined
-                ? body.included_in_stall_closing
-                : ord.included_in_stall_closing
+        const pm: PaymentMethod = normalizePM(body.payment_method, 'cash');
+        const editExistingPayment = Boolean(body.edit_existing_payment);
+        const prevOrdPaid = Number(ord.paid_amount) || 0;
+
+        if (!ord.is_test_order) {
+          const linkedActiveTxs = db.transactions.filter((tx) => {
+            if (tx.type !== 'income') return false;
+            const st = String(tx.status || '').toLowerCase();
+            if (st === 'pending' || st === 'refunded' || st === 'rejected' || st === 'cancelled') return false;
+            return (
+              (tx.order_id != null && Number(tx.order_id) === ord.id) ||
+              (tx.order_id == null &&
+                (ord.user_id == null || tx.user_id == null || Number(tx.user_id) === Number(ord.user_id)) &&
+                extractLinkedOrderIdFromTx(tx) === ord.id)
             );
-            const closingDt = incClosing
-              ? String(body.stall_closing_date || ord.stall_closing_date || ord.friday_date || '').slice(0, 10) || null
-              : null;
+          });
+          const existingSum = round2(
+            linkedActiveTxs.reduce((s, t) => s + (Number(t.amount) || 0), 0)
+          );
+          const incClosing = Boolean(
+            body.included_in_stall_closing !== undefined
+              ? body.included_in_stall_closing
+              : ord.included_in_stall_closing
+          );
+          const closingDt = incClosing
+            ? String(body.stall_closing_date || ord.stall_closing_date || ord.friday_date || '').slice(0, 10) || null
+            : null;
+
+          if (nextPaid <= 0.005) {
+            for (const tx of linkedActiveTxs) {
+              tx.status = 'refunded';
+              tx.is_paid = false;
+              tx.notes = `${tx.notes || ''} [אופס בעריכת תשלום]`.trim();
+            }
+          } else if (linkedActiveTxs.length > 0 && (editExistingPayment || nextPaid <= existingSum + 0.005)) {
+            const primaryTx = linkedActiveTxs[linkedActiveTxs.length - 1];
+            primaryTx.payment_method = pm;
+            primaryTx.amount = nextPaid;
+            primaryTx.order_id = ord.id;
+            if (body.payment_reference !== undefined) {
+              primaryTx.reference = String(body.payment_reference || '').trim() || undefined;
+              primaryTx.payment_reference = String(body.payment_reference || '').trim() || undefined;
+            }
+            if (body.payment_proof_image !== undefined) {
+              primaryTx.payment_proof_image = body.payment_proof_image ? String(body.payment_proof_image) : undefined;
+            }
+            primaryTx.included_in_stall_closing = incClosing;
+            primaryTx.stall_closing_date = closingDt;
+            for (const extraTx of linkedActiveTxs) {
+              if (extraTx !== primaryTx) {
+                extraTx.status = 'refunded';
+                extraTx.is_paid = false;
+              }
+            }
+          } else if (nextPaid > existingSum + 0.005) {
+            const deltaAmt = round2(nextPaid - existingSum);
             upsertTransactionSafe(
               db,
               {
@@ -4364,7 +4403,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
                 type: 'income',
                 category: ord.order_type === 'supplier' ? 'תשלום הזמנת ספק' : 'תשלום הזמנת לקוח',
                 payment_method: pm,
-                amount: paidDiff,
+                amount: deltaAmt,
                 user_id: ord.user_id,
                 ...(ord.customer_uid ? { customer_uid: ord.customer_uid } : {}),
                 order_id: ord.id,
@@ -4376,6 +4415,13 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
               body.client_request_id || body.idempotency_key || null
             );
           }
+          ord.paid_amount = nextPaid;
+          if (ord.user_id && Math.abs(nextPaid - prevOrdPaid) > 0.005) {
+            const u = userMap.get(ord.user_id);
+            if (u) u.balance = round2(u.balance + (nextPaid - prevOrdPaid));
+          }
+        } else {
+          ord.paid_amount = nextPaid;
         }
       }
       ord.updated_by = { id: me.id, name: me.name, role: me.role };
