@@ -43,7 +43,7 @@ import { UnifiedOrderFlow } from '../components/UnifiedOrderFlow';
 import { UnifiedProductPicker } from '../components/UnifiedProductPicker';
 import type { BusinessSettings, Order, PaymentMethod, Product, Transaction } from '../types';
 
-type PortalTab = 'new_order' | 'my_orders' | 'payments' | 'profile';
+type PortalTab = 'new_order' | 'my_orders' | 'profile';
 type PrepayChoice = 'bit' | 'paybox' | 'transfer' | 'other';
 type CartDrawerStep = 'cart' | 'prepay';
 
@@ -93,6 +93,11 @@ export function CustomerPortal() {
   const storefrontCfg = useMemo(() => loadStorefrontConfig(), []);
 
   const [activeTab, setActiveTab] = useState<PortalTab>('new_order');
+  useEffect(() => {
+    if ((activeTab as string) === 'payments') {
+      setActiveTab('my_orders');
+    }
+  }, [activeTab]);
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -736,12 +741,11 @@ export function CustomerPortal() {
             )}
           </div>
 
-          <nav className="grid grid-cols-4 gap-1 bg-[#FAF6F0] p-1 rounded-2xl border border-[#E8D5BE]">
+          <nav className="grid grid-cols-3 gap-1 bg-[#FAF6F0] p-1 rounded-2xl border border-[#E8D5BE]">
             {(
               [
                 { key: 'new_order', label: 'הזמנה חדשה', Icon: ShoppingBag },
                 { key: 'my_orders', label: 'ההזמנות שלי', Icon: Package },
-                { key: 'payments', label: 'תשלומים', Icon: CreditCard },
                 { key: 'profile', label: 'הפרטים שלי', Icon: UserIcon },
               ] as const
             ).map(({ key, label, Icon }) => {
@@ -1043,7 +1047,7 @@ export function CustomerPortal() {
                             <div className="text-[11px] font-bold text-slate-600">
                               מצב תשלום:{' '}
                               {o.cancellation_payment_resolution === 'credit_kept'
-                                ? 'נשמר בזכות בכרטסת'
+                                ? 'הסכום ששולם נשמר לזכותך להזמנה הבאה'
                                 : o.cancellation_payment_resolution === 'refund_manual'
                                 ? 'החזר בטיפול'
                                 : o.cancellation_payment_resolution === 'pending_rejected'
@@ -1162,145 +1166,7 @@ export function CustomerPortal() {
           </section>
         )}
 
-        {/* ================= טאב 3: תשלומים ================= */}
-        {activeTab === 'payments' && (
-          <section className="space-y-4">
-            <div className="grid grid-cols-3 gap-2 tabular-nums">
-              <div className="rounded-2xl bg-white border border-emerald-200 p-3 text-center">
-                <div className="text-[11px] font-bold text-slate-500">שולם ואושר</div>
-                <div className="font-black text-base text-emerald-700 mt-0.5">
-                  {formatILS(paymentsSummary.approvedPaid)}
-                </div>
-              </div>
-              <div className="rounded-2xl bg-white border border-sky-200 p-3 text-center">
-                <div className="text-[11px] font-bold text-slate-500">ממתין לאישור</div>
-                <div className="font-black text-base text-sky-700 mt-0.5">
-                  {formatILS(paymentsSummary.pendingSum)}
-                </div>
-              </div>
-              <div className="rounded-2xl bg-white border border-[#E8D5BE] p-3 text-center">
-                <div className="text-[11px] font-bold text-slate-500">יתרה פתוחה</div>
-                <div className="font-black text-base text-[#C85A17] mt-0.5">
-                  {formatILS(paymentsSummary.openBalance)}
-                </div>
-              </div>
-            </div>
-
-            <div className="rounded-2xl bg-sky-50 border border-sky-200 p-3 text-xs text-sky-950 flex items-center justify-between gap-2">
-              <div>
-                <div className="font-extrabold">להעברה בביט / פייבוקס:</div>
-                <div className="font-black text-sm tabular-nums mt-0.5" dir="ltr">
-                  {paymentPhoneDisplay}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleCopyPaymentPhone()}
-                className="px-3 py-1.5 rounded-xl bg-white border border-sky-300 text-sky-900 font-extrabold text-xs inline-flex items-center gap-1"
-              >
-                {copiedPhone ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copiedPhone ? 'הועתק ✓' : 'העתק מספר'}</span>
-              </button>
-            </div>
-
-            {paymentsSummary.unpaidOrders.length > 0 && (
-              <div className="rounded-3xl bg-white border border-[#E8D5BE] p-4 space-y-2.5">
-                <h3 className="font-black text-sm text-slate-900">הזמנות פתוחות / ממתינות לאישור</h3>
-                <div className="divide-y divide-[#F3EAE0]">
-                  {paymentsSummary.unpaidOrders.map((o) => {
-                    const badge = getOrderPaymentBadge(o);
-                    const openAmt = Math.max(0, o.total_amount - badge.paid);
-                    const refVal = badge.pendingTx?.payment_reference || badge.pendingTx?.reference || o.payment_reference || '';
-                    return (
-                      <div key={o.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
-                        <div>
-                          <div className="font-extrabold text-slate-900">
-                            {formatOrderCode(o.id)} · שישי {formatDDMM(o.friday_date)}
-                          </div>
-                          <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                            <span
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-extrabold ${badge.pillCls}`}
-                            >
-                              <span className={`w-1.5 h-1.5 rounded-full ${badge.dotCls}`} />
-                              {badge.label}
-                            </span>
-                            <span className="text-slate-500 tabular-nums">יתרה: {formatILS(openAmt)}</span>
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setProofTargetOrder({
-                              id: o.id,
-                              amount: openAmt || o.total_amount,
-                              friday_date: o.friday_date,
-                              existingImage: badge.pendingTx?.payment_proof_image || o.payment_proof_image,
-                              existingRef: refVal,
-                            });
-                            setProofImage(badge.pendingTx?.payment_proof_image || o.payment_proof_image || null);
-                            setProofRefInput(refVal);
-                            setProofNoteInput('');
-                            setProofError('');
-                          }}
-                          className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-extrabold shrink-0"
-                        >
-                          {badge.state === 'pending' ? 'עדכן אסמכתא' : 'שלם / העלה אסמכתא'}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            <div className="rounded-3xl bg-white border border-[#E8D5BE] p-4 space-y-2.5">
-              <h3 className="font-black text-sm text-slate-900">היסטוריית תשלומים ({transactions.length})</h3>
-              {transactions.length === 0 ? (
-                <div className="py-6 text-center text-xs text-slate-400 font-bold">
-                  עדיין לא נרשמו תשלומים בכרטסת שלך.
-                </div>
-              ) : (
-                <div className="divide-y divide-[#F3EAE0]">
-                  {transactions.map((t) => {
-                    const isPending = t.status === 'pending';
-                    return (
-                      <div key={t.id} className="py-2.5 flex items-center justify-between gap-2 text-xs tabular-nums">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-extrabold text-slate-900">
-                              {PAYMENT_METHOD_LABELS[t.payment_method] || t.payment_method}
-                            </span>
-                            <span
-                              className={`px-2 py-0.5 rounded-full border text-[10px] font-extrabold ${
-                                isPending
-                                  ? 'bg-sky-50 text-sky-900 border-sky-300'
-                                  : 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                              }`}
-                            >
-                              {isPending ? '⏳ ממתין לאישור' : '✓ אושר'}
-                            </span>
-                            <PaymentProofViewerButton
-                              proofImage={t.payment_proof_image}
-                              reference={t.payment_reference || t.reference}
-                            />
-                          </div>
-                          <div className="text-[11px] text-slate-500 mt-0.5 truncate">
-                            {formatHebrewDate(t.date)} {t.notes ? `· ${t.notes}` : ''}
-                          </div>
-                        </div>
-                        <span className="font-black text-sm text-emerald-700 shrink-0">
-                          {formatILS(t.amount)}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </section>
-        )}
-
-        {/* ================= טאב 4: הפרטים שלי ================= */}
+        {/* ================= טאב 3: הפרטים שלי ================= */}
         {activeTab === 'profile' && (
           <section className="rounded-3xl bg-white border border-[#E8D5BE] p-4 shadow-sm">
             <h2 className="font-black text-base text-slate-900 mb-3">הפרטים שלי</h2>

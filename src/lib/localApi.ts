@@ -4540,6 +4540,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     const action = userAction[2];
 
     if (!action && method === 'DELETE') {
+      requireSuperAdmin();
       const prevRawDb = safeGetItem(STORAGE_KEY);
       // 1. משיכת נתונים עדכניים מ-Supabase (ללא Cache) לפני מחיקה
       await ensureInitialCloudHydration(true).catch(() => false);
@@ -4662,21 +4663,34 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       if (body.role) u.role = body.role;
       if (body.roleLabel !== undefined) u.roleLabel = String(body.roleLabel).trim();
       if (body.permissions !== undefined && typeof body.permissions === 'object') u.permissions = body.permissions;
-      if (body.balance !== undefined) u.balance = Number(body.balance);
-      if (body.discount_percent !== undefined) u.discount_percent = Math.max(0, Math.min(100, Number(body.discount_percent)));
-      if (body.fixed_discount !== undefined) u.fixed_discount = Math.max(0, Number(body.fixed_discount) || 0);
-      if (body.discount_note !== undefined) u.discount_note = String(body.discount_note).trim();
-      if (body.custom_prices !== undefined && typeof body.custom_prices === 'object') u.custom_prices = body.custom_prices;
+      // body.balance מתעלמים בכוונה בעדכון הגדרות משתמש — היתרה מנוהלת אך ורק דרך הכרטסת
+      const isChangingPricingFields =
+        (body.discount_percent !== undefined && Number(body.discount_percent) !== Number(u.discount_percent ?? 0)) ||
+        (body.fixed_discount !== undefined && Number(body.fixed_discount) !== Number(u.fixed_discount ?? 0)) ||
+        (body.discount_note !== undefined && String(body.discount_note || '').trim() !== String(u.discount_note || '').trim()) ||
+        (body.custom_prices !== undefined &&
+          JSON.stringify(body.custom_prices || {}) !== JSON.stringify(u.custom_prices || {})) ||
+        (body.default_pricing_mode !== undefined &&
+          String(body.default_pricing_mode || 'regular') !== String(u.default_pricing_mode || 'regular'));
+      if (isChangingPricingFields) {
+        requireSuperAdmin();
+      }
+      if (me.role === 'admin') {
+        if (body.discount_percent !== undefined) u.discount_percent = Math.max(0, Math.min(100, Number(body.discount_percent)));
+        if (body.fixed_discount !== undefined) u.fixed_discount = Math.max(0, Number(body.fixed_discount) || 0);
+        if (body.discount_note !== undefined) u.discount_note = String(body.discount_note).trim();
+        if (body.custom_prices !== undefined && typeof body.custom_prices === 'object') u.custom_prices = body.custom_prices;
+        if (body.default_pricing_mode !== undefined) {
+          const pm = String(body.default_pricing_mode || '');
+          u.default_pricing_mode = ['regular', 'cost', 'custom'].includes(pm)
+            ? (pm as 'regular' | 'cost' | 'custom')
+            : 'regular';
+        }
+      }
       if (body.customer_type !== undefined) {
         const ct = String(body.customer_type || '');
         (u as { customer_type?: string | null }).customer_type =
           ['bakery', 'supplier', 'vip_regular', 'regular', 'casual'].includes(ct) ? ct : null;
-      }
-      if (body.default_pricing_mode !== undefined) {
-        const pm = String(body.default_pricing_mode || '');
-        u.default_pricing_mode = ['regular', 'cost', 'custom'].includes(pm)
-          ? (pm as 'regular' | 'cost' | 'custom')
-          : 'regular';
       }
       if (body.notes !== undefined) u.notes = String(body.notes).trim();
       appendActivityLog({
@@ -4711,6 +4725,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       return { ok: true } as T;
     }
     if (action === 'merge' && method === 'POST') {
+      requireSuperAdmin();
       const targetId = Number(body.target_user_id || 0);
       if (!targetId || targetId === Number(u.id)) {
         throwErr('יש לבחור כרטיס יעד תקין לאיחוד', 400);

@@ -110,20 +110,29 @@ export function DeletionAuditLogModal({
   open,
   onClose,
   ledgerType,
+  entityId,
+  entityName,
   title = 'יומן תיעוד מחיקות בכרטסת',
 }: {
   open: boolean;
   onClose: () => void;
   ledgerType?: DeletionLedgerType;
+  entityId?: string | number | null;
+  entityName?: string | null;
   title?: string;
 }) {
   const [entries, setEntries] = useState<LedgerDeletionLogEntry[]>([]);
 
   useEffect(() => {
     if (open) {
-      setEntries(loadDeletionAuditLog(ledgerType));
+      setEntries(
+        loadDeletionAuditLog(
+          ledgerType,
+          entityId !== undefined && entityId !== null ? { entityId, entityName } : undefined
+        )
+      );
     }
-  }, [open, ledgerType]);
+  }, [open, ledgerType, entityId, entityName]);
 
   return (
     <BottomSheet open={open} onClose={onClose} title={title} maxWidthClass="md:max-w-lg">

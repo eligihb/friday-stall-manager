@@ -10,6 +10,7 @@ import {
   History,
   Plus,
   Search,
+  Settings,
   ShoppingBag,
   Trash2,
   X,
@@ -150,7 +151,11 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
   const [editTxError, setEditTxError] = useState('');
   const [savingEditTx, setSavingEditTx] = useState(false);
 
-  // איחוד כרטיס כפול (user_id)
+  // איחוד כרטיס כפול (user_id) + הרשאות מתקדם (מנהל ראשי בלבד)
+  const isPrimaryAdmin = currentUser?.role === 'admin';
+  const [advancedSettingsOpen, setAdvancedSettingsOpen] = useState(false);
+  const [deleteConfirmStep, setDeleteConfirmStep] = useState<1 | 2>(1);
+  const [mergeConfirmStep, setMergeConfirmStep] = useState<1 | 2>(1);
   const [mergeModalOpen, setMergeModalOpen] = useState(false);
   const [mergeTargetId, setMergeTargetId] = useState('');
   const [mergingBusy, setMergingBusy] = useState(false);
@@ -478,19 +483,21 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
         parsedCustomPrices[Number(pid)] = Number(val);
       }
     }
-    const payload = {
+    const payload: Record<string, unknown> = {
       name: form.name.trim(),
       phone: form.phone.trim(),
       role: form.role,
       customer_type: form.customer_type || null,
-      balance: Number(form.balance) || 0,
-      discount_percent: Math.max(0, Math.min(100, Number(form.discount_percent) || 0)),
-      fixed_discount: Math.max(0, Number(form.fixed_discount) || 0),
-      discount_note: form.discount_note.trim(),
-      custom_prices: parsedCustomPrices,
-      default_pricing_mode: form.default_pricing_mode || 'regular',
       notes: form.notes.trim(),
     };
+    // שדות תמחור/הנחות/סבסוד נשלחים אך ורק ע"י מנהל ראשי (admin), לעולם ללא דריסת balance
+    if (isPrimaryAdmin) {
+      payload.discount_percent = Math.max(0, Math.min(100, Number(form.discount_percent) || 0));
+      payload.fixed_discount = Math.max(0, Number(form.fixed_discount) || 0);
+      payload.discount_note = form.discount_note.trim();
+      payload.custom_prices = parsedCustomPrices;
+      payload.default_pricing_mode = form.default_pricing_mode || 'regular';
+    }
     try {
       if (targetUser) {
         await apiFetch(`/api/users/${targetUser.id}`, {
@@ -662,6 +669,7 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
         amount: deletingTx.amount,
         deletedBy: currentUser?.name || 'מנהל',
         reason,
+        entityId: selectedUser.id,
         entityName: selectedUser.name,
       });
       setDeletingTx(null);
@@ -1999,146 +2007,29 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-slate-600 mb-1">יתרה (₪)</label>
-                      <input
-                        type="number"
-                        step="any"
+                      <div
                         dir="ltr"
-                        value={form.balance}
-                        onChange={(e) => setForm({ ...form, balance: e.target.value })}
-                        className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm tabular-nums"
-                      />
+                        className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-slate-100/80 text-left text-sm font-extrabold tabular-nums text-slate-800 select-text"
+                      >
+                        {formatILS(unifiedLedger.netBalance)}
+                      </div>
+                      <div className="mt-0.5 text-[10px] font-bold text-slate-500">
+                        מחושב אוטומטית מהכרטסת
+                      </div>
                     </div>
                   </div>
 
-                  {/* אזור מחירון אישי קבוע — נמשך אוטומטית בכל הזמנה של לקוח/ספק זה */}
-                  <div className="p-3.5 rounded-2xl bg-[#FDFBF7] border-2 border-[#E8D5BE] space-y-3">
-                    <div>
-                      <div className="text-sm font-extrabold text-slate-900">💰 מחירון אישי קבוע</div>
-                      <div className="text-[11px] text-slate-500">
-                        המחירים וההנחות שיוגדרו כאן יימשכו אוטומטית בכל הזמנה חדשה או עריכה (עם אפשרות דריסה נקודתית).
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                      <div>
-                        <label className="block text-xs font-bold text-slate-600 mb-1">הנחה קבועה (%)</label>
-                        <input
-                          type="number"
-                          min="0"
-                          max="100"
-                          step="any"
-                          dir="ltr"
-                          value={form.discount_percent}
-                          onChange={(e) => setForm({ ...form, discount_percent: e.target.value })}
-                          className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-white text-left text-sm tabular-nums"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-bold text-slate-600 mb-1">הנחה / תקרת סבסוד (₪)</label>
-                        <input
-                          type="number"
-                          min="0"
-                          step="any"
-                          dir="ltr"
-                          value={form.fixed_discount}
-                          onChange={(e) => setForm({ ...form, fixed_discount: e.target.value })}
-                          className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-white text-left text-sm tabular-nums"
-                        />
-                      </div>
-                      <div className="col-span-2 sm:col-span-1">
-                        <label className="block text-xs font-bold text-slate-600 mb-1">הערות</label>
-                        <input
-                          type="text"
-                          value={form.notes}
-                          onChange={(e) => setForm({ ...form, notes: e.target.value })}
-                          className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-white text-sm"
-                        />
-                      </div>
-                    </div>
-
-                    {/* מסלול תמחור ברירת מחדל */}
-                    <div>
-                      <label className="block text-xs font-bold text-slate-600 mb-1.5">
-                        מסלול תמחור ברירת מחדל (דוכן / מוקדמת / ספק / עלות)
-                      </label>
-                      <div className="grid grid-cols-3 gap-2">
-                        {(['regular', 'cost', 'custom'] as const).map((pm) => (
-                          <button
-                            key={pm}
-                            type="button"
-                            onClick={() => setForm({ ...form, default_pricing_mode: pm })}
-                            className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition-colors ${
-                              form.default_pricing_mode === pm
-                                ? 'bg-[#1E242B] text-white border-[#1E242B]'
-                                : 'bg-white text-slate-700 border-[#E8D5BE] hover:bg-[#FAF6F0]'
-                            }`}
-                          >
-                            {PRICING_MODE_LABELS[pm]}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {products.length > 0 && (
-                      <div className="border border-[#E8D5BE] rounded-2xl overflow-hidden bg-white">
-                        <button
-                          type="button"
-                          onClick={() => setShowCustomPrices((v) => !v)}
-                          className="w-full px-3.5 py-2.5 bg-[#FAF6F0] flex items-center justify-between text-xs font-extrabold text-slate-800"
-                        >
-                          <span>מחיר מיוחד קבוע למוצר ספציפי</span>
-                          <span>{showCustomPrices ? 'הסתר' : 'הצג'}</span>
-                        </button>
-                      {showCustomPrices && (
-                        <div className="p-3 grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto">
-                          {products.map((p) => (
-                            <div key={p.id} className="flex items-center justify-between gap-2 text-xs">
-                              <span className="truncate font-semibold text-slate-700">{p.name}</span>
-                              <input
-                                type="number"
-                                min="0"
-                                step="any"
-                                dir="ltr"
-                                placeholder={String(form.role === 'supplier' ? p.supplier_price : p.preorder_price)}
-                                value={form.custom_prices[p.id] ?? ''}
-                                onChange={(e) =>
-                                  setForm({
-                                    ...form,
-                                    custom_prices: { ...form.custom_prices, [p.id]: e.target.value },
-                                  })
-                                }
-                                className="w-20 px-2 py-1 rounded-lg border border-[#E8D5BE] text-left tabular-nums"
-                              />
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">הערות</label>
+                    <input
+                      type="text"
+                      value={form.notes}
+                      onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm"
+                    />
                   </div>
 
-                  <div className="flex items-center justify-between flex-wrap gap-2 pt-2 border-t border-[#F1E6D8]">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => setDeleteConfirmOpen(true)}
-                        className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold text-red-600 hover:bg-red-50"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>מחק איש קשר</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMergeError('');
-                          setMergeTargetId('');
-                          setMergeModalOpen(true);
-                        }}
-                        className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FAF6F0] hover:bg-[#F3E9DC] text-xs font-bold text-slate-700"
-                      >
-                        <span>אחד כרטיס כפול</span>
-                      </button>
-                    </div>
+                  <div className="flex items-center justify-end pt-2 border-t border-[#F1E6D8]">
                     <button
                       type="submit"
                       disabled={savingUser}
@@ -2147,21 +2038,180 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
                       {savingUser ? 'שומר...' : 'שמור הגדרות'}
                     </button>
                   </div>
+
+                  {/* כלים מתקדמים — מנהל ראשי בלבד (סגור כברירת מחדל) */}
+                  {isPrimaryAdmin && (
+                    <div className="rounded-2xl border border-[#E8D5BE] bg-[#FDFBF7] overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => setAdvancedSettingsOpen((v) => !v)}
+                        className="w-full px-3.5 py-2.5 bg-[#FAF6F0] hover:bg-[#F3E9DC]/70 flex items-center justify-between text-xs font-extrabold text-slate-800 transition-colors"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <Settings className="w-3.5 h-3.5 text-[#C85A17]" />
+                          <span>מתקדם (מנהל ראשי)</span>
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          {advancedSettingsOpen ? 'הסתר ▲' : 'פתח ▼'}
+                        </span>
+                      </button>
+
+                      {advancedSettingsOpen && (
+                        <div className="p-3.5 space-y-3 border-t border-[#E8D5BE]">
+                          {/* אזור מחירון אישי קבוע — נמשך אוטומטית בכל הזמנה של לקוח/ספק זה */}
+                          <div className="p-3 rounded-2xl bg-white border border-[#E8D5BE] space-y-3">
+                            <div>
+                              <div className="text-sm font-extrabold text-slate-900">💰 מחירון אישי קבוע</div>
+                              <div className="text-[11px] text-slate-500">
+                                המחירים וההנחות שיוגדרו כאן יימשכו אוטומטית בכל הזמנה חדשה או עריכה (עם אפשרות דריסה נקודתית).
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-3">
+                              <div>
+                                <label className="block text-xs font-bold text-slate-600 mb-1">הנחה קבועה (%)</label>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  max="100"
+                                  step="any"
+                                  dir="ltr"
+                                  value={form.discount_percent}
+                                  onChange={(e) => setForm({ ...form, discount_percent: e.target.value })}
+                                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-white text-left text-sm tabular-nums"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-xs font-bold text-slate-600 mb-1">הנחה / תקרת סבסוד (₪)</label>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="any"
+                                  dir="ltr"
+                                  value={form.fixed_discount}
+                                  onChange={(e) => setForm({ ...form, fixed_discount: e.target.value })}
+                                  className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-white text-left text-sm tabular-nums"
+                                />
+                              </div>
+                            </div>
+
+                            {/* מסלול תמחור ברירת מחדל */}
+                            <div>
+                              <label className="block text-xs font-bold text-slate-600 mb-1.5">
+                                מסלול תמחור ברירת מחדל (דוכן / מוקדמת / ספק / עלות)
+                              </label>
+                              <div className="grid grid-cols-3 gap-2">
+                                {(['regular', 'cost', 'custom'] as const).map((pm) => (
+                                  <button
+                                    key={pm}
+                                    type="button"
+                                    onClick={() => setForm({ ...form, default_pricing_mode: pm })}
+                                    className={`px-2.5 py-2 rounded-xl text-xs font-extrabold border transition-colors ${
+                                      form.default_pricing_mode === pm
+                                        ? 'bg-[#1E242B] text-white border-[#1E242B]'
+                                        : 'bg-white text-slate-700 border-[#E8D5BE] hover:bg-[#FAF6F0]'
+                                    }`}
+                                  >
+                                    {PRICING_MODE_LABELS[pm]}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            {products.length > 0 && (
+                              <div className="border border-[#E8D5BE] rounded-2xl overflow-hidden bg-white">
+                                <button
+                                  type="button"
+                                  onClick={() => setShowCustomPrices((v) => !v)}
+                                  className="w-full px-3.5 py-2.5 bg-[#FAF6F0] flex items-center justify-between text-xs font-extrabold text-slate-800"
+                                >
+                                  <span>מחיר מיוחד קבוע למוצר ספציפי</span>
+                                  <span>{showCustomPrices ? 'הסתר' : 'הצג'}</span>
+                                </button>
+                                {showCustomPrices && (
+                                  <div className="p-3 grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto">
+                                    {products.map((p) => (
+                                      <div key={p.id} className="flex items-center justify-between gap-2 text-xs">
+                                        <span className="truncate font-semibold text-slate-700">{p.name}</span>
+                                        <input
+                                          type="number"
+                                          min="0"
+                                          step="any"
+                                          dir="ltr"
+                                          placeholder={String(form.role === 'supplier' ? p.supplier_price : p.preorder_price)}
+                                          value={form.custom_prices[p.id] ?? ''}
+                                          onChange={(e) =>
+                                            setForm({
+                                              ...form,
+                                              custom_prices: { ...form.custom_prices, [p.id]: e.target.value },
+                                            })
+                                          }
+                                          className="w-20 px-2 py-1 rounded-lg border border-[#E8D5BE] text-left tabular-nums"
+                                        />
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            <div className="flex justify-end">
+                              <button
+                                type="submit"
+                                disabled={savingUser}
+                                className="px-4 py-2 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-50 text-white text-xs font-extrabold"
+                              >
+                                {savingUser ? 'שומר...' : 'שמור הגדרות תמחור'}
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between flex-wrap gap-2 pt-1 border-t border-[#E8D5BE]">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDeleteConfirmStep(1);
+                                setDeleteConfirmOpen(true);
+                              }}
+                              className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold text-red-600 hover:bg-red-50 border border-red-200 bg-white"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>מחק איש קשר</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMergeError('');
+                                setMergeTargetId('');
+                                setMergeConfirmStep(1);
+                                setMergeModalOpen(true);
+                              }}
+                              className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-[#E8D5BE] bg-white hover:bg-[#F3E9DC] text-xs font-bold text-slate-700"
+                            >
+                              <span>אחד כרטיס כפול</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </form>
 
-                {/* הזמנות קבועות ומארזים תחת המשלם (פשוט ונקי — ללא משבצות 001–020) */}
-                <PayerRecurringPackagesPanel
-                  fridayDate={getActiveWeekRange().fridayDate}
-                  products={products}
-                  users={users}
-                  allOrders={orders}
-                  fixedPayer={{ id: selectedUser.id, name: selectedUser.name }}
-                  onRefresh={async () => {
-                    await Promise.all([loadData(), loadSelectedProfile(selectedUser.id)]);
-                  }}
-                  onToast={showToast}
-                  onError={setError}
-                />
+                {/* הזמנות קבועות ומארזים תחת המשלם — מנהל ראשי בלבד תחת מתקדם */}
+                {isPrimaryAdmin && advancedSettingsOpen && (
+                  <PayerRecurringPackagesPanel
+                    fridayDate={getActiveWeekRange().fridayDate}
+                    products={products}
+                    users={users}
+                    allOrders={orders}
+                    fixedPayer={{ id: selectedUser.id, name: selectedUser.name }}
+                    onRefresh={async () => {
+                      await Promise.all([loadData(), loadSelectedProfile(selectedUser.id)]);
+                    }}
+                    onToast={showToast}
+                    onError={setError}
+                  />
+                )}
               </div>
             )}
           </>
@@ -2773,19 +2823,33 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
             <div className="flex items-center justify-end gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => setMergeModalOpen(false)}
+                onClick={() => {
+                  setMergeModalOpen(false);
+                  setMergeConfirmStep(1);
+                }}
                 className="px-4 py-2 rounded-xl border border-[#E8D5BE] text-xs font-bold"
               >
                 ביטול
               </button>
-              <button
-                type="button"
-                disabled={mergingBusy || !mergeTargetId}
-                onClick={() => void handleConfirmMergeUser()}
-                className="px-4 py-2 rounded-xl bg-[#1E242B] hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-extrabold"
-              >
-                {mergingBusy ? 'מאחד...' : 'אחד והעבר את כל הנתונים'}
-              </button>
+              {mergeConfirmStep === 1 ? (
+                <button
+                  type="button"
+                  disabled={!mergeTargetId}
+                  onClick={() => setMergeConfirmStep(2)}
+                  className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-extrabold"
+                >
+                  המשך לאישור סופי
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={mergingBusy || !mergeTargetId}
+                  onClick={() => void handleConfirmMergeUser()}
+                  className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-extrabold"
+                >
+                  {mergingBusy ? 'מאחד...' : `אשר איחוד סופי של ${selectedUser.name}`}
+                </button>
+              )}
             </div>
           </div>
         </BottomSheet>
@@ -2835,6 +2899,8 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
           open={deletionLogOpen}
           onClose={() => setDeletionLogOpen(false)}
           ledgerType="user"
+          entityId={selectedUser.id}
+          entityName={selectedUser.name}
           title={`יומן מחיקות — כרטסת ${selectedUser.name}`}
         />
 
@@ -2895,33 +2961,58 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
           </div>
         </BottomSheet>
 
-        {/* אישור מחיקה */}
+        {/* אישור מחיקה דו-שלבי (מנהל ראשי בלבד) */}
         <BottomSheet
           open={deleteConfirmOpen}
-          onClose={() => setDeleteConfirmOpen(false)}
+          onClose={() => {
+            setDeleteConfirmOpen(false);
+            setDeleteConfirmStep(1);
+          }}
           title="מחיקת איש קשר"
           maxWidthClass="md:max-w-sm"
         >
           <div className="space-y-4">
-            <p className="text-xs text-slate-600">
-              למחוק את <strong>{selectedUser.name}</strong> מספר הלקוחות?
+            <p className="text-xs text-slate-600 leading-relaxed">
+              {deleteConfirmStep === 1 ? (
+                <>
+                  למחוק את <strong>{selectedUser.name}</strong> מספר הלקוחות?
+                </>
+              ) : (
+                <>
+                  <span className="font-extrabold text-red-700">אישור סופי:</span> כרטיס איש הקשר של{' '}
+                  <strong>{selectedUser.name}</strong> יימחק לצמיתות. להמשיך?
+                </>
+              )}
             </p>
             <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setDeleteConfirmOpen(false)}
+                onClick={() => {
+                  setDeleteConfirmOpen(false);
+                  setDeleteConfirmStep(1);
+                }}
                 className="px-4 py-2 rounded-xl border border-[#E8D5BE] text-xs font-bold"
               >
                 ביטול
               </button>
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={() => void handleDeleteSelected()}
-                className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-extrabold"
-              >
-                {deleting ? 'מוחק...' : 'מחק'}
-              </button>
+              {deleteConfirmStep === 1 ? (
+                <button
+                  type="button"
+                  onClick={() => setDeleteConfirmStep(2)}
+                  className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold"
+                >
+                  המשך לאישור סופי
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => void handleDeleteSelected()}
+                  className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold"
+                >
+                  {deleting ? 'מוחק...' : `כן, מחק את ${selectedUser.name}`}
+                </button>
+              )}
             </div>
           </div>
         </BottomSheet>
