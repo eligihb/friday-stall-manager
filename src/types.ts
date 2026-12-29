@@ -414,6 +414,7 @@ export interface BakeryProfile {
 export interface BusinessSettings {
   business_name: string;
   business_address?: string;
+  pickup_hours?: string;
   order_phone?: string;
   admin_whatsapp_phone: string;
   default_delivery_fee: number;

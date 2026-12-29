@@ -1,5 +1,6 @@
 import { resolveListPrice } from './pricing';
 import { normalizePaymentMethod } from './paymentMethods';
+import { canCustomerSelfCancel, isBeforePreorderCutoff } from './orderCutoff';
 import { toLocalISODate } from './format';
 import { ORDERS_WHATSAPP_LOCAL_PHONE } from './constants';
 import { isBakeryOrderProduct, isFalafelPitaPack } from './productUtils';
@@ -3610,8 +3611,20 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       user_id = me.id;
       recipient_name = String(body.recipient_name || me.name || '').trim();
       if (!recipient_name) throwErr('יש להזין שם מקבל ההזמנה', 400);
-      tier = 'preorder_price';
+      tier = isBeforePreorderCutoff(friday_date) ? 'preorder_price' : 'customer_price';
     } else {
+      const wantsAdminOverrides =
+        Number(body.delivery_fee || 0) > 0 ||
+        Number(body.discount_percent || 0) > 0 ||
+        Number(body.fixed_discount || 0) > 0 ||
+        Number(body.credit_discount || 0) > 0 ||
+        Boolean(body.include_vat) ||
+        validItems.some(
+          (it: { unit_price?: unknown }) => it.unit_price !== undefined && it.unit_price !== null
+        );
+      if (wantsAdminOverrides && me.role !== 'admin') {
+        throwErr('הגדרות תמחור, הנחות ודריסת מחיר מותרות למנהל ראשי בלבד', 403);
+      }
       order_type =
         body.order_type === 'supplier' || body.order_type === 'charity' || body.order_type === 'special'
           ? body.order_type
@@ -3672,7 +3685,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       const eff = hist || p;
       const listPrice = resolveListPrice(eff, tier, userCustomPrices, p.id);
       const hasManagerLineOverride =
-        isOperator &&
+        me.role === 'admin' &&
         tier !== 'charity' &&
         it.unit_price !== undefined &&
         it.unit_price !== null &&
@@ -4096,12 +4109,26 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
           ord.order_type === 'special' ? String(body.special_event_label || '').trim() || 'אירוע / בית כנסת' : null;
       }
       if (ord.order_type !== 'charity' && isOperator) {
-        if (body.delivery_fee !== undefined) ord.delivery_fee = Math.max(0, Number(body.delivery_fee) || 0);
-        if (body.fixed_discount !== undefined) ord.fixed_discount = Math.max(0, Number(body.fixed_discount) || 0);
-        else if (body.credit_discount !== undefined) ord.fixed_discount = Math.max(0, Number(body.credit_discount) || 0);
-        if (body.discount_percent !== undefined) ord.discount_percent = Math.max(0, Math.min(100, Number(body.discount_percent) || 0));
-        if (body.manager_discount_note !== undefined) ord.manager_discount_note = String(body.manager_discount_note || '').trim();
-        if (body.include_vat !== undefined) ord.include_vat = Boolean(body.include_vat);
+        const wantsAdminEditFields =
+          (body.delivery_fee !== undefined && Number(body.delivery_fee) !== Number(ord.delivery_fee || 0)) ||
+          (body.fixed_discount !== undefined && Number(body.fixed_discount) !== Number(ord.fixed_discount || 0)) ||
+          (body.discount_percent !== undefined && Number(body.discount_percent) !== Number(ord.discount_percent || 0)) ||
+          (body.include_vat !== undefined && Boolean(body.include_vat) !== Boolean(ord.include_vat)) ||
+          (Array.isArray(body.items) &&
+            (body.items as Array<{ unit_price?: unknown }>).some(
+              (it) => it.unit_price !== undefined && it.unit_price !== null
+            ));
+        if (wantsAdminEditFields && me.role !== 'admin') {
+          throwErr('עריכת תמחור, הנחות ומע״מ מותרת למנהל ראשי בלבד', 403);
+        }
+        if (me.role === 'admin') {
+          if (body.delivery_fee !== undefined) ord.delivery_fee = Math.max(0, Number(body.delivery_fee) || 0);
+          if (body.fixed_discount !== undefined) ord.fixed_discount = Math.max(0, Number(body.fixed_discount) || 0);
+          else if (body.credit_discount !== undefined) ord.fixed_discount = Math.max(0, Number(body.credit_discount) || 0);
+          if (body.discount_percent !== undefined) ord.discount_percent = Math.max(0, Math.min(100, Number(body.discount_percent) || 0));
+          if (body.manager_discount_note !== undefined) ord.manager_discount_note = String(body.manager_discount_note || '').trim();
+          if (body.include_vat !== undefined) ord.include_vat = Boolean(body.include_vat);
+        }
       }
       let sub = 0;
       if (Array.isArray(body.items)) {
@@ -4983,12 +5010,30 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
   // --- ADMIN CANCEL ORDER WITH REASON & PAYMENT RESOLUTION (SEPARATE FROM PERMANENT DELETE) ---
   const orderCancelMatch = path.match(/^\/api\/orders\/(\d+)\/cancel$/);
   if (orderCancelMatch && method === 'POST') {
-    requireAdmin();
     const orderId = Number(orderCancelMatch[1]);
     const ord = db.orders.find((o) => Number(o.id) === orderId);
     if (!ord) throwErr('ההזמנה לא נמצאה', 404);
-    const reason = String(body.reason || '').trim() || 'בוטלה ע"י המוכר';
-    const rejectPending = body.reject_pending_tx !== false;
+
+    const isCustomerSelfCancel = !isOperator;
+    if (isCustomerSelfCancel) {
+      if (me.role !== 'customer' || Number(ord.user_id) !== Number(me.id)) {
+        throwErr('אין הרשאה לבטל הזמנה זו', 403);
+      }
+      if (ord.status === 'cancelled' || ord.status === 'deleted_by_vendor') {
+        throwErr('ההזמנה כבר בוטלה', 400);
+      }
+      if (ord.status === 'delivered') {
+        throwErr('לא ניתן לבטל הזמנה שכבר נמסרה', 400);
+      }
+      if (!canCustomerSelfCancel(ord.friday_date)) {
+        throwErr('מועד הביטול העצמי עבר (ניתן לבטל עד יום חמישי בשעה 23:59)', 400);
+      }
+    }
+
+    const reason =
+      String(body.reason || '').trim() ||
+      (isCustomerSelfCancel ? 'בוטלה ע"י הלקוחה לפני מועד החיתוך' : 'בוטלה ע"י המוכר');
+    const rejectPending = isCustomerSelfCancel ? false : body.reject_pending_tx !== false;
     const paidResRaw = String(body.paid_resolution || '');
     const nowIso = new Date().toISOString();
 
@@ -5020,15 +5065,20 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       db.transactions = db.transactions.filter((t) => !rejectIds.has(Number(t.id)));
     }
 
+    const hasRecordedPaymentOrProof =
+      approvedTxs.length > 0 ||
+      Number(ord.paid_amount || 0) > 0 ||
+      (isCustomerSelfCancel && (pendingTxs.length > 0 || Boolean(ord.payment_proof_image || ord.payment_reference)));
+
     let resolution: 'credit_kept' | 'refund_manual' | 'pending_rejected' | 'unpaid' = 'unpaid';
-    if (approvedTxs.length > 0) {
-      resolution = paidResRaw === 'refund_manual' ? 'refund_manual' : 'credit_kept';
+    if (hasRecordedPaymentOrProof) {
+      resolution = !isCustomerSelfCancel && paidResRaw === 'refund_manual' ? 'refund_manual' : 'credit_kept';
     } else if (pendingTxs.length > 0 && rejectPending) {
       resolution = 'pending_rejected';
     }
 
     ord.status = 'cancelled';
-    ord.cancelled_by = 'vendor';
+    ord.cancelled_by = isCustomerSelfCancel ? 'customer' : 'vendor';
     ord.cancelled_at = nowIso;
     ord.cancellation_reason = reason;
     ord.cancellation_payment_resolution = resolution;
@@ -5041,13 +5091,20 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       actorId: me.id,
       actorName: me.name,
       actorRole: me.role,
-      action: 'ביטול הזמנה',
+      action: isCustomerSelfCancel ? 'ביטול עצמי של הזמנה' : 'ביטול הזמנה',
       targetLabel: `הזמנה #${ord.id} — ${ord.recipient_name}`,
-      details: `${reason}${resolution === 'credit_kept' ? ' (נשמר בזכות בכרטסת)' : resolution === 'refund_manual' ? ' (החזר בטיפול)' : ''}`,
+      details: `${reason}${resolution === 'credit_kept' ? ' (התשלום נשמר לזכות הלקוח)' : resolution === 'refund_manual' ? ' (החזר בטיפול)' : ''}`,
     }, false);
     saveDb(db, false);
     await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
-    return { ok: true, order: ord } as T;
+    return {
+      ok: true,
+      order: ord,
+      customer_message:
+        resolution === 'credit_kept'
+          ? 'ההזמנה בוטלה. התשלום שכבר בוצע נשמר מתועד לזכותך להזמנה הבאה.'
+          : 'ההזמנה בוטלה בהצלחה.',
+    } as T;
   }
 
   // --- CUSTOMER / IMPERSONATION MARK ORDER AS SENT TO SELLER ON WHATSAPP ---

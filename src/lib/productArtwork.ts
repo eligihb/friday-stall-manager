@@ -6,6 +6,7 @@ export interface CustomerProductVariant {
   product: Product;
   label: string;
   isPack: boolean;
+  isTray?: boolean;
   unitPrice: number;
   unitsPerPack: number;
 }
@@ -195,6 +196,14 @@ function deriveVariantLabel(product: Product, isPack: boolean, baseName?: string
   const nm = String(product.name || '').trim();
   if (/250\s*ג/.test(nm)) return "250 ג'";
   if (/500\s*ג/.test(nm)) return "500 ג'";
+  const isTray = product.sale_format === 'tray' || /מגש/.test(nm);
+  if (isTray) {
+    const upp = Math.max(1, Number(product.units_per_pack) || 1);
+    if (upp > 1) return `מגש ${upp} יח'`;
+    const m = nm.match(/מגש\s*(\d+)/);
+    if (m) return `מגש ${m[1]} יח'`;
+    return 'מגש';
+  }
   if (isPack) {
     const upp = Math.max(1, Number(product.units_per_pack) || 1);
     if (upp > 1) return `מארז ${upp} יח'`;
@@ -206,7 +215,7 @@ function deriveVariantLabel(product: Product, isPack: boolean, baseName?: string
     const stripped = nm.replace(baseName, '').replace(/^[\s\-–—]+/, '').trim();
     if (stripped) return stripped;
   }
-  return 'בודד';
+  return 'יחידה';
 }
 
 /**
@@ -266,31 +275,40 @@ export function groupCustomerCatalogProducts(products: Product[]): CustomerProdu
     const linkedPacks = (packsByBaseId.get(p.id) || []).filter((pk) => !consumed.has(pk.id));
     for (const pk of linkedPacks) consumed.add(pk.id);
 
-    const isBasePack = p.sale_format === 'pack' || (Number(p.units_per_pack) || 1) > 1;
+    const isBaseTray = p.sale_format === 'tray' || /מגש/.test(p.name);
+    const isBasePack = p.sale_format === 'pack' || (!isBaseTray && (Number(p.units_per_pack) || 1) > 1);
     const variants: CustomerProductVariant[] = [
       {
         product: p,
-        label: linkedPacks.length > 0 ? 'בודד' : deriveVariantLabel(p, isBasePack),
+        label: linkedPacks.length > 0 ? 'יחידה' : deriveVariantLabel(p, isBasePack),
         isPack: isBasePack,
+        isTray: isBaseTray,
         unitPrice: Number(p.preorder_price || p.customer_price || 0),
         unitsPerPack: Math.max(1, Number(p.units_per_pack) || 1),
       },
-      ...linkedPacks.map((pk) => ({
-        product: pk,
-        label: deriveVariantLabel(pk, true, p.name),
-        isPack: true,
-        unitPrice: Number(pk.preorder_price || pk.customer_price || 0),
-        unitsPerPack: Math.max(1, Number(pk.units_per_pack) || 1),
-      })),
+      ...linkedPacks.map((pk) => {
+        const pkTray = pk.sale_format === 'tray' || /מגש/.test(pk.name);
+        return {
+          product: pk,
+          label: deriveVariantLabel(pk, !pkTray, p.name),
+          isPack: !pkTray,
+          isTray: pkTray,
+          unitPrice: Number(pk.preorder_price || pk.customer_price || 0),
+          unitsPerPack: Math.max(1, Number(pk.units_per_pack) || 1),
+        };
+      }),
     ];
 
-    const hasPackVariant = variants.some((v) => v.isPack);
+    const hasPackVariant = variants.some((v) => v.isPack || v.isTray);
+    const hasTrayVariant = variants.some((v) => v.isTray);
     groups.push({
       key: `prod_${p.id}`,
       title: p.name,
       subtitle:
-        linkedPacks.length > 0
-          ? 'זמין בבודד או במארז משתלם'
+        hasTrayVariant
+          ? 'זמין ביחידה או במגש'
+          : linkedPacks.length > 0
+          ? 'זמין ביחידה או במארז'
           : isBasePack
           ? `מארז מוכן (${Math.max(1, Number(p.units_per_pack) || 1)} יח')`
           : 'טרי ומוכן לכבוד שבת',

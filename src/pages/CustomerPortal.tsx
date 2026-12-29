@@ -36,6 +36,7 @@ import {
   PAYMENT_METHOD_LABELS,
 } from '../lib/format';
 import { loadStorefrontConfig } from '../lib/storefrontConfig';
+import { canCustomerSelfCancel } from '../lib/orderCutoff';
 import { buildWhatsAppShareUrl } from '../lib/whatsappFormat';
 import { BottomSheet } from '../components/BottomSheet';
 import { PaymentProofUpload, PaymentProofViewerButton } from '../components/PaymentProofUpload';
@@ -109,6 +110,7 @@ export function CustomerPortal() {
   const [unifiedOrderMode, setUnifiedOrderMode] = useState<'create' | 'edit'>('create');
   const [unifiedEditOrder, setUnifiedEditOrder] = useState<Order | null>(null);
   const [unifiedDuplicateOrder, setUnifiedDuplicateOrder] = useState<Order | null>(null);
+  const [cancellingOrderId, setCancellingOrderId] = useState<number | null>(null);
 
   // תפריט והזמנה חדשה
   const [fridayDate, setFridayDate] = useState<string>(upcomingFriday);
@@ -1109,6 +1111,35 @@ export function CustomerPortal() {
                             className="px-3 py-2 rounded-xl bg-[#FAF6F0] hover:bg-amber-50 border border-[#E8D5BE] text-slate-800 text-xs font-extrabold"
                           >
                             ערוך הזמנה
+                          </button>
+                        )}
+                        {o.status !== 'delivered' && canCustomerSelfCancel(o.friday_date) && (
+                          <button
+                            type="button"
+                            disabled={cancellingOrderId === o.id}
+                            onClick={async () => {
+                              setCancellingOrderId(o.id);
+                              try {
+                                const res = await apiFetch<{ ok: boolean; customer_message?: string }>(
+                                  `/api/orders/${o.id}/cancel`,
+                                  {
+                                    method: 'POST',
+                                    body: JSON.stringify({
+                                      reason: 'בוטלה ע"י הלקוחה לפני מועד החיתוך',
+                                    }),
+                                  }
+                                );
+                                showToast(res.customer_message || 'ההזמנה בוטלה בהצלחה');
+                                await loadData();
+                              } catch (err) {
+                                showToast(err instanceof Error ? err.message : 'לא ניתן לבטל הזמנה זו');
+                              } finally {
+                                setCancellingOrderId(null);
+                              }
+                            }}
+                            className="px-3 py-2 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-extrabold disabled:opacity-50"
+                          >
+                            {cancellingOrderId === o.id ? 'מבטל...' : 'בטל הזמנה'}
                           </button>
                         )}
                         {missingWhatsApp && (
