@@ -435,6 +435,7 @@ export interface PnlReportResponse {
     customer_orders_revenue: number;
     supplier_orders_revenue: number;
     walkin_stall_cash: number;
+    walkin_stall_bit?: number;
     walkin_stall_paybox: number;
     walkin_stall_transfer: number;
     walkin_stall_revenue: number;
@@ -481,6 +482,7 @@ export interface PnlReportResponse {
   };
   reconciliation: {
     cash: PaymentBucket;
+    bit?: PaymentBucket;
     paybox: PaymentBucket;
     transfer: PaymentBucket;
     digital_combined: PaymentBucket;

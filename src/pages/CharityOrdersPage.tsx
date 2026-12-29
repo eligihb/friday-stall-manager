@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { downloadCsv } from '../lib/csvExport';
+import { CORE_PAYMENT_METHODS } from '../lib/paymentMethods';
 import { TableExportActions } from '../components/TableExportActions';
 import {
   formatHebrewDate,
@@ -1387,8 +1388,8 @@ export function CharityOrdersPage() {
 
             <div>
               <label className="block text-xs font-bold text-slate-600 mb-1.5">אמצעי תשלום</label>
-              <div className="grid grid-cols-3 gap-2">
-                {(['cash', 'paybox', 'transfer'] as const).map((pm) => (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {CORE_PAYMENT_METHODS.map((pm) => (
                   <button
                     key={pm}
                     type="button"

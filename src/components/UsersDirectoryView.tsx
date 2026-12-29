@@ -40,7 +40,7 @@ import { deduplicateTransactionsDefensive } from '../lib/dedupTransactions';
 import { OrderPaymentReconcileModal } from './OrderPaymentReconcileModal';
 import { filterUsersByNameOrPhone } from '../lib/whatsappParser';
 import { BottomSheet } from './BottomSheet';
-import { QuickAdminOrderModal } from './QuickAdminOrderModal';
+import { UnifiedOrderFlow } from './UnifiedOrderFlow';
 import { PaymentProofUpload, PaymentProofViewerButton, isDigitalPaymentMethod } from './PaymentProofUpload';
 import { AdvanceOpeningCreditModal, RefundTransactionModal } from './LedgerCreditRefundModals';
 import { DeletionAuditLogModal, LedgerDeleteConfirmModal } from './LedgerDeleteConfirmModal';
@@ -156,7 +156,7 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
   const [mergingBusy, setMergingBusy] = useState(false);
   const [mergeError, setMergeError] = useState('');
 
-  // עריכה מלאה של הזמנה דרך QuickAdminOrderModal
+  // עריכה מלאה של הזמנה דרך UnifiedOrderFlow
   const [fullEditOrder, setFullEditOrder] = useState<Order | null>(null);
   const [bakeryLedgerOpen, setBakeryLedgerOpen] = useState(false);
   const [expandedTxHistoryId, setExpandedTxHistoryId] = useState<number | null>(null);
@@ -2791,10 +2791,12 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
         </BottomSheet>
 
         {/* מודאל עריכה מלאה של הזמנה מתיק ספק/לקוח */}
-        <QuickAdminOrderModal
+        <UnifiedOrderFlow
           open={Boolean(fullEditOrder)}
           onClose={() => setFullEditOrder(null)}
-          editOrder={fullEditOrder}
+          mode="edit"
+          role="manager"
+          initialOrder={fullEditOrder}
           onOrderSaved={() => {
             setFullEditOrder(null);
             void Promise.all([loadData(), loadSelectedProfile(selectedUser.id)]);
@@ -2837,9 +2839,11 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
         />
 
         {/* מודאל הזמנה חדשה */}
-        <QuickAdminOrderModal
+        <UnifiedOrderFlow
           open={quickOrderOpen}
           onClose={() => setQuickOrderOpen(false)}
+          mode="create"
+          role="manager"
           initialCustomer={selectedUser}
           onOrderSaved={() => {
             setQuickOrderOpen(false);

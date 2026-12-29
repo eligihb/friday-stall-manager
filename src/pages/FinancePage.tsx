@@ -28,6 +28,7 @@ import {
   toLocalISODate,
 } from '../lib/format';
 import { downloadCsv } from '../lib/csvExport';
+import { CORE_PAYMENT_METHODS } from '../lib/paymentMethods';
 import { ReportExportBar } from '../components/ReportExportBar';
 import { BakeryLedgerModal } from '../components/BakeryLedgerModal';
 import { ExpensesLedgerModal } from '../components/ExpensesLedgerModal';
@@ -1965,7 +1966,7 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
                     }
                     className="w-full px-3 py-2.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-sm font-semibold"
                   >
-                    {(['cash', 'paybox', 'transfer'] as const).map((pm) => (
+                    {CORE_PAYMENT_METHODS.map((pm) => (
                       <option key={pm} value={pm}>
                         {PAYMENT_METHOD_LABELS[pm]}
                       </option>

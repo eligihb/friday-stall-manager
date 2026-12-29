@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatILS, PAYMENT_METHOD_LABELS } from '../lib/format';
+import { CORE_PAYMENT_METHODS } from '../lib/paymentMethods';
 import { notifyOrderSaved } from './OrderSavedToast';
 import { getFridayPricingStatus } from '../lib/pricingCutoff';
 import { isProductActiveForPricingMode } from '../lib/storefrontConfig';
@@ -951,7 +952,7 @@ export function WhatsAppOrderParser({
                   onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
                   className="w-full px-2.5 py-1.5 rounded-xl border border-[#E8D5BE] bg-white disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed text-xs font-bold"
                 >
-                  {(['cash', 'paybox', 'transfer'] as const).map((pm) => (
+                  {CORE_PAYMENT_METHODS.map((pm) => (
                     <option key={pm} value={pm}>
                       {PAYMENT_METHOD_LABELS[pm]}
                     </option>

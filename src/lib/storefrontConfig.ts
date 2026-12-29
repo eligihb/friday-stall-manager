@@ -80,6 +80,8 @@ export interface StorefrontConfig {
   paymentPhone: string;
   bitLink: string;
   payboxLink: string;
+  /** פרטי העברה בנקאית אופציונליים — מוגדרים ע"י המנהל (לא מנוחשים בקוד) */
+  bankTransferDetails?: string;
 }
 
 const CONFIG_KEY = 'fsm_storefront_config_v1';
@@ -121,6 +123,7 @@ export function loadStorefrontConfig(): StorefrontConfig {
         paymentPhone: typeof parsed.paymentPhone === 'string' ? parsed.paymentPhone.trim() : '',
         bitLink: parsed.bitLink || '',
         payboxLink: parsed.payboxLink || '',
+        bankTransferDetails: typeof parsed.bankTransferDetails === 'string' ? parsed.bankTransferDetails : '',
       };
     }
   } catch {

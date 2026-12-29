@@ -28,6 +28,8 @@ import { buildWhatsAppShareUrl } from '../lib/whatsappFormat';
 import { parseFreeTextNames } from '../lib/payerRecurring';
 import { APP_BRAND_NAME } from '../lib/version';
 import { FridaySelector } from '../components/FridaySelector';
+import { UnifiedOrderFlow } from '../components/UnifiedOrderFlow';
+import { CORE_PAYMENT_METHOD_OPTIONS } from '../lib/paymentMethods';
 import type { Order, PaymentMethod, Product, SupplierPaymentReport } from '../types';
 
 type VendorTab = 'new-order' | 'my-orders' | 'balance';
@@ -84,6 +86,12 @@ export function SupplierPortal({
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [payments, setPayments] = useState<SupplierPaymentReport[]>([]);
+
+  // חלון ההזמנה והעריכה המאוחד לספק (UnifiedOrderFlow)
+  const [unifiedFlowOpen, setUnifiedFlowOpen] = useState(false);
+  const [unifiedFlowMode, setUnifiedFlowMode] = useState<'create' | 'edit'>('create');
+  const [unifiedEditOrder, setUnifiedEditOrder] = useState<Order | null>(null);
+  const [unifiedDuplicateOrder, setUnifiedDuplicateOrder] = useState<Order | null>(null);
 
   const [quantities, setQuantities] = useState<Record<number, number>>({});
   const [orderNotes, setOrderNotes] = useState('');
@@ -281,17 +289,10 @@ export function SupplierPortal({
   }, [orders]);
 
   const handleDuplicateOrderToForm = (srcOrder: Order) => {
-    const nextQ: Record<number, number> = {};
-    for (const it of srcOrder.items || []) {
-      const pid = Number(it.product_id);
-      if (pid > 0 && Number(it.quantity) > 0) {
-        nextQ[pid] = (nextQ[pid] || 0) + Number(it.quantity);
-      }
-    }
-    setQuantities(nextQ);
-    setOrderNotes(srcOrder.notes || '');
-    setActiveTab('new-order');
-    notify(`✓ שוכפלה הזמנה #${srcOrder.id} לשישי ${formatFridayLabel(selectedFriday)} — ניתן לעדכן ולשלוח`);
+    setUnifiedFlowMode('create');
+    setUnifiedEditOrder(null);
+    setUnifiedDuplicateOrder(srcOrder);
+    setUnifiedFlowOpen(true);
   };
 
   const buildOrderWhatsAppText = (
@@ -587,173 +588,39 @@ export function SupplierPortal({
         </div>
       )}
 
-      {/* ==================== לשונית 1: הזמנה חדשה ==================== */}
+      {/* ==================== לשונית 1: הזמנה חדשה (דרך UnifiedOrderFlow המאוחד) ==================== */}
       {activeTab === 'new-order' && !isPublicViewOnly && (
         <div className="space-y-3">
-          {/* ניווט שבועות אחיד וממורכז + כפתור שכפול משבוע קודם */}
-          <div className="bg-white rounded-2xl border border-[#E8D5BE] p-2.5 space-y-2">
+          <div className="bg-white rounded-2xl border border-[#E8D5BE] p-4 space-y-3 text-center">
             <div className="w-full flex justify-center">
               <FridaySelector value={selectedFriday} onChange={setSelectedFriday} />
             </div>
-            {lastSupplierOrder && (
-              <div className="flex justify-center pt-1 border-t border-[#F1E6D8]">
+            <p className="text-xs text-slate-600">
+              בצעו הזמנה חדשה לפי מחירון הספק שלכם בקרוסלה המהירה.
+              {!isAdminMode ? ' ההזמנה תישלח לאישור מנהל לפני כניסה לייצור ולכרטסת.' : ''}
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2 justify-center">
+              <button
+                type="button"
+                onClick={() => {
+                  setUnifiedFlowMode('create');
+                  setUnifiedEditOrder(null);
+                  setUnifiedDuplicateOrder(null);
+                  setUnifiedFlowOpen(true);
+                }}
+                className="h-12 px-6 rounded-2xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-sm font-black shadow-sm inline-flex items-center justify-center gap-1.5"
+              >
+                <ShoppingBag className="w-4 h-4" />
+                <span>פתח טופס הזמנת ספק</span>
+              </button>
+              {lastSupplierOrder && (
                 <button
                   type="button"
                   onClick={() => handleDuplicateOrderToForm(lastSupplierOrder)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FAF6F0] hover:bg-amber-50 border border-[#E8D5BE] text-slate-800 text-xs font-extrabold"
+                  className="h-12 px-4 rounded-2xl bg-[#FAF6F0] hover:bg-amber-50 border border-[#E8D5BE] text-slate-800 text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
                 >
                   <Copy className="w-3.5 h-3.5 text-[#C85A17]" />
-                  <span>📋 שכפל משבוע קודם (#{lastSupplierOrder.id})</span>
-                </button>
-              </div>
-            )}
-          </div>
-
-          {loading ? (
-            <div className="py-8 text-center text-xs text-slate-500">טוען מחירון ספק...</div>
-          ) : (
-            <div className="bg-white rounded-2xl border border-[#E8D5BE] divide-y divide-[#F1E6D8] overflow-hidden">
-              {products.map((p) => {
-                const q = Math.max(0, Number(quantities[p.id]) || 0);
-                const unitPrice = getVendorPrice(p);
-                const regPrice = getRegularPrice(p);
-                const hasDiscount = regPrice > unitPrice + 0.01;
-                const discountPct = hasDiscount
-                  ? Math.round(((regPrice - unitPrice) / regPrice) * 100)
-                  : 0;
-
-                return (
-                  <div
-                    key={p.id}
-                    className={`px-3.5 py-2.5 flex items-center justify-between gap-2 ${
-                      q > 0 ? 'bg-[#FFF7ED]/60' : ''
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="font-bold text-sm text-slate-900 truncate">{p.name}</div>
-                      <div className="flex items-center gap-1.5 flex-wrap text-xs tabular-nums mt-0.5">
-                        {hasDiscount && (
-                          <span className="line-through text-slate-400 text-[11px]">
-                            {formatILS(regPrice)}
-                          </span>
-                        )}
-                        <span className="font-extrabold text-slate-900">{formatILS(unitPrice)}</span>
-                        {hasDiscount && discountPct > 0 && (
-                          <span
-                            dir="ltr"
-                            className="px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-black"
-                          >
-                            -{discountPct}%
-                          </span>
-                        )}
-                        {q > 0 && (
-                          <span className="text-[#C85A17] font-extrabold mr-1">
-                            · סה״כ {formatILS(q * unitPrice)}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setQuantities((prev) => ({
-                            ...prev,
-                            [p.id]: Math.max(0, (Number(prev[p.id]) || 0) - 1),
-                          }))
-                        }
-                        className="w-8 h-8 rounded-lg bg-[#FAF6F0] border border-[#E8D5BE] flex items-center justify-center active:scale-95"
-                      >
-                        <Minus className="w-3.5 h-3.5" />
-                      </button>
-                      <input
-                        type="number"
-                        inputMode="numeric"
-                        min="0"
-                        dir="ltr"
-                        value={q === 0 ? '' : String(q)}
-                        placeholder="0"
-                        onChange={(e) =>
-                          setQuantities((prev) => ({
-                            ...prev,
-                            [p.id]: Math.max(0, Math.round(Number(e.target.value) || 0)),
-                          }))
-                        }
-                        className="w-12 h-8 text-center rounded-lg border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-extrabold tabular-nums"
-                      />
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setQuantities((prev) => ({
-                            ...prev,
-                            [p.id]: (Number(prev[p.id]) || 0) + 1,
-                          }))
-                        }
-                        className="w-8 h-8 rounded-lg bg-[#C85A17] text-white flex items-center justify-center active:scale-95"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          <input
-            type="text"
-            value={orderNotes}
-            onChange={(e) => setOrderNotes(e.target.value)}
-            placeholder="הערה להזמנה (אופציונלי)"
-            className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8D5BE] bg-white text-xs"
-          />
-
-          <div className="bg-[#1E242B] text-white rounded-2xl p-3.5 space-y-2.5">
-            <div className="flex items-center justify-between text-sm tabular-nums">
-              <span>סה״כ להזמנה ({draftSummary.totalUnits} יח׳):</span>
-              <strong className="text-lg text-amber-300">{formatILS(draftSummary.totalAmount)}</strong>
-            </div>
-            {draftSummary.totalSavings > 0 && (
-              <div className="flex items-center justify-between text-xs text-emerald-300 font-bold tabular-nums">
-                <span>חיסכון מול מחיר רגיל ({formatILS(draftSummary.totalRegularAmount)}):</span>
-                <span>
-                  {formatILS(draftSummary.totalSavings)} (-{draftSummary.savingsPct}%)
-                </span>
-              </div>
-            )}
-            {!isAdminMode && (
-              <div className="text-[11px] text-amber-200/90">
-                * הזמנה נוספת תישלח לאישור מנהל לפני כניסה לייצור ולכרטסת.
-              </div>
-            )}
-
-            <div className={`grid gap-2 ${isAdminMode ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'}`}>
-              <button
-                type="button"
-                disabled={submittingOrder || draftSummary.totalUnits === 0}
-                onClick={() => void handleSubmitOrder(false)}
-                className="py-2.5 px-4 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>
-                  {submittingOrder
-                    ? 'שומר בענן...'
-                    : isAdminMode
-                      ? 'שמור הזמנת ספק'
-                      : 'שלח הזמנה לאישור מנהל'}
-                </span>
-              </button>
-
-              {isAdminMode && (
-                <button
-                  type="button"
-                  disabled={submittingOrder || draftSummary.totalUnits === 0}
-                  onClick={() => void handleSubmitOrder(true)}
-                  className="py-2.5 px-4 rounded-xl bg-[#25D366] hover:bg-[#1EB958] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
-                >
-                  <Share2 className="w-3.5 h-3.5" />
-                  <span>שמור ושלח סיכום בוואטסאפ</span>
+                  <span>שכפל הזמנה קודמת (#{lastSupplierOrder.id})</span>
                 </button>
               )}
             </div>
@@ -880,6 +747,21 @@ export function SupplierPortal({
                             <span className="font-extrabold text-sm text-[#C85A17]">
                               {formatILS(o.total_amount)}
                             </span>
+                            {!isPublicViewOnly && o.status !== 'delivered' && o.status !== 'cancelled' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setUnifiedFlowMode('edit');
+                                  setUnifiedEditOrder(o);
+                                  setUnifiedDuplicateOrder(null);
+                                  setUnifiedFlowOpen(true);
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#FFF7ED] hover:bg-amber-100 border border-[#C85A17]/40 text-[#9A3412] text-[11px] font-extrabold"
+                                title="ערוך הזמנה זו"
+                              >
+                                <span>עריכה</span>
+                              </button>
+                            )}
                             {!isPublicViewOnly && (o.items || []).length > 0 && (
                               <button
                                 type="button"
@@ -970,7 +852,7 @@ export function SupplierPortal({
             <p className="text-[11px] text-slate-500">
               התשלום יישמר בסטטוס ״ממתין לאישור מנהל״ ואינו מקוזז מהיתרה הרשמית עד לאישור המנהל.
             </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="space-y-2">
               <input
                 type="number"
                 inputMode="decimal"
@@ -981,18 +863,24 @@ export function SupplierPortal({
                 value={payAmount}
                 onChange={(e) => setPayAmount(e.target.value)}
                 placeholder="סכום (₪)"
-                className="px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm font-bold tabular-nums"
+                className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-left text-sm font-bold tabular-nums"
               />
-              <select
-                value={payMethod}
-                onChange={(e) => setPayMethod(e.target.value as PaymentMethod)}
-                className="px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] text-xs font-bold text-slate-800"
-              >
-                <option value="transfer">העברה בנקאית</option>
-                <option value="bit">ביט (Bit)</option>
-                <option value="paybox">פייבוקס (PayBox)</option>
-                <option value="cash">מזומן</option>
-              </select>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                {CORE_PAYMENT_METHOD_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setPayMethod(opt.key)}
+                    className={`h-10 px-2 rounded-xl border text-xs font-extrabold transition-colors ${
+                      payMethod === opt.key
+                        ? 'bg-[#231A14] text-white border-[#231A14]'
+                        : 'bg-[#FDFBF7] text-slate-700 border-[#E8D5BE] hover:bg-[#FFF7ED]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
             <input
               type="text"
@@ -1187,6 +1075,26 @@ export function SupplierPortal({
           </div>
         </div>
       )}
+      {/* חלון ההזמנה והעריכה המאוחד לספק */}
+      <UnifiedOrderFlow
+        open={unifiedFlowOpen}
+        onClose={() => {
+          setUnifiedFlowOpen(false);
+          setUnifiedEditOrder(null);
+          setUnifiedDuplicateOrder(null);
+        }}
+        mode={unifiedFlowMode}
+        role="supplier"
+        initialOrder={unifiedEditOrder}
+        duplicateFromOrder={unifiedDuplicateOrder}
+        initialFridayDate={selectedFriday}
+        targetSupplierId={adminTargetSupplierId}
+        onOrderSaved={() => {
+          void loadPortal();
+          onAdminActionDone?.();
+          setActiveTab('my-orders');
+        }}
+      />
     </div>
   );
 }

@@ -96,6 +96,7 @@ export function ReportsPage() {
         ['הכנסות מסחריות — הזמנות לקוחות', p.customer_orders_revenue],
         ['הכנסות מסחריות — הזמנות ספקים', p.supplier_orders_revenue],
         ['הכנסות מסחריות — קופת דוכן (מזומן)', p.walkin_stall_cash],
+        ['הכנסות מסחריות — קופת דוכן (ביט)', p.walkin_stall_bit ?? 0],
         ['הכנסות מסחריות — קופת דוכן (פייבוקס)', p.walkin_stall_paybox],
         ['הכנסות מסחריות — קופת דוכן (העברה בנקאית)', p.walkin_stall_transfer],
         ['סה״כ הכנסות מסחריות', p.total_revenue],
@@ -121,6 +122,7 @@ export function ReportsPage() {
         ['הכנסות מסחריות — הזמנות לקוחות', p.customer_orders_revenue],
         ['הכנסות מסחריות — הזמנות ספקים', p.supplier_orders_revenue],
         ['הכנסות מסחריות — קופת דוכן (מזומן)', p.walkin_stall_cash],
+        ['הכנסות מסחריות — קופת דוכן (ביט)', p.walkin_stall_bit ?? 0],
         ['הכנסות מסחריות — קופת דוכן (פייבוקס)', p.walkin_stall_paybox],
         ['הכנסות מסחריות — קופת דוכן (העברה בנקאית)', p.walkin_stall_transfer],
         ['סה״כ הכנסות מסחריות', p.total_revenue],
@@ -151,6 +153,7 @@ export function ReportsPage() {
       ['אמצעי תשלום', 'נכנס (₪)', 'יצא (₪)', 'נטו בקופה / חשבון (₪)'],
       [
         ['מזומן (קופה פיזית)', r.cash.in, r.cash.out, r.cash.net],
+        ['ביט (Bit)', r.bit?.in ?? 0, r.bit?.out ?? 0, r.bit?.net ?? 0],
         ['פייבוקס', r.paybox.in, r.paybox.out, r.paybox.net],
         ['העברה בנקאית', r.transfer.in, r.transfer.out, r.transfer.net],
         ['סה״כ דיגיטלי (פייבוקס + העברה)', r.digital_combined.in, r.digital_combined.out, r.digital_combined.net],
@@ -346,8 +349,11 @@ export function ReportsPage() {
                 </div>
                 <div className="flex justify-between py-1.5 border-b border-[#F3E9DC] gap-2">
                   <span className="text-slate-600">
-                    פדיון דוכן חופשי (מזומן: {formatILS(report.pnl.walkin_stall_cash)} · פייבוקס:{' '}
-                    {formatILS(report.pnl.walkin_stall_paybox)}
+                    פדיון דוכן חופשי (מזומן: {formatILS(report.pnl.walkin_stall_cash)}
+                    {(report.pnl.walkin_stall_bit ?? 0) > 0
+                      ? ` · ביט: ${formatILS(report.pnl.walkin_stall_bit ?? 0)}`
+                      : ''}
+                    {' · '}פייבוקס: {formatILS(report.pnl.walkin_stall_paybox)}
                     {report.pnl.walkin_stall_transfer > 0
                       ? ` · העברה: ${formatILS(report.pnl.walkin_stall_transfer)}`
                       : ''}
@@ -528,15 +534,15 @@ export function ReportsPage() {
             </div>
           </div>
 
-          {/* 3. התאמת קופה — מזומן, פייבוקס והעברה בנקאית */}
+          {/* 3. התאמת קופה — מזומן, ביט, פייבוקס והעברה בנקאית */}
           <div className="bg-white rounded-3xl border border-[#E8D5BE] shadow-soft overflow-hidden">
             <div className="px-5 py-4 border-b border-[#F3E9DC] flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="font-serif text-2xl font-bold text-slate-900">
-                  התאמת קופה — מזומן, פייבוקס והעברה בנקאית
+                  התאמת קופה — מזומן, ביט, פייבוקס והעברה בנקאית
                 </h3>
                 <p className="text-xs text-slate-500">
-                  הפרדה מלאה בין צפי המזומן הפיזי במגירה לבין תקבולים ותשלומים בפייבוקס ובהעברה בנקאית.
+                  הפרדה מלאה בין צפי המזומן הפיזי במגירה לבין תקבולים ותשלומים בביט, בפייבוקס ובהעברה בנקאית.
                 </p>
               </div>
               <button
@@ -549,7 +555,7 @@ export function ReportsPage() {
               </button>
             </div>
 
-            <div className="p-5 grid grid-cols-1 md:grid-cols-3 gap-4 tabular-nums">
+            <div className="p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 tabular-nums">
               <div className="rounded-2xl border-2 border-emerald-200 bg-emerald-50/40 p-4 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="font-bold text-emerald-950">מזומן (קופה פיזית)</span>
@@ -566,6 +572,25 @@ export function ReportsPage() {
                 <div className="pt-2 border-t border-emerald-200 flex justify-between font-extrabold text-base text-emerald-900">
                   <span>צפי במגירה:</span>
                   <span>{formatILS(report.reconciliation.cash.net)}</span>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-cyan-200 bg-cyan-50/40 p-4 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-cyan-950">ביט (Bit)</span>
+                  <Smartphone className="w-5 h-5 text-cyan-700" />
+                </div>
+                <div className="text-xs flex justify-between text-slate-600">
+                  <span>נכנס בביט:</span>
+                  <span className="font-bold text-emerald-700">+{formatILS(report.reconciliation.bit?.in ?? 0)}</span>
+                </div>
+                <div className="text-xs flex justify-between text-slate-600">
+                  <span>יצא בביט:</span>
+                  <span className="font-bold text-red-700">-{formatILS(report.reconciliation.bit?.out ?? 0)}</span>
+                </div>
+                <div className="pt-2 border-t border-cyan-200 flex justify-between font-extrabold text-base text-cyan-900">
+                  <span>נטו ביט:</span>
+                  <span>{formatILS(report.reconciliation.bit?.net ?? 0)}</span>
                 </div>
               </div>
 

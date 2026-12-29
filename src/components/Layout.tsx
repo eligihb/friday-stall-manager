@@ -45,7 +45,7 @@ import {
 } from '../lib/supabaseSync';
 import { BottomSheet } from './BottomSheet';
 import { IconTooltipButton } from './ui/IconTooltipButton';
-import { OrderDrawer } from './OrderDrawer';
+import { UnifiedOrderFlow } from './UnifiedOrderFlow';
 
 export type AdminTab =
   | 'dashboard'
@@ -815,8 +815,15 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
         </div>
       </BottomSheet>
 
-      {/* מגש הזמנה קומפקטי (+ הוסף הזמנה) */}
-      {isAdmin && <OrderDrawer open={quickOpen} onClose={() => setQuickOpen(false)} />}
+      {/* חלון ההזמנה המאוחד (+ הוסף הזמנה) */}
+      {isAdmin && (
+        <UnifiedOrderFlow
+          open={quickOpen}
+          onClose={() => setQuickOpen(false)}
+          mode="create"
+          role="manager"
+        />
+      )}
 
       {/* חלונית נוכחות בלייב — מי מחובר כרגע */}
       <BottomSheet

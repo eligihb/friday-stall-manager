@@ -1,4 +1,5 @@
 import type { OrderStatus, OrderType, PaymentMethod, UserRole, WasteType } from '../types';
+import { ALL_PAYMENT_METHOD_LABELS } from './paymentMethods';
 
 export function formatILS(value: number): string {
   const num = Number.isFinite(value) ? value : 0;
@@ -185,15 +186,7 @@ export function computeOrderPromoSavings(order: {
   return { savedAmount, percent, fullPrice };
 }
 
-export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
-  cash: 'מזומן',
-  bit: 'ביט',
-  paybox: 'פייבוקס',
-  transfer: 'העברה בנקאית',
-  credit_card: 'אשראי',
-  check: 'צ׳ק',
-  other: 'אחר',
-};
+export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = ALL_PAYMENT_METHOD_LABELS;
 
 /**
  * מספור תצוגה קצר, נקי וייחודי לעולם (ללא התנגשות):

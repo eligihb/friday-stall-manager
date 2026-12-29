@@ -1,4 +1,5 @@
 import { resolveListPrice } from './pricing';
+import { normalizePaymentMethod } from './paymentMethods';
 import { toLocalISODate } from './format';
 import { ORDERS_WHATSAPP_LOCAL_PHONE } from './constants';
 import { isBakeryOrderProduct, isFalafelPitaPack } from './productUtils';
@@ -142,15 +143,7 @@ interface LocalDb {
 }
 
 function normalizePM(raw: unknown, fallback: PaymentMethod = 'cash'): PaymentMethod {
-  const s = String(raw || '');
-  if (s === 'cash') return 'cash';
-  if (s === 'bit') return 'bit';
-  if (s === 'paybox') return 'paybox';
-  if (s === 'transfer') return 'transfer';
-  if (s === 'credit_card') return 'credit_card';
-  if (s === 'check') return 'check';
-  if (s === 'other') return 'other';
-  return fallback;
+  return normalizePaymentMethod(raw, fallback);
 }
 
 function round2(n: number): number {
@@ -3891,7 +3884,9 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
 
   const orderMatch = path.match(/^\/api\/orders\/([^/]+)$/);
   if (orderMatch) {
-    requireAdmin();
+    if (method !== 'PUT') {
+      requireAdmin();
+    }
     const oidRaw = decodeURIComponent(orderMatch[1]);
     const oid = Number(oidRaw);
     let ordIndex = db.orders.findIndex((o) => o && String(o.id) === String(oidRaw));
@@ -3913,6 +3908,14 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     }
     const ord = ordIndex >= 0 ? db.orders[ordIndex] : undefined;
     if (!ord) throwErr('ההזמנה לא נמצאה', 404);
+    if (method === 'PUT' && !isOperator) {
+      const isOwner =
+        Number(ord.user_id) === Number(me.id) || Number(ord.payer_id) === Number(me.id);
+      if (!isOwner) throwErr('אין הרשאה לעריכת הזמנה זו', 403);
+      if (ord.status === 'cancelled' || ord.status === 'deleted_by_vendor' || ord.status === 'delivered') {
+        throwErr('לא ניתן לערוך הזמנה שכבר נמסרה או בוטלה', 400);
+      }
+    }
 
     if (method === 'PATCH') {
       if (body.status) {
@@ -4092,7 +4095,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         ord.special_event_label =
           ord.order_type === 'special' ? String(body.special_event_label || '').trim() || 'אירוע / בית כנסת' : null;
       }
-      if (ord.order_type !== 'charity') {
+      if (ord.order_type !== 'charity' && isOperator) {
         if (body.delivery_fee !== undefined) ord.delivery_fee = Math.max(0, Number(body.delivery_fee) || 0);
         if (body.fixed_discount !== undefined) ord.fixed_discount = Math.max(0, Number(body.fixed_discount) || 0);
         else if (body.credit_discount !== undefined) ord.fixed_discount = Math.max(0, Number(body.credit_discount) || 0);
@@ -4102,6 +4105,15 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       }
       let sub = 0;
       if (Array.isArray(body.items)) {
+        const prevItemSnapshots = new Map<number, { unit_price_snapshot: number; list_price_snapshot?: number }>();
+        for (const existingItem of db.order_items) {
+          if (existingItem.order_id === oid) {
+            prevItemSnapshots.set(existingItem.product_id, {
+              unit_price_snapshot: existingItem.unit_price_snapshot,
+              list_price_snapshot: existingItem.list_price_snapshot,
+            });
+          }
+        }
         const tier =
           ord.order_type === 'charity'
             ? 'charity'
@@ -4109,7 +4121,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             ? 'supplier_price'
             : body.price_tier === 'customer_price'
             ? 'customer_price'
-            : 'preorder_price';
+            : ord.price_tier || 'preorder_price';
         ord.price_tier = tier;
         const userCustomPrices = ord.user_id ? userMap.get(ord.user_id)?.custom_prices || {} : {};
         db.order_items = db.order_items.filter((i) => i.order_id !== oid);
@@ -4126,7 +4138,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             .filter((h) => h.product_id === p.id && h.effective_date <= ord.friday_date)
             .sort((a, b) => b.effective_date.localeCompare(a.effective_date) || b.id - a.id)[0];
           const eff = hist || p;
-          const listPrice = resolveListPrice(eff, tier, userCustomPrices, p.id);
+          const prevSnap = prevItemSnapshots.get(p.id);
+          const listPrice = prevSnap?.list_price_snapshot ?? resolveListPrice(eff, tier, userCustomPrices, p.id);
           const hasManagerLineOverride =
             isOperator &&
             tier !== 'charity' &&
@@ -4134,7 +4147,11 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             it.unit_price !== null &&
             !Number.isNaN(Number(it.unit_price)) &&
             Number(it.unit_price) >= 0;
-          const up = hasManagerLineOverride ? round2(Number(it.unit_price)) : listPrice;
+          const up = hasManagerLineOverride
+            ? round2(Number(it.unit_price))
+            : prevSnap
+            ? prevSnap.unit_price_snapshot
+            : listPrice;
           const subsidyPerUnit =
             ord.order_type === 'charity' &&
             it.subsidy_amount_per_unit !== undefined &&
@@ -4193,7 +4210,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         const u = userMap.get(ord.user_id);
         if (u) u.balance = round2(u.balance - diff);
       }
-      if (body.paid_amount !== undefined && ord.order_type !== 'charity') {
+      if (isOperator && body.paid_amount !== undefined && ord.order_type !== 'charity') {
         const nextPaid = Math.max(0, Number(body.paid_amount) || 0);
         const paidDiff = round2(nextPaid - ord.paid_amount);
         ord.paid_amount = nextPaid;
@@ -4430,6 +4447,19 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     }
     return false;
   };
+
+  if (path === '/api/users/phone-exists' && method === 'GET') {
+    const rawDigits = String(q.get('phone') || '').replace(/\D/g, '');
+    if (rawDigits.length < 7) {
+      return { exists: false } as T;
+    }
+    const tail = rawDigits.slice(-9);
+    const exists = db.users.some((u) => {
+      const uDigits = String(u.phone || '').replace(/\D/g, '');
+      return uDigits.length >= 7 && uDigits.slice(-9) === tail;
+    });
+    return { exists } as T;
+  }
 
   if (path === '/api/users' && method === 'GET') {
     requireAdmin();
@@ -6333,10 +6363,11 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       const fri = String(body.friday_date || getNextFridayISO()).slice(0, 10);
       const date = String(body.date || new Date().toISOString().slice(0, 10)).slice(0, 10);
       const cash = Math.max(0, Number(body.cash_amount || 0));
-      const paybox = Math.max(0, Number(body.paybox_amount ?? body.bit_amount ?? 0));
+      const bit = Math.max(0, Number(body.bit_amount || 0));
+      const paybox = Math.max(0, Number(body.paybox_amount || 0));
       const transfer = Math.max(0, Number(body.transfer_amount || 0));
-      if (cash <= 0 && paybox <= 0 && transfer <= 0) {
-        throwErr('יש להזין סכום במזומן, בפייבוקס או בהעברה בנקאית', 400);
+      if (cash <= 0 && bit <= 0 && paybox <= 0 && transfer <= 0) {
+        throwErr('יש להזין סכום במזומן, בביט, בפייבוקס או בהעברה בנקאית', 400);
       }
       const ids: number[] = [];
       if (cash > 0) {
@@ -6354,6 +6385,24 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             notes: String(body.notes || `סיכום קופה מזומן — ${fri}`),
           },
           body.client_request_id ? `${body.client_request_id}_cash` : `closeout_cash_${fri}`
+        );
+        ids.push(id);
+      }
+      if (bit > 0) {
+        const id = upsertTransactionSafe(
+          db,
+          {
+            uid: generateUniqueId('pay'),
+            date,
+            friday_date: fri,
+            type: 'income',
+            category: 'מכירות דוכן שישי (ביט)',
+            payment_method: 'bit',
+            amount: round2(bit),
+            user_id: null,
+            notes: String(body.notes || `סיכום קופה ביט — ${fri}`),
+          },
+          body.client_request_id ? `${body.client_request_id}_bit` : `closeout_bit_${fri}`
         );
         ids.push(id);
       }
@@ -6761,6 +6810,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
 
       const pTx = db.transactions.filter((t) => inRange(t.friday_date || t.date));
       let walkin_stall_cash = 0;
+      let walkin_stall_bit = 0;
       let walkin_stall_paybox = 0;
       let walkin_stall_transfer = 0;
       let variable_expenses = 0;
@@ -6769,18 +6819,26 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       const expMap = new Map<string, number>();
       const rec = {
         cash: { in: 0, out: 0, net: 0 },
+        bit: { in: 0, out: 0, net: 0 },
         paybox: { in: 0, out: 0, net: 0 },
         transfer: { in: 0, out: 0, net: 0 },
       };
 
       for (const t of pTx) {
         const rawPm = normalizePM(t.payment_method, 'cash');
-        const pm: 'cash' | 'paybox' | 'transfer' =
-          rawPm === 'cash' ? 'cash' : rawPm === 'paybox' || rawPm === 'bit' ? 'paybox' : 'transfer';
+        const pm: 'cash' | 'bit' | 'paybox' | 'transfer' =
+          rawPm === 'cash'
+            ? 'cash'
+            : rawPm === 'bit'
+            ? 'bit'
+            : rawPm === 'paybox'
+            ? 'paybox'
+            : 'transfer';
         if (t.type === 'income') {
           rec[pm].in = round2(rec[pm].in + t.amount);
           if (t.category.includes('דוכן')) {
             if (pm === 'cash') walkin_stall_cash += t.amount;
+            else if (pm === 'bit') walkin_stall_bit += t.amount;
             else if (pm === 'paybox') walkin_stall_paybox += t.amount;
             else walkin_stall_transfer += t.amount;
           }
@@ -6795,6 +6853,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         }
       }
       rec.cash.net = round2(rec.cash.in - rec.cash.out);
+      rec.bit.net = round2(rec.bit.in - rec.bit.out);
       rec.paybox.net = round2(rec.paybox.in - rec.paybox.out);
       rec.transfer.net = round2(rec.transfer.in - rec.transfer.out);
 
@@ -6827,14 +6886,16 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         if (amt <= 0) continue;
         if (t.payment_method === 'cash') {
           walkin_stall_cash = round2(Math.max(0, walkin_stall_cash - amt));
-        } else if (t.payment_method === 'paybox' || t.payment_method === 'bit') {
+        } else if (t.payment_method === 'bit') {
+          walkin_stall_bit = round2(Math.max(0, walkin_stall_bit - amt));
+        } else if (t.payment_method === 'paybox') {
           walkin_stall_paybox = round2(Math.max(0, walkin_stall_paybox - amt));
         } else {
           walkin_stall_transfer = round2(Math.max(0, walkin_stall_transfer - amt));
         }
       }
 
-      const walkin_stall_revenue = round2(walkin_stall_cash + walkin_stall_paybox + walkin_stall_transfer);
+      const walkin_stall_revenue = round2(walkin_stall_cash + walkin_stall_bit + walkin_stall_paybox + walkin_stall_transfer);
       const existingFixedNames = new Set(
         db.fixed_expenses
           .filter((f) => f.is_active)
@@ -6917,6 +6978,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
           customer_orders_revenue,
           supplier_orders_revenue,
           walkin_stall_cash: round2(walkin_stall_cash),
+          walkin_stall_bit: round2(walkin_stall_bit),
           walkin_stall_paybox: round2(walkin_stall_paybox),
           walkin_stall_transfer: round2(walkin_stall_transfer),
           walkin_stall_revenue,
@@ -6962,13 +7024,13 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         reconciliation: {
           ...rec,
           digital_combined: {
-            in: round2(rec.paybox.in + rec.transfer.in),
-            out: round2(rec.paybox.out + rec.transfer.out),
-            net: round2(rec.paybox.net + rec.transfer.net),
+            in: round2(rec.bit.in + rec.paybox.in + rec.transfer.in),
+            out: round2(rec.bit.out + rec.paybox.out + rec.transfer.out),
+            net: round2(rec.bit.net + rec.paybox.net + rec.transfer.net),
           },
-          total_in: round2(rec.cash.in + rec.paybox.in + rec.transfer.in),
-          total_out: round2(rec.cash.out + rec.paybox.out + rec.transfer.out),
-          total_net: round2(rec.cash.net + rec.paybox.net + rec.transfer.net),
+          total_in: round2(rec.cash.in + rec.bit.in + rec.paybox.in + rec.transfer.in),
+          total_out: round2(rec.cash.out + rec.bit.out + rec.paybox.out + rec.transfer.out),
+          total_net: round2(rec.cash.net + rec.bit.net + rec.paybox.net + rec.transfer.net),
         },
         open_balances: {
           items: openUsers,

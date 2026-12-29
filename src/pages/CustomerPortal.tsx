@@ -39,6 +39,7 @@ import { loadStorefrontConfig } from '../lib/storefrontConfig';
 import { buildWhatsAppShareUrl } from '../lib/whatsappFormat';
 import { BottomSheet } from '../components/BottomSheet';
 import { PaymentProofUpload, PaymentProofViewerButton } from '../components/PaymentProofUpload';
+import { UnifiedOrderFlow } from '../components/UnifiedOrderFlow';
 import { UnifiedProductPicker } from '../components/UnifiedProductPicker';
 import type { BusinessSettings, Order, PaymentMethod, Product, Transaction } from '../types';
 
@@ -97,6 +98,12 @@ export function CustomerPortal() {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [bizSettings, setBizSettings] = useState<BusinessSettings | null>(null);
   const [loading, setLoading] = useState(true);
+
+  // חלון ההזמנה והעריכה המאוחד (UnifiedOrderFlow)
+  const [unifiedOrderOpen, setUnifiedOrderOpen] = useState(false);
+  const [unifiedOrderMode, setUnifiedOrderMode] = useState<'create' | 'edit'>('create');
+  const [unifiedEditOrder, setUnifiedEditOrder] = useState<Order | null>(null);
+  const [unifiedDuplicateOrder, setUnifiedDuplicateOrder] = useState<Order | null>(null);
 
   // תפריט והזמנה חדשה
   const [fridayDate, setFridayDate] = useState<string>(upcomingFriday);
@@ -903,15 +910,46 @@ export function CustomerPortal() {
             {loading ? (
               <div className="py-12 text-center text-sm font-bold text-slate-400">טוען תפריט טרי...</div>
             ) : (
-              <UnifiedProductPicker
-                products={products}
-                quantities={cart}
-                onSetQty={setCartQtyDirect}
-                onAddQty={(pid, delta, label) => addToCart(pid, delta, label)}
-                getPrice={(p) => Number(p.preorder_price || p.customer_price || 0)}
-                defaultView="carousel"
-                showLiveCartChips
-              />
+              <div className="rounded-3xl bg-white border border-[#E8D5BE] p-6 text-center space-y-3 shadow-sm">
+                <div className="w-12 h-12 rounded-2xl bg-[#FFF7ED] text-[#C85A17] flex items-center justify-center mx-auto">
+                  <ShoppingBag className="w-6 h-6" />
+                </div>
+                <div className="space-y-1">
+                  <h3 className="text-base font-black text-slate-900">הזמנה מוקדמת ליום שישי</h3>
+                  <p className="text-xs text-slate-500">
+                    בחרו מוצרים מהקרוסלה, עדכנו כמויות בקלות ובחרו אמצעי תשלום (מזומן, ביט, פייבוקס או העברה).
+                  </p>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2 justify-center pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUnifiedOrderMode('create');
+                      setUnifiedEditOrder(null);
+                      setUnifiedDuplicateOrder(null);
+                      setUnifiedOrderOpen(true);
+                    }}
+                    className="h-12 px-6 rounded-2xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-sm font-black shadow-sm"
+                  >
+                    התחל הזמנה חדשה
+                  </button>
+                  {lastReorderableOrder && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUnifiedOrderMode('create');
+                        setUnifiedEditOrder(null);
+                        setUnifiedDuplicateOrder(lastReorderableOrder);
+                        setUnifiedOrderOpen(true);
+                      }}
+                      className="h-12 px-5 rounded-2xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>שחזר הזמנה אחרונה</span>
+                    </button>
+                  )}
+                </div>
+              </div>
             )}
           </>
         )}
@@ -923,7 +961,12 @@ export function CustomerPortal() {
               <h2 className="font-black text-base text-slate-900">ההזמנות שלי ({orders.length})</h2>
               <button
                 type="button"
-                onClick={() => setActiveTab('new_order')}
+                onClick={() => {
+                  setUnifiedOrderMode('create');
+                  setUnifiedEditOrder(null);
+                  setUnifiedDuplicateOrder(null);
+                  setUnifiedOrderOpen(true);
+                }}
                 className="px-3 py-1.5 rounded-xl bg-[#C85A17] text-white text-xs font-extrabold"
               >
                 + הזמנה חדשה
@@ -1050,6 +1093,20 @@ export function CustomerPortal() {
 
                     {!isInactive && (
                       <div className="flex items-center gap-2 flex-wrap pt-1">
+                        {o.status !== 'delivered' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setUnifiedOrderMode('edit');
+                              setUnifiedEditOrder(o);
+                              setUnifiedDuplicateOrder(null);
+                              setUnifiedOrderOpen(true);
+                            }}
+                            className="px-3 py-2 rounded-xl bg-[#FAF6F0] hover:bg-amber-50 border border-[#E8D5BE] text-slate-800 text-xs font-extrabold"
+                          >
+                            ערוך הזמנה
+                          </button>
+                        )}
                         {missingWhatsApp && (
                           <button
                             type="button"
@@ -1607,6 +1664,24 @@ export function CustomerPortal() {
           </div>
         )}
       </BottomSheet>
+      {/* חלון ההזמנה והעריכה המאוחד ללקוח */}
+      <UnifiedOrderFlow
+        open={unifiedOrderOpen}
+        onClose={() => {
+          setUnifiedOrderOpen(false);
+          setUnifiedEditOrder(null);
+          setUnifiedDuplicateOrder(null);
+        }}
+        mode={unifiedOrderMode}
+        role="customer"
+        initialOrder={unifiedEditOrder}
+        duplicateFromOrder={unifiedDuplicateOrder}
+        initialFridayDate={fridayDate}
+        onOrderSaved={() => {
+          void loadData();
+          setActiveTab('my_orders');
+        }}
+      />
     </div>
   );
 }
