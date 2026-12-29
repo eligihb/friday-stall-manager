@@ -4,6 +4,7 @@ import {
   X,
   Plus,
   Minus,
+  Check,
   CheckCircle2,
   Search,
   Phone,
@@ -12,6 +13,9 @@ import {
   History,
   RotateCcw,
   MessageSquareText,
+  MessageCircle,
+  Pencil,
+  Trash2,
   TrendingUp,
   UserPlus,
 } from 'lucide-react';
@@ -37,6 +41,14 @@ import { notifyOrderSaved } from './OrderSavedToast';
 import type { AdminProduct, DefaultPricingMode, Order, OrderType, PaymentMethod, SpecialSaleHistorySuggestion, User } from '../types';
 
 type QuickOrderTab = 'products' | 'date_status' | 'pricing' | 'recurring' | 'payment';
+
+function formatCompactILS(amount: number): string {
+  const num = Number(amount) || 0;
+  if (Math.abs(num - Math.round(num)) < 0.005) {
+    return `₪${Math.round(num).toLocaleString('he-IL')}`;
+  }
+  return formatILS(num);
+}
 
 const SPECIAL_PRESETS = ['בית כנסת', 'שבת חתן', 'קידוש / אזכרה', 'אירוע משפחתי'];
 
@@ -120,6 +132,7 @@ export function QuickAdminOrderModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [savedToast, setSavedToast] = useState('');
+  const [pickerQuickQtyProductId, setPickerQuickQtyProductId] = useState<number | null>(null);
 
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const wasOpenRef = useRef(false);
@@ -644,93 +657,241 @@ export function QuickAdminOrderModal({
     await executeSubmitOrder(keepOpenForNext);
   };
 
+  const selectedCartChips = useMemo(() => {
+    return products
+      .filter((p) => (quantities[p.id] || 0) > 0)
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        qty: quantities[p.id] || 0,
+      }));
+  }, [products, quantities]);
+
   if (!open) return null;
+
+  const isStep2Form = entryMode === 'form' && modalStep === 2;
+  const shortFridayDDMM =
+    orderFridayDate.length >= 10
+      ? `${orderFridayDate.slice(8, 10)}/${orderFridayDate.slice(5, 7)}`
+      : orderFridayDate;
 
   return (
     <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-0 sm:p-4 overflow-hidden">
       <div className="w-full max-w-2xl bg-[#FAF6F0] rounded-none sm:rounded-3xl border-0 sm:border sm:border-[#E8D5BE] shadow-lg overflow-hidden flex flex-col h-[100dvh] sm:h-auto sm:max-h-[90vh]">
-        {/* כותרת עליונה מקובעת (shrink-0, לא נגללת): × + כותרת + כפתור פענוח וואטסאפ + בחירת שלב 1/2 */}
-        <div className="bg-[#231A14] text-white px-3.5 py-2.5 space-y-2 shrink-0">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <div className="w-7 h-7 rounded-xl bg-[#C85A17] flex items-center justify-center shrink-0">
-                <Zap className="w-4 h-4 text-white" />
-              </div>
-              <h2 className="font-serif text-base font-bold leading-tight truncate">
-                {editOrder ? `עריכת הזמנה #${editOrder.id}` : 'הזמנה חדשה'}
-              </h2>
-              {!editOrder && sessionCount > 0 && (
-                <span className="px-2 py-0.5 rounded-full bg-white/15 text-amber-200 text-[11px] font-extrabold tabular-nums whitespace-nowrap shrink-0">
-                  {sessionCount}
-                </span>
-              )}
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              {!editOrder && (
-                <button
-                  type="button"
-                  onClick={() => setEntryMode((m) => (m === 'whatsapp' ? 'form' : 'whatsapp'))}
-                  className={`h-8 px-2.5 rounded-full text-[11px] font-extrabold inline-flex items-center gap-1 transition-colors ${
-                    entryMode === 'whatsapp'
-                      ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
-                      : 'bg-[#25D366] hover:bg-[#1ebe5d] text-white'
-                  }`}
-                >
-                  {entryMode === 'whatsapp' ? (
-                    <span>חזרה</span>
-                  ) : (
-                    <>
-                      <MessageSquareText className="w-3.5 h-3.5 shrink-0" />
-                      <Sparkles className="w-3 h-3 shrink-0" />
-                      <span>פענוח</span>
-                    </>
-                  )}
-                </button>
-              )}
+        {isStep2Form ? (
+          <>
+            {/* בר 1 (שלב 2 — כותרת כהה דקה h-11): × | לקוח · DD/MM ✎ | אייקון וואטסאפ */}
+            <div className="h-11 px-2 bg-[#231A14] text-white flex items-center justify-between gap-2 shrink-0">
               <button
                 type="button"
                 onClick={onClose}
                 aria-label="סגור"
-                className="w-8 h-8 rounded-xl bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0"
+                className="w-8 h-8 rounded-lg bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
-            </div>
-          </div>
 
-          {/* שורת שלבים אחידה (1. לקוח | 2. מוצרים) ברוחב שווה */}
-          {entryMode === 'form' && (
-            <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
                 onClick={() => setModalStep(1)}
-                className={`w-full min-w-0 h-9 px-2 rounded-xl text-xs font-extrabold whitespace-nowrap truncate transition-colors ${
-                  modalStep === 1
-                    ? 'bg-[#C85A17] text-white shadow-sm'
-                    : 'bg-white/10 text-stone-200 hover:bg-white/20'
-                }`}
+                title="חזור לעריכת פרטי לקוח"
+                className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors"
               >
-                1. פרטי לקוח
+                <span className="truncate">
+                  {customerInput.trim() || selectedUser?.name || 'לקוח חדש'} · {shortFridayDDMM}
+                </span>
+                <Pencil className="w-3 h-3 text-amber-300 shrink-0" />
               </button>
-              <button
-                type="button"
-                onClick={() => setModalStep(2)}
-                className={`w-full min-w-0 h-9 px-2 rounded-xl text-xs font-extrabold whitespace-nowrap truncate transition-colors ${
-                  modalStep === 2
-                    ? 'bg-[#C85A17] text-white shadow-sm'
-                    : 'bg-white/10 text-stone-200 hover:bg-white/20'
-                }`}
-              >
-                2. מוצרים ({totals.units})
-              </button>
+
+              {!editOrder ? (
+                <button
+                  type="button"
+                  onClick={() => setEntryMode('whatsapp')}
+                  aria-label="פענוח וואטסאפ"
+                  title="פענוח וואטסאפ"
+                  className="w-8 h-8 rounded-lg bg-[#25D366] hover:bg-[#1ebe5d] text-white flex items-center justify-center shrink-0 relative"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <Sparkles className="w-2.5 h-2.5 absolute -top-0.5 -right-0.5 text-amber-200" />
+                </button>
+              ) : (
+                <div className="w-8 h-8 shrink-0" />
+              )}
             </div>
-          )}
-        </div>
+
+            {/* בר 2 (סל + שמירה נעוץ למעלה בשורה דקה אחת — ללא פוטר תחתון!) */}
+            <div className="px-2 py-1.5 bg-white border-b border-[#E8D5BE] flex items-center justify-between gap-2 shrink-0">
+              <div className="text-xs font-black text-slate-900 tabular-nums whitespace-nowrap truncate">
+                {totals.units} יח׳ ·{' '}
+                <span className={orderType === 'charity' ? 'text-purple-800' : 'text-[#C85A17]'}>
+                  {orderType === 'charity'
+                    ? formatCompactILS(totals.totalSubsidy)
+                    : formatCompactILS(totals.amount)}
+                </span>
+              </div>
+
+              <div className="inline-flex items-center gap-1 shrink-0">
+                {totals.units > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setQuantities({})}
+                    aria-label="נקה סל"
+                    title="נקה סל"
+                    className="w-8 h-8 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 flex items-center justify-center shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+
+                {editOrder ? (
+                  <button
+                    type="button"
+                    disabled={saving || totals.units === 0}
+                    onClick={() => void submitOrder(false)}
+                    className="h-8 px-3 rounded-lg bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-45 text-white text-xs font-extrabold inline-flex items-center gap-1 whitespace-nowrap transition-colors"
+                  >
+                    <Check className="w-3.5 h-3.5 shrink-0" />
+                    <span>{saving ? '...' : 'שמור'}</span>
+                  </button>
+                ) : (
+                  <div className="inline-flex rounded-lg overflow-hidden border border-[#2B1B12]/15">
+                    <button
+                      type="button"
+                      disabled={saving || totals.units === 0}
+                      onClick={() => void submitOrder(true)}
+                      title="שמור ועבור להזמנה הבאה"
+                      className="h-8 px-2.5 bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-45 text-white text-xs font-extrabold inline-flex items-center gap-1 whitespace-nowrap transition-colors"
+                    >
+                      <Plus className="w-3.5 h-3.5 shrink-0" />
+                      <span>{saving ? '...' : 'שמור+'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving || totals.units === 0}
+                      onClick={() => void submitOrder(false)}
+                      title="שמור וסיים"
+                      className="h-8 px-2.5 bg-[#2B1B12] hover:bg-[#3e291d] disabled:opacity-45 text-amber-50 text-xs font-extrabold inline-flex items-center gap-1 whitespace-nowrap transition-colors"
+                    >
+                      <Check className="w-3.5 h-3.5 shrink-0" />
+                      <span>סיים</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* פס צ'יפים חי — מוצג רק כשיש מוצרים בסל (גובה 0 כשהסל ריק) */}
+            {selectedCartChips.length > 0 && (
+              <div
+                className="px-2 py-1 bg-[#FAF6F0] border-b border-[#E8D5BE] flex items-center gap-1 overflow-x-auto shrink-0"
+                style={{ scrollbarWidth: 'none' }}
+              >
+                {selectedCartChips.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setPickerQuickQtyProductId(item.id)}
+                    title="לחץ לעריכת כמות"
+                    className="px-2 py-0.5 rounded-full bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-950 text-[11px] font-extrabold whitespace-nowrap shrink-0 tabular-nums"
+                  >
+                    {item.qty}× {item.name}
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        ) : (
+          /* כותרת עליונה מקובעת לשלב 1 / מצב וואטסאפ */
+          <div className="bg-[#231A14] text-white px-3.5 py-2.5 space-y-2 shrink-0">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-7 h-7 rounded-xl bg-[#C85A17] flex items-center justify-center shrink-0">
+                  <Zap className="w-4 h-4 text-white" />
+                </div>
+                <h2 className="font-serif text-base font-bold leading-tight truncate">
+                  {editOrder ? `עריכת הזמנה #${editOrder.id}` : 'הזמנה חדשה'}
+                </h2>
+                {!editOrder && sessionCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-white/15 text-amber-200 text-[11px] font-extrabold tabular-nums whitespace-nowrap shrink-0">
+                    {sessionCount}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {!editOrder && (
+                  <button
+                    type="button"
+                    onClick={() => setEntryMode((m) => (m === 'whatsapp' ? 'form' : 'whatsapp'))}
+                    className={`h-8 px-2.5 rounded-full text-[11px] font-extrabold inline-flex items-center gap-1 transition-colors ${
+                      entryMode === 'whatsapp'
+                        ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                        : 'bg-[#25D366] hover:bg-[#1ebe5d] text-white'
+                    }`}
+                  >
+                    {entryMode === 'whatsapp' ? (
+                      <span>חזרה</span>
+                    ) : (
+                      <>
+                        <MessageSquareText className="w-3.5 h-3.5 shrink-0" />
+                        <Sparkles className="w-3 h-3 shrink-0" />
+                        <span>פענוח</span>
+                      </>
+                    )}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="סגור"
+                  className="w-8 h-8 rounded-xl bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* שורת שלבים אחידה (1. לקוח | 2. מוצרים) ברוחב שווה */}
+            {entryMode === 'form' && (
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setModalStep(1)}
+                  className={`w-full min-w-0 h-9 px-2 rounded-xl text-xs font-extrabold whitespace-nowrap truncate transition-colors ${
+                    modalStep === 1
+                      ? 'bg-[#C85A17] text-white shadow-sm'
+                      : 'bg-white/10 text-stone-200 hover:bg-white/20'
+                  }`}
+                >
+                  1. פרטי לקוח
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModalStep(2)}
+                  className={`w-full min-w-0 h-9 px-2 rounded-xl text-xs font-extrabold whitespace-nowrap truncate transition-colors ${
+                    modalStep === 2
+                      ? 'bg-[#C85A17] text-white shadow-sm'
+                      : 'bg-white/10 text-stone-200 hover:bg-white/20'
+                  }`}
+                >
+                  2. מוצרים ({totals.units})
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* אזור תוכן אמצעי נגלל בלבד (flex-1 min-h-0 overflow-y-auto) */}
         <div
-          className="p-3 sm:p-4 flex-1 min-h-0 overflow-y-auto space-y-3"
-          style={{ paddingBottom: 'max(2.5rem, env(safe-area-inset-bottom))' }}
+          className={
+            isStep2Form
+              ? 'px-2 pt-1.5 flex-1 min-h-0 overflow-y-auto space-y-2'
+              : 'p-3 sm:p-4 flex-1 min-h-0 overflow-y-auto space-y-3'
+          }
+          style={{
+            paddingBottom: isStep2Form
+              ? 'max(0.75rem, env(safe-area-inset-bottom))'
+              : 'max(2.5rem, env(safe-area-inset-bottom))',
+          }}
         >
           {error && (
             <div className="px-3.5 py-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold">
@@ -835,23 +996,6 @@ export function QuickAdminOrderModal({
                   תשלום רשום להזמנה: {formatILS(editOrder.paid_amount)} · לניהול/החזר עבור לכרטסת
                 </div>
               )}
-            </div>
-          )}
-
-          {/* שלב 2 — שורת כותרת קומפקטית אחת בלבד מעל הקרוסלה */}
-          {modalStep === 2 && (
-            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-white border border-[#E8D5BE] text-xs">
-              <div className="font-extrabold text-slate-900 truncate">
-                {customerInput.trim() || selectedUser?.name || 'לקוח חדש'} · שישי{' '}
-                {orderFridayDate.length >= 10 ? `${orderFridayDate.slice(8, 10)}/${orderFridayDate.slice(5, 7)}` : orderFridayDate}
-              </div>
-              <button
-                type="button"
-                onClick={() => setModalStep(1)}
-                className="px-2.5 py-1 rounded-lg bg-[#FAF6F0] hover:bg-amber-50 border border-[#E8D5BE] text-[#9A3412] text-[11px] font-extrabold whitespace-nowrap shrink-0"
-              >
-                ערוך פרטים
-              </button>
             </div>
           )}
 
@@ -1212,21 +1356,14 @@ export function QuickAdminOrderModal({
             </div>
           </div>
 
-          {/* 3. רשימת מוצרי המחירון (בשלב 2 בלבד — כל הגובה פנוי לקרוסלה!) */}
+          {/* 3. רשימת מוצרי המחירון (בשלב 2 בלבד — כל הגובה פנוי לשתי הקרוסלות!) */}
           <div className={modalStep === 2 ? '' : 'hidden'}>
-            <div className="flex items-center justify-between mb-1.5">
-              <label className="text-xs font-extrabold text-slate-700">מוצרים וכמויות</label>
-              <span className="text-xs font-bold text-slate-500 tabular-nums">
-                {totals.units} יחידות נבחרו
-              </span>
-            </div>
-
             {loading ? (
               <div className="bg-white rounded-2xl p-6 text-center text-xs text-slate-400 border border-[#E8D5BE]">
                 טוען מוצרים...
               </div>
             ) : (
-              <div className="space-y-2.5">
+              <div className="space-y-2">
                 <UnifiedProductPicker
                   products={products}
                   quantities={quantities}
@@ -1238,6 +1375,10 @@ export function QuickAdminOrderModal({
                   }
                   defaultView="carousel"
                   compact
+                  twoRowCompact
+                  showLiveCartChips={false}
+                  openQuickQtyForProductId={pickerQuickQtyProductId}
+                  onQuickQtyClosed={() => setPickerQuickQtyProductId(null)}
                 />
 
                 {/* התאמות מחיר / סבסוד ממוקדות רק למוצרים שנבחרו (q > 0) */}
@@ -1469,57 +1610,6 @@ export function QuickAdminOrderModal({
           </>
           )}
         </div>
-
-        {/* פוטר פעולות קבוע בשלב 2 בלבד (עם safe-area תחתון נוח) */}
-        {entryMode === 'form' && modalStep === 2 && (
-        <div
-          className="bg-white border-t border-[#E8D5BE] px-3.5 sm:px-5 pt-3 space-y-2 shrink-0"
-          style={{ paddingBottom: 'max(1rem, env(safe-area-inset-bottom))' }}
-        >
-          <div className="flex items-center justify-between text-xs sm:text-sm font-extrabold tabular-nums">
-            <span className="text-slate-600">
-              {orderType === 'charity' ? 'סה״כ סבסוד:' : `סה״כ לתשלום (${totals.units} יח׳):`}
-            </span>
-            <span className={orderType === 'charity' ? 'text-lg text-purple-800' : 'text-lg text-[#C85A17]'}>
-              {orderType === 'charity' ? formatILS(totals.totalSubsidy) : formatILS(totals.amount)}
-            </span>
-          </div>
-
-          {editOrder ? (
-            <SaveButton
-              type="button"
-              saving={saving}
-              saved={justSaved}
-              disabled={totals.units === 0}
-              onClick={async () => {
-                await submitOrder(false);
-                setJustSaved(true);
-              }}
-              label="שמור"
-              className="w-full h-11"
-            />
-          ) : (
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                disabled={saving || totals.units === 0}
-                onClick={() => void submitOrder(true)}
-                className="w-full min-w-0 h-11 px-2.5 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-50 text-white font-extrabold text-xs sm:text-sm whitespace-nowrap truncate flex items-center justify-center gap-1 transition-colors"
-              >
-                <span>{saving ? 'שומר...' : 'שמור ועבור לבאה'}</span>
-              </button>
-              <button
-                type="button"
-                disabled={saving || totals.units === 0}
-                onClick={() => void submitOrder(false)}
-                className="w-full min-w-0 h-11 px-2.5 rounded-xl bg-[#2B1B12] hover:bg-[#3e291d] disabled:opacity-50 text-amber-50 font-extrabold text-xs sm:text-sm whitespace-nowrap truncate transition-colors"
-              >
-                שמור וסיים
-              </button>
-            </div>
-          )}
-        </div>
-        )}
       </div>
 
       <SensitiveEditConfirmModal

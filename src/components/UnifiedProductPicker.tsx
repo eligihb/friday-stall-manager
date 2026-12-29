@@ -16,6 +16,21 @@ const CATEGORY_CHIPS: Array<{ key: CustomerMenuCategory; label: string }> = [
   { key: 'packs', label: 'מארזים' },
 ];
 
+function formatCompactILS(amount: number): string {
+  const num = Number(amount) || 0;
+  if (Math.abs(num - Math.round(num)) < 0.005) {
+    return `₪${Math.round(num).toLocaleString('he-IL')}`;
+  }
+  return formatILS(num);
+}
+
+function compactVariantLabel(label: string): string {
+  return label
+    .replace(/\s*יח[׳']?/g, '')
+    .replace(/גרם/g, "ג'")
+    .trim();
+}
+
 export interface UnifiedProductPickerProps {
   products: Product[];
   quantities: Record<number, number>;
@@ -25,6 +40,9 @@ export interface UnifiedProductPickerProps {
   defaultView?: 'carousel' | 'list';
   showLiveCartChips?: boolean;
   compact?: boolean;
+  twoRowCompact?: boolean;
+  openQuickQtyForProductId?: number | null;
+  onQuickQtyClosed?: () => void;
 }
 
 export function UnifiedProductPicker({
@@ -36,6 +54,9 @@ export function UnifiedProductPicker({
   defaultView = 'carousel',
   showLiveCartChips = true,
   compact = false,
+  twoRowCompact = false,
+  openQuickQtyForProductId = null,
+  onQuickQtyClosed,
 }: UnifiedProductPickerProps) {
   const [category, setCategory] = useState<CustomerMenuCategory>('all');
   const [viewMode, setViewMode] = useState<'carousel' | 'list'>(defaultView);
@@ -46,6 +67,7 @@ export function UnifiedProductPicker({
   const [swipeUpOffsetByGroup, setSwipeUpOffsetByGroup] = useState<Record<string, number>>({});
   const carouselRef = useRef<HTMLDivElement | null>(null);
   const [carouselProgress, setCarouselProgress] = useState(0);
+  const [canScrollCarousel, setCanScrollCarousel] = useState(false);
 
   // טוסט Undo קצר (~3.5 שניות) לאחר הוספה או ניקוי סל
   const [undoToast, setUndoToast] = useState<{ label: string; prevSnapshot: Record<number, number> } | null>(null);
@@ -73,11 +95,52 @@ export function UnifiedProductPicker({
   }, [allGroups, category]);
 
   useEffect(() => {
+    if (openQuickQtyForProductId == null) return;
+    const grp = groupByProductId.get(openQuickQtyForProductId);
+    if (grp) {
+      setQuickQtyGroupKey(grp.key);
+    }
+  }, [openQuickQtyForProductId, groupByProductId]);
+
+  const closeQuickQtySheet = useCallback(() => {
+    setQuickQtyGroupKey(null);
+    onQuickQtyClosed?.();
+  }, [onQuickQtyClosed]);
+
+  const recomputeCarouselProgress = useCallback(() => {
+    const el = carouselRef.current;
+    if (!el) return;
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    if (maxScroll <= 1) {
+      setCanScrollCarousel(false);
+      setCarouselProgress(1);
+      return;
+    }
+    setCanScrollCarousel(true);
+    const ratio = Math.min(1, Math.max(0, Math.abs(el.scrollLeft) / maxScroll));
+    setCarouselProgress(ratio);
+  }, []);
+
+  useEffect(() => {
     setCarouselProgress(0);
     if (carouselRef.current) {
       carouselRef.current.scrollLeft = 0;
     }
-  }, [category, viewMode]);
+    const rafId = window.requestAnimationFrame(() => {
+      recomputeCarouselProgress();
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [category, viewMode, visibleGroups.length, twoRowCompact, recomputeCarouselProgress]);
+
+  useEffect(() => {
+    const el = carouselRef.current;
+    if (!el || viewMode !== 'carousel' || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      recomputeCarouselProgress();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [viewMode, category, visibleGroups.length, twoRowCompact, recomputeCarouselProgress]);
 
   const triggerUndoToast = useCallback((label: string, prevSnapshot: Record<number, number>) => {
     if (undoTimerRef.current !== null) {
@@ -157,19 +220,22 @@ export function UnifiedProductPicker({
   };
 
   const handleCarouselScroll = () => {
-    const el = carouselRef.current;
-    if (!el) return;
-    const maxScroll = Math.max(1, el.scrollWidth - el.clientWidth);
-    const ratio = Math.min(1, Math.max(0, Math.abs(el.scrollLeft) / maxScroll));
-    setCarouselProgress(ratio);
+    recomputeCarouselProgress();
   };
+
+  const isAtCarouselEnd = !canScrollCarousel || carouselProgress >= 0.95;
+  const displayProgressPct = isAtCarouselEnd
+    ? 100
+    : Math.min(99, Math.max(0, Math.round(carouselProgress * 100)));
 
   const remainingProductsInCarousel = useMemo(() => {
     const total = visibleGroups.length;
-    if (total <= 2) return 0;
-    const viewed = Math.min(total, Math.max(2, Math.round(2 + carouselProgress * (total - 2))));
-    return Math.max(0, total - viewed);
-  }, [visibleGroups.length, carouselProgress]);
+    if (isAtCarouselEnd) return 0;
+    const baseVisible = twoRowCompact ? 4 : 2;
+    if (total <= baseVisible) return 0;
+    const viewed = Math.min(total, Math.max(baseVisible, Math.round(baseVisible + carouselProgress * (total - baseVisible))));
+    return Math.max(1, total - viewed);
+  }, [visibleGroups.length, carouselProgress, isAtCarouselEnd, twoRowCompact]);
 
   const selectedItems = useMemo(() => {
     return Object.entries(quantities)
@@ -201,64 +267,101 @@ export function UnifiedProductPicker({
   );
 
   return (
-    <div className="space-y-2">
-      {/* שורה 1: 4 קטגוריות בגריד שווה-רוחב (ללא חיתוך של "מארזים") */}
-      <div className="grid grid-cols-4 gap-1.5">
-        {CATEGORY_CHIPS.map((c) => (
-          <button
-            key={c.key}
-            type="button"
-            onClick={() => setCategory(c.key)}
-            className={`w-full min-w-0 h-9 px-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap truncate border transition-all ${
-              category === c.key
-                ? 'bg-[#1E242B] text-white border-[#1E242B] shadow-sm'
-                : 'bg-white text-slate-700 border-[#E8D5BE] hover:bg-[#FFF7ED]'
-            }`}
-          >
-            {c.label}
-          </button>
-        ))}
-      </div>
-
-      {/* שורה 2: מתג קרוסלה / רשימה שווה-רוחב + מונה מוצרים */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="grid grid-cols-2 gap-1 bg-white rounded-xl border border-[#E8D5BE] p-0.5 w-40 shrink-0">
+    <div className={twoRowCompact ? 'space-y-1.5' : 'space-y-2'}>
+      {twoRowCompact ? (
+        /* בר 3 (מצב מנהל דחוס): 4 קטגוריות + כפתור אייקון יחיד להחלפת תצוגה בשורה דקה אחת */
+        <div className="py-0.5 flex items-center gap-1.5">
+          <div className="grid grid-cols-4 flex-1 rounded-lg overflow-hidden border border-[#E8D5BE] bg-white h-8 divide-x divide-x-reverse divide-[#E8D5BE]">
+            {CATEGORY_CHIPS.map((c) => (
+              <button
+                key={c.key}
+                type="button"
+                onClick={() => setCategory(c.key)}
+                className={`w-full min-w-0 h-full px-1 text-[11px] whitespace-nowrap truncate transition-colors ${
+                  category === c.key
+                    ? 'bg-[#1E242B] text-white font-bold'
+                    : 'bg-white text-slate-700 font-medium hover:bg-[#FFF7ED]'
+                }`}
+              >
+                {c.label}
+              </button>
+            ))}
+          </div>
           <button
             type="button"
-            onClick={() => setViewMode('carousel')}
-            className={`w-full min-w-0 h-7 px-2 rounded-lg text-[11px] font-extrabold inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
-              viewMode === 'carousel' ? 'bg-[#C85A17] text-white' : 'text-slate-600'
-            }`}
+            onClick={() => setViewMode((m) => (m === 'carousel' ? 'list' : 'carousel'))}
+            aria-label="החלף תצוגת קרוסלה/רשימה"
+            title={viewMode === 'carousel' ? 'עבור לתצוגת רשימה' : 'עבור לתצוגת קרוסלה'}
+            className="w-8 h-8 shrink-0 rounded-lg border border-[#E8D5BE] bg-white hover:bg-[#FFF7ED] text-slate-700 flex items-center justify-center transition-colors"
           >
-            <LayoutGrid className="w-3 h-3 shrink-0" />
-            <span>קרוסלה</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('list')}
-            className={`w-full min-w-0 h-7 px-2 rounded-lg text-[11px] font-extrabold inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
-              viewMode === 'list' ? 'bg-[#C85A17] text-white' : 'text-slate-600'
-            }`}
-          >
-            <List className="w-3 h-3 shrink-0" />
-            <span>רשימה</span>
+            {viewMode === 'carousel' ? (
+              <List className="w-4 h-4" />
+            ) : (
+              <LayoutGrid className="w-4 h-4" />
+            )}
           </button>
         </div>
+      ) : (
+        <>
+          {/* שורה 1: 4 קטגוריות בגריד שווה-רוחב (ללא חיתוך של "מארזים") */}
+          <div className="grid grid-cols-4 gap-1.5">
+            {CATEGORY_CHIPS.map((c) => (
+              <button
+                key={c.key}
+                type="button"
+                onClick={() => setCategory(c.key)}
+                className={`w-full min-w-0 h-9 px-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap truncate border transition-all ${
+                  category === c.key
+                    ? 'bg-[#1E242B] text-white border-[#1E242B] shadow-sm'
+                    : 'bg-white text-slate-700 border-[#E8D5BE] hover:bg-[#FFF7ED]'
+                }`}
+              >
+                {c.label}
+              </button>
+            ))}
+          </div>
 
-        <div className="text-[11px] font-bold text-slate-500 truncate tabular-nums">
-          {!compact && viewMode === 'carousel' ? 'החלק למעלה או לחץ + · ' : ''}
-          {visibleGroups.length} מוצרים
-        </div>
-      </div>
+          {/* שורה 2: מתג קרוסלה / רשימה שווה-רוחב + מונה מוצרים */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="grid grid-cols-2 gap-1 bg-white rounded-xl border border-[#E8D5BE] p-0.5 w-40 shrink-0">
+              <button
+                type="button"
+                onClick={() => setViewMode('carousel')}
+                className={`w-full min-w-0 h-7 px-2 rounded-lg text-[11px] font-extrabold inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
+                  viewMode === 'carousel' ? 'bg-[#C85A17] text-white' : 'text-slate-600'
+                }`}
+              >
+                <LayoutGrid className="w-3 h-3 shrink-0" />
+                <span>קרוסלה</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('list')}
+                className={`w-full min-w-0 h-7 px-2 rounded-lg text-[11px] font-extrabold inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
+                  viewMode === 'list' ? 'bg-[#C85A17] text-white' : 'text-slate-600'
+                }`}
+              >
+                <List className="w-3 h-3 shrink-0" />
+                <span>רשימה</span>
+              </button>
+            </div>
+
+            <div className="text-[11px] font-bold text-slate-500 truncate tabular-nums">
+              {!compact && viewMode === 'carousel' ? 'החלק למעלה או לחץ + · ' : ''}
+              {visibleGroups.length} מוצרים
+            </div>
+          </div>
+        </>
+      )}
 
       {/* טוסט Undo קצר (~3.5 שניות) */}
       {undoToast && (
-        <div className="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-extrabold flex items-center justify-between gap-2 shadow-sm">
+        <div className="px-2.5 py-1 rounded-xl bg-slate-900 text-white text-xs font-extrabold flex items-center justify-between gap-2 shadow-sm">
           <span className="truncate">{undoToast.label}</span>
           <button
             type="button"
             onClick={handleApplyUndo}
-            className="px-2.5 py-0.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-black inline-flex items-center gap-1 shrink-0"
+            className="px-2 py-0.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-black inline-flex items-center gap-1 shrink-0"
           >
             <Undo2 className="w-3 h-3" />
             <span>בטל</span>
@@ -268,6 +371,182 @@ export function UnifiedProductPicker({
 
       {visibleGroups.length === 0 ? (
         <div className="py-8 text-center text-xs font-bold text-slate-500">אין מוצרים בקטגוריה זו.</div>
+      ) : viewMode === 'carousel' && twoRowCompact ? (
+        /* שתי קרוסלות מסונכרנות בגלילה אופקית אחת (גריד 2 שורות × עמודות קומפקטיות) */
+        <div className="space-y-1">
+          <div
+            ref={carouselRef}
+            onScroll={handleCarouselScroll}
+            className={`grid ${
+              visibleGroups.length <= 2 ? 'grid-rows-1' : 'grid-rows-2'
+            } grid-flow-col gap-1.5 auto-cols-[118px] sm:auto-cols-[126px] overflow-x-auto pb-1`}
+            style={{ scrollbarWidth: 'none' }}
+          >
+            {visibleGroups.map((g) => {
+              const activeVar = getActiveVariant(g);
+              const unitPrice = getPrice(activeVar.product);
+              const inCartQty = g.variants.reduce((s, v) => s + (quantities[v.product.id] || 0), 0);
+              const isRecentlyAdded = Boolean(recentlyAddedGroups[g.key]);
+              const liftY = swipeUpOffsetByGroup[g.key] || 0;
+
+              const triggerAddActive = () => {
+                handleDirectAdd(activeVar.product, 1, `${g.title} (${activeVar.label})`, g.key);
+              };
+
+              return (
+                <div
+                  key={g.key}
+                  style={{
+                    transform: liftY ? `translateY(-${liftY}px)` : undefined,
+                    transition: liftY ? 'none' : 'transform 180ms ease, border-color 180ms ease',
+                  }}
+                  onTouchStart={(e) => {
+                    const t = e.touches[0];
+                    swipeStartRef.current = { x: t.clientX, y: t.clientY, groupKey: g.key, cancelled: false };
+                  }}
+                  onTouchMove={(e) => {
+                    const st = swipeStartRef.current;
+                    if (!st || st.groupKey !== g.key || st.cancelled) return;
+                    const dy = st.y - e.touches[0].clientY;
+                    const dx = Math.abs(st.x - e.touches[0].clientX);
+                    if (dx > 14 && dx >= dy) {
+                      st.cancelled = true;
+                      setSwipeUpOffsetByGroup((prev) => ({ ...prev, [g.key]: 0 }));
+                      return;
+                    }
+                    if (dy > 18 && dy > dx * 1.8) {
+                      setSwipeUpOffsetByGroup((prev) => ({ ...prev, [g.key]: Math.min(44, dy * 0.6) }));
+                    }
+                  }}
+                  onTouchEnd={(e) => {
+                    const st = swipeStartRef.current;
+                    if (st && st.groupKey === g.key && !st.cancelled) {
+                      const endY = e.changedTouches[0]?.clientY ?? st.y;
+                      const endX = e.changedTouches[0]?.clientX ?? st.x;
+                      const dy = st.y - endY;
+                      const dx = Math.abs(st.x - endX);
+                      if (dy > 55 && dy > dx * 1.8) {
+                        triggerAddActive();
+                      }
+                    }
+                    setSwipeUpOffsetByGroup((prev) => ({ ...prev, [g.key]: 0 }));
+                    swipeStartRef.current = null;
+                  }}
+                  className={`rounded-xl bg-white border shadow-sm overflow-hidden flex flex-col justify-between select-none ${
+                    isRecentlyAdded
+                      ? 'border-emerald-500 ring-1 ring-emerald-300 bg-emerald-50/25'
+                      : inCartQty > 0
+                      ? 'border-emerald-400'
+                      : 'border-[#E8D5BE]'
+                  }`}
+                >
+                  {/* תמונה נקייה h-14 בלבד (ללא טקסט/אייקון ↑ וללא onClick הוספה) */}
+                  <div className="relative w-full h-14 bg-[#FFF7ED] overflow-hidden shrink-0">
+                    <img
+                      src={g.imageUrl}
+                      alt={g.title}
+                      className="w-full h-full object-cover pointer-events-none"
+                    />
+                    {inCartQty > 0 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setQuickQtyGroupKey(g.key);
+                        }}
+                        aria-label={`ערוך כמות ${g.title}`}
+                        title="לחץ לעריכת כמות"
+                        className={`absolute top-1 right-1 px-1.5 py-0.5 rounded-full text-white text-[10px] font-black leading-none shadow tabular-nums ${
+                          isRecentlyAdded ? 'bg-emerald-600' : 'bg-emerald-600/95 hover:bg-emerald-700'
+                        }`}
+                      >
+                        ×{inCartQty}
+                      </button>
+                    )}
+                  </div>
+
+                  {/* שורת שם + מחיר דקה */}
+                  <div className="px-1.5 py-1 flex items-center justify-between gap-1 min-w-0">
+                    <span className="text-[11px] font-semibold text-slate-900 truncate min-w-0">
+                      {g.title}
+                    </span>
+                    <span className="text-[11px] font-bold text-[#C85A17] tabular-nums shrink-0">
+                      {formatCompactILS(unitPrice)}
+                    </span>
+                  </div>
+
+                  {/* שורת וריאנטים צמודה אחת בתחתית: לחיצה על וריאנט בוחרת ומוסיפה +1 מיידית */}
+                  <div className="px-1 pb-1">
+                    <div className="inline-flex w-full rounded-md overflow-hidden border border-[#E8D5BE] h-7 divide-x divide-x-reverse divide-[#E8D5BE]">
+                      {g.variants.length > 1 ? (
+                        g.variants.map((v, vIdx) => {
+                          const isSel = (selectedVariantByGroup[g.key] ?? 0) === vIdx;
+                          return (
+                            <button
+                              key={v.product.id}
+                              type="button"
+                              onClick={() => {
+                                setSelectedVariantByGroup((prev) => ({ ...prev, [g.key]: vIdx }));
+                                handleDirectAdd(v.product, 1, `${g.title} (${v.label})`, g.key);
+                              }}
+                              className={`flex-1 min-w-0 h-full px-1 text-[10px] whitespace-nowrap truncate transition-colors active:scale-95 ${
+                                isRecentlyAdded && isSel
+                                  ? 'bg-emerald-600 text-white font-bold'
+                                  : isSel
+                                  ? 'bg-[#FFF7ED] text-[#9A3412] font-bold hover:bg-amber-100'
+                                  : 'bg-[#FAF6F0] text-slate-700 font-medium hover:bg-[#FFF7ED]'
+                              }`}
+                            >
+                              {compactVariantLabel(v.label)}
+                            </button>
+                          );
+                        })
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleDirectAdd(activeVar.product, 1, g.title, g.key);
+                          }}
+                          className={`w-full h-full px-1 text-[10px] font-bold whitespace-nowrap truncate transition-colors active:scale-95 ${
+                            isRecentlyAdded
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-[#FFF7ED] text-[#9A3412] hover:bg-amber-100'
+                          }`}
+                        >
+                          הוסף
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* פס התקדמות תחתון דק ומדויק ב-RTL */}
+          {visibleGroups.length > 2 && (
+            <div className="px-0.5 space-y-0.5">
+              <div className="h-1 w-full rounded-full bg-[#EFE3D2] overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-gradient-to-l from-[#C85A17] via-amber-500 to-emerald-500 transition-all duration-150"
+                  style={{
+                    width: `${isAtCarouselEnd ? 100 : Math.max(14, displayProgressPct)}%`,
+                  }}
+                />
+              </div>
+              <div className="flex items-center justify-between text-[10px] font-bold text-slate-500 tabular-nums leading-none">
+                <span>
+                  {isAtCarouselEnd
+                    ? 'סוף הקטגוריה ✓'
+                    : remainingProductsInCarousel > 0
+                    ? `עוד ${remainingProductsInCarousel} מוצרים ←`
+                    : 'המשך גלילה ←'}
+                </span>
+                <span>{displayProgressPct}%</span>
+              </div>
+            </div>
+          )}
+        </div>
       ) : viewMode === 'carousel' ? (
         <div className="space-y-1.5">
           <div
@@ -458,16 +737,18 @@ export function UnifiedProductPicker({
               <div className="h-1.5 w-full rounded-full bg-[#EFE3D2] overflow-hidden">
                 <div
                   className="h-full rounded-full bg-gradient-to-l from-[#C85A17] via-amber-500 to-emerald-500 transition-all duration-150"
-                  style={{ width: `${Math.max(18, Math.round(18 + carouselProgress * 82))}%` }}
+                  style={{ width: `${isAtCarouselEnd ? 100 : Math.max(18, displayProgressPct)}%` }}
                 />
               </div>
               <div className="flex items-center justify-between text-[10px] font-bold text-slate-500 tabular-nums">
                 <span>
-                  {remainingProductsInCarousel > 0
+                  {isAtCarouselEnd
+                    ? 'סוף הקטגוריה ✓'
+                    : remainingProductsInCarousel > 0
                     ? `עוד ${remainingProductsInCarousel} מוצרים בהמשך הקרוסלה ←`
-                    : 'סוף הקטגוריה ✓'}
+                    : 'המשך גלילה ←'}
                 </span>
-                <span>{Math.round(carouselProgress * 100)}%</span>
+                <span>{displayProgressPct}%</span>
               </div>
             </div>
           )}
@@ -597,7 +878,7 @@ export function UnifiedProductPicker({
       {/* חלונית הוספה מהירה לכמויות (QuickQtySheet) */}
       <BottomSheet
         open={Boolean(activeQuickQtyGroup)}
-        onClose={() => setQuickQtyGroupKey(null)}
+        onClose={closeQuickQtySheet}
         title={activeQuickQtyGroup ? `בחירת כמות — ${activeQuickQtyGroup.title}` : ''}
         subtitle={activeQuickQtyGroup?.subtitle}
         maxWidthClass="md:max-w-md"
@@ -692,7 +973,7 @@ export function UnifiedProductPicker({
 
               <button
                 type="button"
-                onClick={() => setQuickQtyGroupKey(null)}
+                onClick={closeQuickQtySheet}
                 className="w-full py-3 rounded-2xl bg-[#1E242B] hover:bg-slate-800 text-white text-sm font-black"
               >
                 אישור
