@@ -29,7 +29,8 @@ import { FridaySelector } from '../components/FridaySelector';
 import { OrderCard } from '../components/OrderCard';
 import { BottomSheet } from '../components/BottomSheet';
 import { QuickPaymentSheet, type QuickPaymentConfirmOptions } from '../components/QuickPaymentSheet';
-import { UnifiedOrderFlow } from '../components/UnifiedOrderFlow';
+import { QuickAdminOrderModal } from '../components/QuickAdminOrderModal';
+import { resolveOrderPaymentDisplay } from '../lib/orderPaymentDisplay';
 import { BundleOrdersModal, type OrderBundleGroup } from '../components/BundleOrdersModal';
 import { ReportExportBar } from '../components/ReportExportBar';
 import { IconTooltipButton } from '../components/ui/IconTooltipButton';
@@ -1790,40 +1791,13 @@ export function CustomerOrdersPage() {
                       >
                         {!isInactive && o.order_type !== 'charity' && (() => {
                           const pendingTx = pendingTxByOrderId.get(o.id) || null;
-                          const isFutureUnpaid = cov.kind === 'future_unpaid';
-                          const isFuturePartial = cov.kind === 'future_partial';
-                          const ordPaid =
-                            cov.kind === 'paid' || cov.kind === 'covered_by_ledger'
-                              ? effTotal
-                              : Math.round(Math.min(effTotal, cov.effectivePaidAmount) * 100) / 100;
-                          const dotCls =
-                            effTotal > 0 && ordPaid >= effTotal - 0.01
-                              ? 'bg-emerald-500'
-                              : pendingTx
-                              ? 'bg-sky-500 ring-2 ring-sky-200'
-                              : isFuturePartial
-                              ? 'bg-amber-400 ring-2 ring-sky-200'
-                              : isFutureUnpaid
-                              ? 'bg-slate-400'
-                              : ordPaid > 0.01
-                              ? 'bg-amber-500'
-                              : cov.isCollectibleUnpaid
-                              ? 'bg-red-500'
-                              : 'bg-stone-300';
-                          const statusLbl =
-                            effTotal > 0 && ordPaid >= effTotal - 0.01
-                              ? cov.kind === 'covered_by_ledger'
-                                ? cov.label || 'מכוסה בכרטסת (שולם מלא)'
-                                : 'שולם מלא'
-                              : pendingTx
-                              ? `ממתין לאישור תשלום (${formatILS(pendingTx.amount)})`
-                              : isFuturePartial || isFutureUnpaid
-                              ? cov.label
-                              : ordPaid > 0.01
-                              ? 'שולם חלקית'
-                              : cov.kind === 'in_ledger_payer'
-                              ? `בכרטסת (${cov.payerLabel || 'משלם מרוכז'})`
-                              : 'לא שולם';
+                          const payDisp = resolveOrderPaymentDisplay({
+                            order: o,
+                            transactions: allTransactions,
+                            coverage: cov,
+                            effectiveTotalOverride: effTotal,
+                            pendingTx,
+                          });
                           const linkedMethods = Array.from(
                             new Set(
                               allTransactions
@@ -1836,36 +1810,32 @@ export function CustomerOrdersPage() {
                                 .map((t) => PAYMENT_METHOD_LABELS[t.payment_method] || t.payment_method)
                             )
                           );
+                          const methodsForPopup =
+                            linkedMethods.length > 0
+                              ? linkedMethods
+                              : payDisp.methodLabel
+                              ? [payDisp.methodLabel]
+                              : [];
                           return (
                             <div className="inline-flex items-center gap-1 shrink-0">
-                              {!pendingTx && (isFutureUnpaid || isFuturePartial) && (
-                                <span
-                                  className={`px-1.5 py-0.5 rounded-md border text-[10px] font-extrabold whitespace-nowrap ${
-                                    isFuturePartial
-                                      ? 'bg-amber-50 border-sky-200 text-amber-900'
-                                      : 'bg-slate-100 border-slate-200 text-slate-600'
-                                  }`}
-                                >
-                                  {cov.label}
-                                </span>
-                              )}
                               <button
                                 type="button"
                                 onClick={() =>
                                   setPaymentDotInfo({
                                     title: `${formatOrderCode(o.id)} · ${o.recipient_name}`,
-                                    statusLabel: statusLbl,
-                                    dotCls,
-                                    paid: ordPaid,
+                                    statusLabel: payDisp.fullLabel,
+                                    dotCls: payDisp.dotCls,
+                                    paid: payDisp.paidAmount,
                                     billed: effTotal,
-                                    methods: linkedMethods,
+                                    methods: methodsForPopup,
                                   })
                                 }
-                                title={`${statusLbl} — לחץ לפרטי תשלום`}
-                                aria-label={`סטטוס תשלום: ${statusLbl}`}
-                                className="p-1 rounded-full hover:bg-black/5 transition-colors shrink-0"
+                                title={`${payDisp.fullLabel} — לחץ לפרטי תשלום`}
+                                aria-label={`סטטוס תשלום: ${payDisp.fullLabel}`}
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-extrabold whitespace-nowrap transition-opacity hover:opacity-90 shrink-0 ${payDisp.badgeCls}`}
                               >
-                                <span className={`block w-2.5 h-2.5 rounded-full ${dotCls}`} />
+                                <span className={`block w-2 h-2 rounded-full shrink-0 ${payDisp.dotCls}`} />
+                                <span>{payDisp.fullLabel}</span>
                               </button>
                             </div>
                           );
@@ -2879,7 +2849,7 @@ export function CustomerOrdersPage() {
         </>
       )}
 
-      <UnifiedOrderFlow
+      <QuickAdminOrderModal
         open={quickAdminOpen}
         onClose={() => {
           setQuickAdminOpen(false);
@@ -2888,17 +2858,14 @@ export function CustomerOrdersPage() {
           setUnifiedFlowDuplicate(null);
           setUnifiedFlowMode('create');
         }}
-        mode={unifiedFlowMode}
-        role="manager"
-        initialOrder={unifiedFlowOrder}
-        duplicateFromOrder={unifiedFlowDuplicate}
+        editOrder={unifiedFlowMode === 'edit' ? unifiedFlowOrder : null}
+        duplicateFromOrder={unifiedFlowMode === 'create' ? unifiedFlowDuplicate : null}
         initialOrderType={unifiedFlowOrderType}
         initialCustomer={quickAdminPresetCustomer}
-        initialFridayDate={fridayDate || getActiveWeekRange().fridayDate}
-        onOrderSaved={(savedId) => {
+        onOrderSaved={() => {
           void loadData();
-          if (unifiedFlowMode === 'edit' && savedId) {
-            showToast(`הזמנה #${savedId} עודכנה בהצלחה`);
+          if (unifiedFlowMode === 'edit' && unifiedFlowOrder?.id) {
+            showToast(`הזמנה #${unifiedFlowOrder.id} עודכנה בהצלחה`);
           }
         }}
       />

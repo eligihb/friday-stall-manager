@@ -448,7 +448,7 @@ export function ProductsCatalog() {
     try {
       const custVal = Math.max(0, Number(form.customer_price) || 0);
       const preVal =
-        form.preorder_price.trim() !== ''
+        form.has_separate_preorder && form.preorder_price.trim() !== ''
           ? Math.max(0, Number(form.preorder_price) || 0)
           : custVal;
       const costVal = Math.max(0, Number(form.cost_price) || 0);

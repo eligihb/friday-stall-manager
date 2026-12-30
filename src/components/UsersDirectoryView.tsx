@@ -42,7 +42,7 @@ import { deduplicateTransactionsDefensive } from '../lib/dedupTransactions';
 import { OrderPaymentReconcileModal } from './OrderPaymentReconcileModal';
 import { filterUsersByNameOrPhone } from '../lib/whatsappParser';
 import { BottomSheet } from './BottomSheet';
-import { UnifiedOrderFlow } from './UnifiedOrderFlow';
+import { QuickAdminOrderModal } from './QuickAdminOrderModal';
 import { PaymentProofUpload, PaymentProofViewerButton, isDigitalPaymentMethod } from './PaymentProofUpload';
 import { AdvanceOpeningCreditModal, RefundTransactionModal } from './LedgerCreditRefundModals';
 import { DeletionAuditLogModal, LedgerDeleteConfirmModal } from './LedgerDeleteConfirmModal';
@@ -2932,12 +2932,10 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
         </BottomSheet>
 
         {/* מודאל עריכה מלאה של הזמנה מתיק ספק/לקוח */}
-        <UnifiedOrderFlow
+        <QuickAdminOrderModal
           open={Boolean(fullEditOrder)}
           onClose={() => setFullEditOrder(null)}
-          mode="edit"
-          role="manager"
-          initialOrder={fullEditOrder}
+          editOrder={fullEditOrder}
           onOrderSaved={() => {
             setFullEditOrder(null);
             void Promise.all([loadData(), loadSelectedProfile(selectedUser.id)]);
@@ -2982,11 +2980,9 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
         />
 
         {/* מודאל הזמנה חדשה */}
-        <UnifiedOrderFlow
+        <QuickAdminOrderModal
           open={quickOrderOpen}
           onClose={() => setQuickOrderOpen(false)}
-          mode="create"
-          role="manager"
           initialCustomer={selectedUser}
           onOrderSaved={() => {
             setQuickOrderOpen(false);

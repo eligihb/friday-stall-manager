@@ -27,7 +27,7 @@ import { loadFridayCashRegister } from '../lib/cashRegisterStore';
 import { useFriday } from '../context/FridayContext';
 import { useAuth } from '../context/AuthContext';
 import { FridaySelector } from '../components/FridaySelector';
-import { UnifiedOrderFlow } from '../components/UnifiedOrderFlow';
+import { QuickAdminOrderModal } from '../components/QuickAdminOrderModal';
 import { WhatsAppShareModal } from '../components/WhatsAppShareModal';
 import type { AdminTab } from '../components/Layout';
 import type { AdminProduct, Order, Transaction } from '../types';
@@ -517,11 +517,9 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
         </div>
       )}
 
-      <UnifiedOrderFlow
+      <QuickAdminOrderModal
         open={newOrderOpen}
         onClose={() => setNewOrderOpen(false)}
-        mode="create"
-        role="manager"
         onOrderSaved={() => void loadData()}
       />
 

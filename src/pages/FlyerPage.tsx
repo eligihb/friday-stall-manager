@@ -10,7 +10,7 @@ import { WhatsAppShareModal } from '../components/WhatsAppShareModal';
 import type { AdminProduct, BusinessSettings } from '../types';
 
 export function FlyerPage() {
-  const { fridayDate } = useFriday();
+  const { fridayDate, refreshTick } = useFriday();
   const [products, setProducts] = useState<AdminProduct[]>([]);
   const [settings, setSettings] = useState<BusinessSettings | undefined>(undefined);
   const [storefrontCfg, setStorefrontCfg] = useState(() => loadStorefrontConfig());
@@ -18,15 +18,27 @@ export function FlyerPage() {
   const [shareModalOpen, setShareModalOpen] = useState(false);
 
   useEffect(() => {
-    setStorefrontCfg(loadStorefrontConfig());
-    Promise.all([
-      apiFetch<{ products: AdminProduct[] }>('/api/products'),
-      apiFetch<{ settings: BusinessSettings }>('/api/settings'),
-    ]).then(([pRes, sRes]) => {
-      setProducts(pRes.products || []);
-      setSettings(sRes.settings);
-    });
-  }, []);
+    let active = true;
+    const loadLiveCatalog = () => {
+      setStorefrontCfg(loadStorefrontConfig());
+      Promise.all([
+        apiFetch<{ products: AdminProduct[] }>('/api/products'),
+        apiFetch<{ settings: BusinessSettings }>('/api/settings'),
+      ])
+        .then(([pRes, sRes]) => {
+          if (!active) return;
+          setProducts(pRes.products || []);
+          setSettings(sRes.settings);
+        })
+        .catch(() => {});
+    };
+    loadLiveCatalog();
+    window.addEventListener('fsm-cloud-data-updated', loadLiveCatalog);
+    return () => {
+      active = false;
+      window.removeEventListener('fsm-cloud-data-updated', loadLiveCatalog);
+    };
+  }, [refreshTick]);
 
   const visibleProducts = useMemo(
     () =>
@@ -127,7 +139,7 @@ export function FlyerPage() {
           </div>
 
           <div className="text-center text-[11px] font-extrabold text-[#6D280B] pt-1">
-            מחירי מכירה מוקדמת תקפים להזמנות עד יום חמישי בשעה 24:00
+            מחירי מכירה מוקדמת תקפים להזמנות עד יום חמישי 23:59 (שעון ישראל)
           </div>
         </div>
       </div>

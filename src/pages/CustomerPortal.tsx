@@ -27,7 +27,8 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { computeUserLedger, getOrderPaymentSummary } from '../lib/accountingEngine';
+import { computeUserLedger } from '../lib/accountingEngine';
+import { resolveOrderPaymentDisplay } from '../lib/orderPaymentDisplay';
 import { resolveCustomerOrderStatusDisplay } from '../lib/orderProgress';
 import { apiFetch } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
@@ -458,44 +459,46 @@ export function CustomerPortal({
 
   const getOrderPaymentBadge = (o: Order) => {
     const txInfo = txByOrderId.get(o.id);
-    const paySum = getOrderPaymentSummary(o, transactions);
-    const approvedPaid = paySum.paidAmount;
-    const total = paySum.orderTotal;
-    if (paySum.status === 'paid') {
+    const disp = resolveOrderPaymentDisplay({
+      order: o,
+      transactions,
+      pendingTx: txInfo?.pendingTx || null,
+    });
+    if (disp.statusKind === 'paid') {
       return {
         state: 'paid' as const,
-        label: 'שולם',
-        dotCls: 'bg-emerald-500',
-        pillCls: 'bg-emerald-50 text-emerald-800 border-emerald-200',
-        paid: total,
-        pendingTx: txInfo?.pendingTx || null,
+        label: disp.fullLabel,
+        dotCls: disp.dotCls,
+        pillCls: disp.badgeCls,
+        paid: disp.paidAmount,
+        pendingTx: disp.pendingTx,
       };
     }
-    if (txInfo?.pendingTx) {
+    if (disp.statusKind === 'pending_approval') {
       return {
         state: 'pending' as const,
-        label: 'ממתין לאישור תשלום',
-        dotCls: 'bg-sky-500',
-        pillCls: 'bg-sky-50 text-sky-900 border-sky-300',
-        paid: approvedPaid,
-        pendingTx: txInfo.pendingTx,
+        label: disp.methodLabel ? `ממתין לאישור תשלום · ${disp.methodLabel}` : 'ממתין לאישור תשלום',
+        dotCls: disp.dotCls,
+        pillCls: disp.badgeCls,
+        paid: disp.paidAmount,
+        pendingTx: disp.pendingTx,
       };
     }
-    if (paySum.status === 'partial') {
+    if (disp.statusKind === 'partial') {
       return {
         state: 'partial' as const,
-        label: 'שולם חלקית',
-        dotCls: 'bg-amber-500',
-        pillCls: 'bg-amber-50 text-amber-900 border-amber-300',
-        paid: approvedPaid,
+        label: disp.fullLabel,
+        dotCls: disp.dotCls,
+        pillCls: disp.badgeCls,
+        paid: disp.paidAmount,
         pendingTx: null,
       };
     }
     return {
       state: 'unpaid' as const,
-      label: 'לא שולם',
-      dotCls: 'bg-stone-300',
-      pillCls: 'bg-stone-100 text-stone-700 border-stone-200',
+      label: disp.fullLabel,
+      dotCls: disp.dotCls,
+      pillCls: disp.badgeCls,
       paid: 0,
       pendingTx: null,
     };
@@ -1405,6 +1408,14 @@ export function CustomerPortal({
                                 </span>
                               );
                             }
+                            if (o.status === 'ready') {
+                              return (
+                                <span className="px-2.5 py-0.5 rounded-full bg-purple-600 text-white text-[11px] font-extrabold inline-flex items-center gap-1 shadow-xs">
+                                  <CheckCircle2 className="w-3 h-3 shrink-0" />
+                                  <span>{stDisp.label}</span>
+                                </span>
+                              );
+                            }
                             return (
                               <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-800 text-[11px] font-extrabold">
                                 {stDisp.label}
@@ -1562,7 +1573,13 @@ export function CustomerPortal({
                           <span className="px-2 py-0.5 rounded-full bg-[#FAF6F0] border border-[#E8D5BE] text-[10.5px] font-bold text-slate-600">
                             שישי {formatDDMM(o.friday_date)}
                           </span>
-                          <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[10.5px] font-extrabold">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10.5px] font-extrabold ${
+                              o.status === 'ready'
+                                ? 'bg-purple-600 text-white shadow-xs'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
                             {statusDisplay.label}
                           </span>
                         </div>

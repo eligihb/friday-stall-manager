@@ -204,7 +204,7 @@ export function formatClassicMenuWhatsAppText(
   }
 
   lines.push('━━━━━━━━━━━━━━━━━━');
-  lines.push('מחירי הזמנה מוקדמת תקפים עד חמישי ב-24:00.');
+  lines.push('מחירי הזמנה מוקדמת תקפים עד יום חמישי 23:59 (שעון ישראל).');
   if (opts?.menuUrl) {
     lines.push('');
     lines.push('להזמנה מהירה אונליין:');

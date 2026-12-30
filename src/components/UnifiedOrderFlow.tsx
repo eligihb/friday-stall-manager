@@ -3108,10 +3108,16 @@ export function UnifiedOrderFlow({
 
                         {(() => {
                           const pv = hasPackOption && primaryPackEntry ? primaryPackEntry.v : null;
+                          const altSizeVar =
+                            !pv && g.variants.length > 1
+                              ? g.variants.find((v) => v.product.id !== baseVar.product.id) || null
+                              : null;
                           const pkPrice = pv ? getProductUnitPrice(pv.product) : 0;
+                          const altSizePrice = altSizeVar ? getProductUnitPrice(altSizeVar.product) : 0;
                           const isTray = Boolean(
                             pv && (pv.isTray || pv.product.sale_format === 'tray' || /מגש/.test(pv.product.name))
                           );
+                          const isHilbeCard = g.key === 'group_hilbe';
                           const packSubLine = pv
                             ? pv.unitsPerPack > 1
                               ? `${pv.unitsPerPack} יח' · ${formatCompactILS(pkPrice)}`
@@ -3120,7 +3126,7 @@ export function UnifiedOrderFlow({
 
                           return (
                             <div className="flex items-stretch justify-between gap-1.5 pt-1.5 border-t border-[#F3E9DC]/70">
-                              {/* ימין: בחר יחידה */}
+                              {/* ימין: בחר יחידה / גודל רגיל (250 ג' בחילבה) */}
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -3128,21 +3134,25 @@ export function UnifiedOrderFlow({
                                   e.preventDefault();
                                   triggerQuickAddVariant(g, baseVar, e.currentTarget);
                                 }}
-                                aria-label={`בחר יחידה ${g.title}`}
+                                aria-label={
+                                  isHilbeCard
+                                    ? `בחר ${baseVar.label} ${g.title}`
+                                    : `בחר יחידה ${g.title}`
+                                }
                                 className="flex-1 min-w-0 min-h-[48px] px-2 py-1 rounded-xl bg-white hover:bg-[#FFF7ED] border border-[#E8D5BE] text-slate-900 flex flex-col items-center justify-center leading-tight active:scale-[0.98] shadow-2xs transition-transform"
                               >
                                 <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-[#9A3412] whitespace-nowrap">
                                   <FileText className="w-3.5 h-3.5 shrink-0" />
-                                  <span>בחר יחידה</span>
+                                  <span>{isHilbeCard ? baseVar.label : 'בחר יחידה'}</span>
                                 </span>
                                 <span className="text-xs font-black text-slate-900 tabular-nums">
                                   {formatCompactILS(unitPrice)}
                                 </span>
                               </button>
 
-                              {/* אמצע: בחר מארז/מגש (או ריק למוצר ללא מארז) */}
+                              {/* אמצע: בחר מארז/מגש או חילבה גדול 500 ג' (או ריק למוצר ללא וריאנט שני) */}
                               <div className="flex-1 min-w-0">
-                                {pv && (
+                                {pv ? (
                                   <button
                                     type="button"
                                     aria-label={isTray ? `בחר מגש ${g.title}` : `בחר מארז ${g.title}`}
@@ -3161,7 +3171,25 @@ export function UnifiedOrderFlow({
                                       {packSubLine}
                                     </span>
                                   </button>
-                                )}
+                                ) : altSizeVar ? (
+                                  <button
+                                    type="button"
+                                    aria-label={`בחר ${isHilbeCard ? "חילבה גדול 500 ג'" : altSizeVar.label}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      e.preventDefault();
+                                      triggerQuickAddVariant(g, altSizeVar, e.currentTarget);
+                                    }}
+                                    className="w-full h-full min-h-[48px] px-1.5 py-1 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white flex flex-col items-center justify-center leading-tight shadow-sm active:scale-[0.98] transition-transform"
+                                  >
+                                    <span className="text-[10.5px] font-extrabold whitespace-nowrap truncate max-w-full">
+                                      {isHilbeCard ? "גדול 500 ג'" : altSizeVar.label}
+                                    </span>
+                                    <span className="text-[11px] font-black tabular-nums truncate max-w-full">
+                                      {formatCompactILS(altSizePrice)}
+                                    </span>
+                                  </button>
+                                ) : null}
                               </div>
 
                               {/* שמאל (קבוע בכל המוצרים): סוג כמות עם אייקון Pencil */}
