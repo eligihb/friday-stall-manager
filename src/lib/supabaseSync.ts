@@ -1174,8 +1174,13 @@ export async function ensureInitialCloudHydration(forceFresh = false): Promise<b
   }
 }
 
+let silentPullDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let lastVisibilityFocusTriggerAt = 0;
+let visibilityFocusListenersCount = 0;
+let visibilityFocusDetachFn: (() => void) | null = null;
+
 /**
- * רענון שקט מהענן בחזרה ללשונית/אפליקציה (visibilitychange / focus) עם Cooldown של 6 שניות למניעת עומס.
+ * רענון שקט מהענן בחזרה ללשונית/אפליקציה (visibilitychange / focus) עם Cooldown של 6 שניות ו-inFlight guard.
  */
 export async function pullLatestCloudStateSilently(): Promise<boolean> {
   // מניעת דריסת שינוי מקומי שעדיין בתור לדחיפה לענן (debounce / pending push)
@@ -1187,6 +1192,7 @@ export async function pullLatestCloudStateSilently(): Promise<boolean> {
   lastSilentPullAt = now;
 
   isSyncInProgress = true;
+  let shouldReschedulePush = false;
   try {
     const row = await fetchRemoteStallSyncRow();
     const remotePayload = row?.data || null;
@@ -1201,16 +1207,91 @@ export async function pullLatestCloudStateSilently(): Promise<boolean> {
       lastSyncedAt: new Date().toISOString(),
       lastError: null,
     });
-    isSyncInProgress = false;
     if (pendingPushAfterSync) {
       pendingPushAfterSync = false;
-      scheduleCloudPush(true);
+      shouldReschedulePush = true;
     }
     return true;
   } catch {
-    isSyncInProgress = false;
     return false;
+  } finally {
+    isSyncInProgress = false;
+    if (shouldReschedulePush) {
+      scheduleCloudPush(true);
+    }
   }
+}
+
+/**
+ * טריגר יחיד מבוקר (debounce/throttle של 2.5 שניות + הגנת inFlight) לרענון שקט מהענן.
+ */
+export function requestSilentCloudPull(): void {
+  if (typeof window === 'undefined') return;
+  if (isSyncInProgress || circuitBreakerTripped || pushTimeoutId !== null || pendingPushAfterSync) {
+    return;
+  }
+  const now = Date.now();
+  if (now - lastVisibilityFocusTriggerAt < 2500) return;
+  lastVisibilityFocusTriggerAt = now;
+
+  if (silentPullDebounceTimer !== null) {
+    clearTimeout(silentPullDebounceTimer);
+  }
+  silentPullDebounceTimer = setTimeout(() => {
+    silentPullDebounceTimer = null;
+    if (document.visibilityState === 'visible') {
+      void pullLatestCloudStateSilently();
+    }
+  }, 350);
+}
+
+/**
+ * רישום מאזיני visibilitychange / focus / pagehide פעם אחת בלבד ברמת המודול (ללא כפילות בין FridayContext ל-Layout).
+ */
+export function ensureVisibilityFocusSyncListeners(): () => void {
+  if (typeof window === 'undefined') return () => {};
+  visibilityFocusListenersCount += 1;
+
+  if (visibilityFocusListenersCount === 1) {
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingCloudPush();
+      } else if (document.visibilityState === 'visible') {
+        requestSilentCloudPull();
+      }
+    };
+    const onPageHide = () => {
+      flushPendingCloudPush();
+    };
+    const onFocus = () => {
+      requestSilentCloudPull();
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('focus', onFocus);
+
+    visibilityFocusDetachFn = () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('focus', onFocus);
+      if (silentPullDebounceTimer !== null) {
+        clearTimeout(silentPullDebounceTimer);
+        silentPullDebounceTimer = null;
+      }
+    };
+  }
+
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    visibilityFocusListenersCount = Math.max(0, visibilityFocusListenersCount - 1);
+    if (visibilityFocusListenersCount === 0 && visibilityFocusDetachFn) {
+      visibilityFocusDetachFn();
+      visibilityFocusDetachFn = null;
+    }
+  };
 }
 
 /** דחיפה מיידית (flush) של שינויים ממתינים לפני מעבר אפליקציה / נעילת מסך */
@@ -1230,30 +1311,14 @@ export function flushPendingCloudPush(): void {
 /**
  * סנכרון חי בין מכשירים:
  * - Supabase Realtime subscription על stall_sync
- * - משיכה מהירה בחזרה לאפליקציה (visibilitychange / focus)
+ * - משיכה מהירה בחזרה לאפליקציה דרך מאזין יחיד מאוחד (visibilitychange / focus)
  * - דחיפה מיידית (flush) בנעילת מסך / pagehide
  * - פולינג קל כל 15 שניות כשהמסך פעיל בלבד
  */
 export function startLiveCloudSync(): () => void {
   if (typeof window === 'undefined') return () => {};
 
-  const onVisibility = () => {
-    if (document.visibilityState === 'hidden') {
-      flushPendingCloudPush();
-    } else if (document.visibilityState === 'visible') {
-      void pullLatestCloudStateSilently();
-    }
-  };
-  const onPageHide = () => {
-    flushPendingCloudPush();
-  };
-  const onFocus = () => {
-    void pullLatestCloudStateSilently();
-  };
-
-  document.addEventListener('visibilitychange', onVisibility);
-  window.addEventListener('pagehide', onPageHide);
-  window.addEventListener('focus', onFocus);
+  const detachVisibility = ensureVisibilityFocusSyncListeners();
 
   const pollId = window.setInterval(() => {
     if (document.visibilityState === 'visible') {
@@ -1293,9 +1358,7 @@ export function startLiveCloudSync(): () => void {
   }
 
   return () => {
-    document.removeEventListener('visibilitychange', onVisibility);
-    window.removeEventListener('pagehide', onPageHide);
-    window.removeEventListener('focus', onFocus);
+    detachVisibility();
     window.clearInterval(pollId);
     if (realtimeClient && realtimeChannel) {
       try {

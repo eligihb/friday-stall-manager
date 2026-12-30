@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react';
 import { getActiveWeekRange, type ActiveWeekRange } from '../lib/format';
 import {
-  pullLatestCloudStateSilently,
+  ensureVisibilityFocusSyncListeners,
   subscribeCloudDataUpdated,
   syncWithCloudOnStartupOrPoll,
 } from '../lib/supabaseSync';
@@ -39,17 +39,8 @@ export function FridayProvider({ children }: { children: React.ReactNode }) {
       setRefreshTick((t) => t + 1);
     });
 
-    // רענון שקט מהענן בחזרה ללשונית/אפליקציה (מוגן ב-Cooldown של 6 שניות)
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        void pullLatestCloudStateSilently();
-      }
-    };
-    const onWindowFocus = () => {
-      void pullLatestCloudStateSilently();
-    };
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    window.addEventListener('focus', onWindowFocus);
+    // רענון שקט מהענן בחזרה ללשונית/אפליקציה דרך מאזין יחיד מאוחד (ללא כפילות עם Layout)
+    const detachVisibility = ensureVisibilityFocusSyncListeners();
 
     // בדיקה תקופתית למעבר אוטומטי לשבוע חדש במוצאי שבת 21:00
     const timer = window.setInterval(() => {
@@ -65,8 +56,7 @@ export function FridayProvider({ children }: { children: React.ReactNode }) {
 
     return () => {
       unsubscribe();
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      window.removeEventListener('focus', onWindowFocus);
+      detachVisibility();
       window.clearInterval(timer);
     };
   }, []);

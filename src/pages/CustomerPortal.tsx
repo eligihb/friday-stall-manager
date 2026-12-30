@@ -1004,6 +1004,9 @@ export function CustomerPortal({
           </div>
         </div>
       </header>
+      <div className="bg-[#FAF6F0] border-b border-[#EFE4D6] px-3 py-1 text-center text-[11px] font-bold text-stone-500 select-none pointer-events-none">
+        {APP_BRAND_NAME} · {APP_VERSION}
+      </div>
 
       {/* טוסט קצר */}
       {toastMsg && (
@@ -1666,7 +1669,7 @@ export function CustomerPortal({
         )}
 
         {/* כפתור קטן ושקט בתחתית הפורטל ליציאה / החלפת לקוח (מנקה רק סשן אורח במכשיר, לא מוחק הזמנות מה-DB) */}
-        <div className="pt-4 pb-2 text-center space-y-1">
+        <div className="pt-4 pb-2 text-center">
           <button
             type="button"
             onClick={handlePortalLogout}
@@ -1674,9 +1677,6 @@ export function CustomerPortal({
           >
             התנתק / החלף לקוח
           </button>
-          <div className="text-[11px] font-bold text-stone-400 select-none">
-            {APP_BRAND_NAME} · {APP_VERSION}
-          </div>
         </div>
       </main>
 

@@ -575,8 +575,12 @@ export function UnifiedOrderFlow({
     cancelMessage?: string;
     sentChannel?: 'whatsapp' | 'direct';
     contactPhone?: string;
+    whatsappPopupBlocked?: boolean;
   } | null>(null);
   const [cancellingOrder, setCancellingOrder] = useState(false);
+  const stepRef = useRef<UnifiedOrderStep>(step);
+  stepRef.current = step;
+  const catalogLoadInFlightRef = useRef(false);
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -764,6 +768,8 @@ export function UnifiedOrderFlow({
 
   const loadCatalog = useCallback(
     async (silent = false) => {
+      if (silent && catalogLoadInFlightRef.current) return;
+      catalogLoadInFlightRef.current = true;
       const reqId = ++catalogReqIdRef.current;
       if (!silent && productsCountRef.current === 0) {
         setLoading(true);
@@ -902,6 +908,7 @@ export function UnifiedOrderFlow({
           setError(msg);
         }
       } finally {
+        catalogLoadInFlightRef.current = false;
         if (reqId === catalogReqIdRef.current) {
           setLoading(false);
         }
@@ -930,6 +937,8 @@ export function UnifiedOrderFlow({
   useEffect(() => {
     if (!open) return;
     const onCloudUpdated = () => {
+      // מונע הרצת loadCatalog(true) כפולה או מיותרת בזמן שהאשף בשלב 5 (הושלם)
+      if (stepRef.current === 5 || catalogLoadInFlightRef.current) return;
       void loadCatalog(true);
     };
     window.addEventListener('fsm-cloud-data-updated', onCloudUpdated);
@@ -1410,6 +1419,18 @@ export function UnifiedOrderFlow({
       return;
     }
 
+    // פתיחה סינכרונית של חלון ריק בתוך ה-user gesture (לפני ה-await) כדי לצמצם חסימת popup ב-Brave
+    const shouldOpenWa =
+      openWhatsAppNow && normalizedRole === 'customer' && effectiveChannel !== 'direct';
+    let waWin: Window | null = null;
+    if (shouldOpenWa) {
+      try {
+        waWin = window.open('', '_blank');
+      } catch {
+        waWin = null;
+      }
+    }
+
     setSaving(true);
     setError('');
     try {
@@ -1773,24 +1794,47 @@ export function UnifiedOrderFlow({
           ? buildSellerOrderWhatsAppUrl(bizSettings, waText)
           : null;
 
-      if (openWhatsAppNow && normalizedRole === 'customer') {
+      let waPopupBlocked = false;
+      if (shouldOpenWa) {
         if (!waUrl) {
+          if (waWin && !waWin.closed) {
+            try {
+              waWin.close();
+            } catch {
+              // ignore
+            }
+          }
           setError(SELLER_WHATSAPP_MISSING_ERROR);
         } else {
-          // שמירה סינכרונית של whatsapp_sent_at לפני פתיחת וואטסאפ כדי שלא יאבד במעבר אפליקציה במובייל
+          // תיעוד whatsapp_sent_at ברקע (ללא await חוסם לפני ניווט החלון)
           if (savedOrderId) {
             if (!isGuestCustomerFlow && currentUser) {
-              await apiFetch(`/api/orders/${savedOrderId}/whatsapp-sent`, {
+              void apiFetch(`/api/orders/${savedOrderId}/whatsapp-sent`, {
                 method: 'POST',
               }).catch(() => {});
             } else {
-              await apiFetch(`/api/public/orders/${savedOrderId}/whatsapp-sent`, {
+              void apiFetch(`/api/public/orders/${savedOrderId}/whatsapp-sent`, {
                 method: 'POST',
                 body: JSON.stringify({ customer_id: savedGuestCustomerId || undefined }),
               }).catch(() => {});
             }
           }
-          window.open(waUrl, '_blank', 'noopener,noreferrer');
+          if (waWin && !waWin.closed) {
+            try {
+              waWin.opener = null;
+              waWin.location.href = waUrl;
+            } catch {
+              waPopupBlocked = true;
+            }
+          } else {
+            waPopupBlocked = true;
+          }
+        }
+      } else if (waWin && !waWin.closed) {
+        try {
+          waWin.close();
+        } catch {
+          // ignore
         }
       }
 
@@ -1814,9 +1858,17 @@ export function UnifiedOrderFlow({
         status: mode === 'edit' ? initialOrder?.status || 'pending' : 'pending',
         sentChannel: effectiveChannel,
         contactPhone: resolvedPhoneForMsg,
+        whatsappPopupBlocked: waPopupBlocked,
       });
       setStep(5);
     } catch (err) {
+      if (waWin && !waWin.closed) {
+        try {
+          waWin.close();
+        } catch {
+          // ignore
+        }
+      }
       setError(err instanceof Error ? err.message : 'שגיאה בשמירת ההזמנה');
     } finally {
       setSaving(false);
@@ -2182,6 +2234,9 @@ export function UnifiedOrderFlow({
             })}
           </nav>
         </header>
+        <div className="shrink-0 bg-[#FAF6F0] border-b border-[#EFE4D6] px-3 py-1 text-center text-[11px] font-bold text-stone-500 select-none pointer-events-none">
+          {APP_BRAND_NAME} · {APP_VERSION}
+        </div>
 
         {/* ================= גוף המסך ================= */}
         <main
@@ -3901,16 +3956,38 @@ export function UnifiedOrderFlow({
                 <div className="flex flex-col gap-2">
                   {normalizedRole === 'customer' && completedReceipt.sentChannel !== 'direct' && (
                     completedReceipt.whatsappUrl ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          window.open(completedReceipt.whatsappUrl, '_blank', 'noopener,noreferrer')
-                        }
-                        className="h-11 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-white text-xs font-black inline-flex items-center justify-center gap-1.5"
-                      >
-                        <MessageCircle className="w-4 h-4" />
-                        <span>פתח וואטסאפ שוב</span>
-                      </button>
+                      <>
+                        {completedReceipt.whatsappPopupBlocked && (
+                          <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-extrabold leading-relaxed">
+                            הדפדפן חסם פתיחה אוטומטית של וואטסאפ — לחץ על &quot;פתח וואטסאפ שוב&quot; למטה להשלמת השליחה.
+                          </div>
+                        )}
+                        <a
+                          href={completedReceipt.whatsappUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => {
+                            if (completedReceipt.orderId > 0) {
+                              if (!isGuestCustomerFlow && currentUser) {
+                                void apiFetch(`/api/orders/${completedReceipt.orderId}/whatsapp-sent`, {
+                                  method: 'POST',
+                                }).catch(() => {});
+                              } else {
+                                void apiFetch(`/api/public/orders/${completedReceipt.orderId}/whatsapp-sent`, {
+                                  method: 'POST',
+                                  body: JSON.stringify({
+                                    customer_id: completedReceipt.customerId || undefined,
+                                  }),
+                                }).catch(() => {});
+                              }
+                            }
+                          }}
+                          className="h-11 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-white text-xs font-black inline-flex items-center justify-center gap-1.5"
+                        >
+                          <MessageCircle className="w-4 h-4" />
+                          <span>פתח וואטסאפ שוב</span>
+                        </a>
+                      </>
                     ) : (
                       <div className="px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold">
                         {SELLER_WHATSAPP_MISSING_ERROR}
@@ -3935,9 +4012,6 @@ export function UnifiedOrderFlow({
               )}
             </div>
           )}
-          <div className="pt-3 pb-1 text-center text-[11px] font-bold text-stone-400 select-none">
-            {APP_BRAND_NAME} · {APP_VERSION}
-          </div>
         </main>
 
         {/* ================= כפתור פעולה ראשי (שלב 1 מוטמע בתוך הכרטיס ושלב 2 בסרגל הסל העליון) ================= */}

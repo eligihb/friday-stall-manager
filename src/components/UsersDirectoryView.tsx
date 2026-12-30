@@ -83,11 +83,17 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
   const [reconcileOpen, setReconcileOpen] = useState(false);
   const [users, setUsers] = useState<User[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [allTransactions, setAllTransactions] = useState<Transaction[]>([]);
   const [products, setProducts] = useState<AdminProduct[]>([]);
   const [subsidizedOverview, setSubsidizedOverview] = useState<SubsidizedOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
+
+  // בחירה מרובה ברשימת הלקוחות (נפרדת מ-selectedOrderIdsByFriday של הזמנות בתוך כרטסת)
+  const [selectedUserIds, setSelectedUserIds] = useState<number[]>([]);
+  const [bulkDeleteUsersOpen, setBulkDeleteUsersOpen] = useState(false);
+  const [bulkDeletingUsers, setBulkDeletingUsers] = useState(false);
 
   // רמה 1: חיפוש + 3 לשוניות סינון בלבד
   const [search, setSearch] = useState('');
@@ -231,14 +237,18 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [uRes, oRes, pRes, subRes] = await Promise.all([
+      const [uRes, oRes, txRes, pRes, subRes] = await Promise.all([
         apiFetch<{ users: User[] }>('/api/users'),
         apiFetch<{ orders: Order[] }>('/api/orders').catch(() => ({ orders: [] as Order[] })),
+        apiFetch<{ transactions: Transaction[] }>('/api/finance/transactions').catch(() => ({
+          transactions: [] as Transaction[],
+        })),
         apiFetch<{ products: AdminProduct[] }>('/api/products').catch(() => ({ products: [] as AdminProduct[] })),
         apiFetch<SubsidizedOverviewResponse>('/api/subsidized').catch(() => null),
       ]);
       setUsers(uRes.users.filter((u) => u.role !== 'admin' && u.role !== 'staff'));
       setOrders(oRes.orders || []);
+      setAllTransactions(txRes.transactions || []);
       setProducts((pRes.products || []).filter((p) => p.is_active));
       setSubsidizedOverview(subRes);
       setError('');
@@ -248,6 +258,27 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
       setLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    setSelectedUserIds([]);
+  }, [dirTab, search]);
+
+  const isUserBulkSelectable = useCallback(
+    (u: User): boolean => {
+      if (!isPrimaryAdmin) return false;
+      if (Number(u.id) === 1) return false;
+      if (u.role === 'admin' || u.role === 'staff' || u.role === 'supplier') return false;
+      if (currentUser && Number(u.id) === Number(currentUser.id)) return false;
+      return true;
+    },
+    [isPrimaryAdmin, currentUser]
+  );
+
+  const toggleUserSelection = (uid: number) => {
+    setSelectedUserIds((prev) =>
+      prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid]
+    );
+  };
 
   useEffect(() => {
     void loadData();
@@ -767,6 +798,41 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
       setError(err instanceof Error ? err.message : 'שגיאה במחיקה');
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const handleBulkDeleteUsersConfirm = async () => {
+    const targets = filteredUsers.filter(
+      (u) => selectedUserIds.includes(u.id) && isUserBulkSelectable(u)
+    );
+    if (targets.length === 0) {
+      setBulkDeleteUsersOpen(false);
+      return;
+    }
+    setBulkDeletingUsers(true);
+    let deletedCount = 0;
+    let skippedCount = 0;
+    try {
+      for (const u of targets) {
+        try {
+          await apiFetch(`/api/users/${u.id}`, { method: 'DELETE' });
+          deletedCount += 1;
+        } catch {
+          skippedCount += 1;
+        }
+      }
+      setSelectedUserIds([]);
+      setBulkDeleteUsersOpen(false);
+      await loadData();
+      showToast(
+        skippedCount > 0
+          ? `✓ נמחקו ${deletedCount} לקוחות (${skippedCount} דולגו)`
+          : `✓ נמחקו ${deletedCount} לקוחות`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה במחיקה מרוכזת');
+    } finally {
+      setBulkDeletingUsers(false);
     }
   };
 
@@ -3138,88 +3204,183 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
           לא נמצאו רשומות תואמות.
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {filteredUsers.map((u) => {
-            const sum = userSummaryMap.get(u.id) || {
-              activeCount: 0,
-              toPay: 0,
-              paid: 0,
-              orderTotal: 0,
-              isPayer: false,
-            };
-            const balance = Number(u.balance) || 0;
-
+        <div className="space-y-3">
+          {/* סרגל "סמן הכל" + פס פעולות מרוכזות ללקוחות (למנהל ראשי בלבד, עם הגנה על ספקים/מנהל) */}
+          {isPrimaryAdmin && (() => {
+            const selectableUsers = filteredUsers.filter(isUserBulkSelectable);
+            if (selectableUsers.length === 0) return null;
+            const visibleSelected = selectableUsers.filter((u) => selectedUserIds.includes(u.id));
+            const allVisibleSelected =
+              selectableUsers.length > 0 && visibleSelected.length === selectableUsers.length;
             return (
-              <button
-                key={u.id}
-                type="button"
-                onClick={() => {
-                  setSelectedUserId(u.id);
-                  setProfileTab('orders');
-                }}
-                className="w-full text-right bg-white rounded-2xl border border-[#E8D5BE] hover:border-slate-400 hover:shadow-sm transition-all p-4 space-y-2.5"
-              >
+              <div className="bg-white rounded-2xl border border-[#E8D5BE] p-2.5 space-y-2 text-xs">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="font-extrabold text-sm sm:text-base text-slate-900 truncate">
-                      {u.name}
-                    </span>
-                    {sum.activeCount > 0 && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-900 shrink-0 tabular-nums">
-                        <ShoppingBag className="w-3 h-3" />
-                        <span>{sum.activeCount} פעילות</span>
-                      </span>
-                    )}
-                  </div>
+                  <label className="inline-flex items-center gap-2 min-h-[32px] px-2 rounded-lg bg-[#FAF6F0] hover:bg-amber-50 border border-[#E8D5BE] cursor-pointer font-extrabold text-slate-800 select-none">
+                    <input
+                      type="checkbox"
+                      checked={allVisibleSelected}
+                      onChange={() =>
+                        setSelectedUserIds(
+                          allVisibleSelected ? [] : selectableUsers.map((u) => u.id)
+                        )
+                      }
+                      className="w-4 h-4 accent-[#C85A17] cursor-pointer"
+                    />
+                    <span>סמן הכל</span>
+                  </label>
+                  <span className="font-bold text-slate-600 tabular-nums">
+                    נבחרו <strong className="text-slate-900">{visibleSelected.length}</strong> מתוך{' '}
+                    <strong className="text-slate-900">{selectableUsers.length}</strong>
+                  </span>
+                </div>
 
-                  {sum.isPayer && (
-                    <span
-                      className={`text-xs font-extrabold tabular-nums shrink-0 ${
-                        balance > 0
-                          ? 'text-emerald-700'
-                          : balance < 0
-                          ? 'text-red-600'
-                          : 'text-slate-400'
+                {visibleSelected.length > 0 && (
+                  <div className="p-2 rounded-xl bg-[#231A14] text-white flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold tabular-nums px-1">
+                      נבחרו {visibleSelected.length} לקוחות
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={bulkDeletingUsers}
+                        onClick={() => setBulkDeleteUsersOpen(true)}
+                        className="h-9 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-black shrink-0"
+                      >
+                        מחק נבחרים
+                      </button>
+                      <button
+                        type="button"
+                        disabled={bulkDeletingUsers}
+                        onClick={() => setSelectedUserIds([])}
+                        className="h-9 px-2 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-bold shrink-0"
+                      >
+                        בטל בחירה
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {filteredUsers.map((u) => {
+              const sum = userSummaryMap.get(u.id) || {
+                activeCount: 0,
+                toPay: 0,
+                paid: 0,
+                orderTotal: 0,
+                isPayer: false,
+              };
+              const balance = Number(u.balance) || 0;
+              const canSelect = isUserBulkSelectable(u);
+              const isChecked = canSelect && selectedUserIds.includes(u.id);
+
+              return (
+                <div
+                  key={u.id}
+                  className={`w-full bg-white rounded-2xl border transition-all flex items-stretch ${
+                    isChecked
+                      ? 'border-red-300 bg-red-50/30 shadow-sm'
+                      : 'border-[#E8D5BE] hover:border-slate-400 hover:shadow-sm'
+                  }`}
+                >
+                  {isPrimaryAdmin && (
+                    <label
+                      onClick={(e) => e.stopPropagation()}
+                      title={
+                        canSelect
+                          ? `בחר את ${u.name}`
+                          : 'חשבונות מערכת/ספק מוגנים ואינם ניתנים לבחירה מרוכזת'
+                      }
+                      className={`shrink-0 flex items-center justify-center px-3 border-l border-[#F6EFE6] ${
+                        canSelect ? 'cursor-pointer' : 'cursor-not-allowed opacity-35'
                       }`}
                     >
-                      {balance > 0
-                        ? `זכות ${formatILS(balance)}`
-                        : balance < 0
-                        ? `חובה ${formatILS(Math.abs(balance))}`
-                        : 'מאוזן'}
-                    </span>
+                      <input
+                        type="checkbox"
+                        disabled={!canSelect}
+                        checked={isChecked}
+                        onChange={() => {
+                          if (canSelect) toggleUserSelection(u.id);
+                        }}
+                        aria-label={`בחר את ${u.name}`}
+                        className="w-4 h-4 accent-[#C85A17] cursor-pointer disabled:cursor-not-allowed"
+                      />
+                    </label>
                   )}
-                </div>
 
-                {/* שורת סכומים נקייה — ללא כפתורים דחוסים */}
-                <div className="flex items-center justify-between gap-3 text-xs text-slate-500 tabular-nums pt-1 border-t border-[#F6EFE6]">
-                  {sum.isPayer ? (
-                    <>
-                      <span>
-                        סכום הזמנות:{' '}
-                        <strong className="text-slate-900">{formatILS(sum.orderTotal)}</strong>
-                      </span>
-                      <span>
-                        {CUSTOMER_TYPE_LABELS[getEffectiveCustomerType(u, orderCountsByUser.get(u.id) || 0)]}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <span>
-                        לתשלום:{' '}
-                        <strong className={sum.toPay > 0 ? 'text-red-600' : 'text-slate-900'}>
-                          {formatILS(sum.toPay)}
-                        </strong>
-                      </span>
-                      <span>
-                        שולם: <strong className="text-emerald-700">{formatILS(sum.paid)}</strong>
-                      </span>
-                    </>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedUserId(u.id);
+                      setProfileTab('orders');
+                    }}
+                    className="flex-1 min-w-0 text-right p-3.5 sm:p-4 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-extrabold text-sm sm:text-base text-slate-900 truncate">
+                          {u.name}
+                        </span>
+                        {sum.activeCount > 0 && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-900 shrink-0 tabular-nums">
+                            <ShoppingBag className="w-3 h-3" />
+                            <span>{sum.activeCount} פעילות</span>
+                          </span>
+                        )}
+                      </div>
+
+                      {sum.isPayer && (
+                        <span
+                          className={`text-xs font-extrabold tabular-nums shrink-0 ${
+                            balance > 0
+                              ? 'text-emerald-700'
+                              : balance < 0
+                              ? 'text-red-600'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          {balance > 0
+                            ? `זכות ${formatILS(balance)}`
+                            : balance < 0
+                            ? `חובה ${formatILS(Math.abs(balance))}`
+                            : 'מאוזן'}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* שורת סכומים נקייה — ללא כפתורים דחוסים */}
+                    <div className="flex items-center justify-between gap-3 text-xs text-slate-500 tabular-nums pt-1 border-t border-[#F6EFE6]">
+                      {sum.isPayer ? (
+                        <>
+                          <span>
+                            סכום הזמנות:{' '}
+                            <strong className="text-slate-900">{formatILS(sum.orderTotal)}</strong>
+                          </span>
+                          <span>
+                            {CUSTOMER_TYPE_LABELS[getEffectiveCustomerType(u, orderCountsByUser.get(u.id) || 0)]}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <span>
+                            לתשלום:{' '}
+                            <strong className={sum.toPay > 0 ? 'text-red-600' : 'text-slate-900'}>
+                              {formatILS(sum.toPay)}
+                            </strong>
+                          </span>
+                          <span>
+                            שולם: <strong className="text-emerald-700">{formatILS(sum.paid)}</strong>
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </button>
                 </div>
-              </button>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -3290,6 +3451,67 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
             {savingUser ? 'שומר...' : 'שמור'}
           </button>
         </form>
+      </BottomSheet>
+      <BottomSheet
+        open={bulkDeleteUsersOpen}
+        onClose={() => {
+          if (!bulkDeletingUsers) setBulkDeleteUsersOpen(false);
+        }}
+        title="אישור מחיקה מרוכזת של לקוחות"
+        maxWidthClass="md:max-w-md"
+      >
+        {(() => {
+          const targets = filteredUsers.filter(
+            (u) => selectedUserIds.includes(u.id) && isUserBulkSelectable(u)
+          );
+          const withOrdersCount = targets.filter((u) =>
+            orders.some(
+              (o) => Number(o.user_id) === Number(u.id) && o.status !== 'deleted_by_vendor'
+            )
+          ).length;
+          const withTxCount = targets.filter((u) =>
+            allTransactions.some((t) => Number(t.user_id) === Number(u.id))
+          ).length;
+          return (
+            <div className="space-y-4 text-xs">
+              <p className="text-sm font-extrabold text-slate-900">
+                האם למחוק {targets.length} לקוחות שנבחרו?
+              </p>
+              {(withOrdersCount > 0 || withTxCount > 0) && (
+                <div className="p-3 rounded-xl bg-amber-100 border-2 border-amber-400 text-amber-950 font-extrabold space-y-1 leading-relaxed">
+                  <div>⚠️ שים לב — ללקוחות שנבחרו קיימים נתונים מקושרים:</div>
+                  {withOrdersCount > 0 && (
+                    <div>• ל-{withOrdersCount} לקוחות קיימות הזמנות מקושרות במערכת.</div>
+                  )}
+                  {withTxCount > 0 && (
+                    <div>• ל-{withTxCount} לקוחות קיימות תנועות/תשלומים רשומים בכרטסת.</div>
+                  )}
+                  <div className="text-[11px] font-bold pt-0.5">
+                    מחיקת לקוח תסיר גם את ההזמנות והתנועות המקושרות אליו (זהה למחיקת לקוח יחיד).
+                  </div>
+                </div>
+              )}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={bulkDeletingUsers}
+                  onClick={() => setBulkDeleteUsersOpen(false)}
+                  className="h-11 rounded-xl bg-white border border-[#E8D5BE] text-slate-700 font-extrabold"
+                >
+                  ביטול
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkDeletingUsers || targets.length === 0}
+                  onClick={() => void handleBulkDeleteUsersConfirm()}
+                  className="h-11 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-black"
+                >
+                  {bulkDeletingUsers ? 'מוחק...' : `מחק ${targets.length} לקוחות`}
+                </button>
+              </div>
+            </div>
+          );
+        })()}
       </BottomSheet>
       <BakeryLedgerModal
         open={bakeryLedgerOpen}
