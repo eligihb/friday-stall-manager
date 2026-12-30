@@ -467,6 +467,11 @@ export function UnifiedOrderFlow({
   const [phoneExistsNotice, setPhoneExistsNotice] = useState(false);
   const [nameConflictError, setNameConflictError] = useState('');
   const [checkingNameConflict, setCheckingNameConflict] = useState(false);
+  const [directoryMatches, setDirectoryMatches] = useState<
+    Array<{ id: number; name: string; customerNumber: number; maskedPhone: string | null }>
+  >([]);
+  const [directoryLookupDone, setDirectoryLookupDone] = useState(false);
+  const [creatingDirectoryUser, setCreatingDirectoryUser] = useState(false);
 
   // הגדרות מנהל (אך ורק admin במגירת ⚙)
   const [orderType, setOrderType] = useState<OrderType>(
@@ -942,6 +947,48 @@ export function UnifiedOrderFlow({
       window.clearTimeout(t);
     };
   }, [open, step, phoneInput]);
+
+  // זיהוי שם בזמן אמת אך ורק מול האלפון (db.users) בשלב 1 לאורחים
+  useEffect(() => {
+    if (!open || step !== 1 || normalizedRole !== 'customer' || isRegisteredCustomer) {
+      setDirectoryMatches([]);
+      setDirectoryLookupDone(false);
+      return;
+    }
+    const clean = customerName.trim();
+    if (clean.length < 2) {
+      setDirectoryMatches([]);
+      setDirectoryLookupDone(false);
+      return;
+    }
+    let cancelled = false;
+    const t = window.setTimeout(() => {
+      apiFetch<{
+        matches?: Array<{
+          id: number;
+          name: string;
+          customerNumber: number;
+          maskedPhone: string | null;
+        }>;
+      }>(`/api/public/directory-lookup?name=${encodeURIComponent(clean)}`)
+        .then((res) => {
+          if (!cancelled) {
+            setDirectoryMatches(res.matches || []);
+            setDirectoryLookupDone(true);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setDirectoryMatches([]);
+            setDirectoryLookupDone(false);
+          }
+        });
+    }, 220);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t);
+    };
+  }, [open, step, normalizedRole, isRegisteredCustomer, customerName]);
 
   const activeTier = useMemo(() => {
     if (normalizedRole === 'supplier') return 'supplier_price' as const;
@@ -1784,6 +1831,8 @@ export function UnifiedOrderFlow({
       setNoWhatsappOpen(false);
       setPhoneExistsNotice(false);
       setNameConflictError('');
+      setDirectoryMatches([]);
+      setDirectoryLookupDone(false);
       setOrderFridayDate(getNextFridayISO());
       if (normalizedRole === 'admin') {
         setCustomerName('');
@@ -2122,6 +2171,77 @@ export function UnifiedOrderFlow({
                     </div>
                   )}
 
+                  {/* תוצאות זיהוי מול האלפון בלבד (אורחים בשלב פרטים) */}
+                  {normalizedRole === 'customer' &&
+                    !isRegisteredCustomer &&
+                    directoryLookupDone &&
+                    customerName.trim().length >= 2 && (
+                      <div className="mt-2 space-y-1.5">
+                        {directoryMatches.length > 0 ? (
+                          <div className="rounded-xl bg-blue-50/90 border border-blue-200 p-2.5 space-y-2">
+                            <div className="text-[11px] font-extrabold text-blue-950">
+                              נמצא משתמש באלפון:
+                            </div>
+                            {directoryMatches.map((m) => (
+                              <div
+                                key={m.id}
+                                className="flex items-center justify-between gap-2 bg-white rounded-xl border border-blue-100 px-2.5 py-2"
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-xs font-black text-slate-900 truncate">
+                                    {m.name} ·{' '}
+                                    <span className="text-blue-700 tabular-nums">
+                                      #{m.customerNumber}
+                                    </span>
+                                  </div>
+                                  {m.maskedPhone && (
+                                    <div className="text-[11px] font-semibold text-slate-500 tabular-nums" dir="ltr">
+                                      {m.maskedPhone}
+                                    </div>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    saveGuestSession({ customerId: m.id });
+                                    setError('');
+                                    setNameConflictError('');
+                                    if (onGoToMyOrders) {
+                                      onGoToMyOrders();
+                                    } else {
+                                      setSelectedUser({
+                                        id: m.id,
+                                        customerNumber: m.customerNumber,
+                                        name: m.name,
+                                        phone: '',
+                                        email: '',
+                                        role: 'customer',
+                                        balance: 0,
+                                        notes: '',
+                                      });
+                                      setCustomerName(m.name);
+                                      setPhoneInput('');
+                                      setStep(2);
+                                    }
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg bg-[#172554] hover:bg-[#1E3A8A] text-white text-[11px] font-extrabold whitespace-nowrap shrink-0"
+                                >
+                                  כניסה כמשתמש קיים
+                                </button>
+                              </div>
+                            ))}
+                            <div className="text-[10.5px] font-semibold text-blue-900/80">
+                              אדם אחר באותו שם? הוסיפו שם משפחה או מספר טלפון שונה ולחצו &quot;צור משתמש&quot;.
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="px-2.5 py-1.5 rounded-xl bg-stone-50 border border-[#E8D5BE] text-[11px] font-bold text-slate-600">
+                            לא נמצא שם באלפון — לחצו &quot;צור משתמש&quot; להרשמה מהירה והמשך לתפריט.
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                   {normalizedRole === 'admin' &&
                     showUserSuggestions &&
                     (customerName.trim().length > 0 || managerUserSuggestions.length > 0) && (
@@ -2195,7 +2315,7 @@ export function UnifiedOrderFlow({
 
                 <button
                   type="button"
-                  disabled={checkingNameConflict}
+                  disabled={checkingNameConflict || creatingDirectoryUser}
                   onClick={async () => {
                     const cleanEntryName = (selectedUser?.name || customerName).trim();
                     if (!cleanEntryName) {
@@ -2204,29 +2324,66 @@ export function UnifiedOrderFlow({
                     }
                     setError('');
                     setNameConflictError('');
-                    if (normalizedRole === 'customer' && !selectedUser?.id) {
-                      setCheckingNameConflict(true);
+                    if (normalizedRole === 'customer' && !isRegisteredCustomer && !selectedUser?.id) {
+                      setCreatingDirectoryUser(true);
                       try {
-                        const excludeId = initialCustomer?.id || currentUser?.id || 0;
-                        const checkRes = await apiFetch<{ conflict?: boolean }>(
-                          `/api/public/check-customer-name?name=${encodeURIComponent(cleanEntryName)}&phone=${encodeURIComponent(phoneInput.trim())}${excludeId ? `&exclude_id=${excludeId}` : ''}`
-                        ).catch(() => ({ conflict: false }));
-                        if (checkRes.conflict) {
-                          setNameConflictError(
-                            'השם הזה כבר קיים במערכת — הוסיפו שם משפחה או מספר טלפון לזיהוי'
-                          );
-                          return;
+                        const created = await apiFetch<{
+                          customer: {
+                            id: number;
+                            name: string;
+                            phone: string;
+                            customerNumber: number;
+                          };
+                        }>('/api/public/directory-create', {
+                          method: 'POST',
+                          body: JSON.stringify({
+                            name: cleanEntryName,
+                            phone: phoneInput.trim(),
+                          }),
+                        });
+                        if (created.customer?.id) {
+                          saveGuestSession({ customerId: created.customer.id });
+                          setSelectedUser({
+                            id: created.customer.id,
+                            customerNumber: created.customer.customerNumber,
+                            name: created.customer.name,
+                            phone: created.customer.phone || '',
+                            email: '',
+                            role: 'customer',
+                            balance: 0,
+                            notes: '',
+                          });
+                          setCustomerName(created.customer.name);
+                          setPhoneInput(created.customer.phone || '');
+                        }
+                        setStep(2);
+                      } catch (err) {
+                        const msg = err instanceof Error ? err.message : 'שגיאה ביצירת משתמש באלפון';
+                        if (msg.includes('השם הזה כבר קיים')) {
+                          setNameConflictError(msg);
+                        } else {
+                          setError(msg);
                         }
                       } finally {
-                        setCheckingNameConflict(false);
+                        setCreatingDirectoryUser(false);
                       }
+                      return;
                     }
                     setStep(2);
                   }}
                   className="w-full h-11 rounded-2xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-60 text-white text-sm font-black inline-flex items-center justify-center gap-1.5 shadow-sm"
                 >
-                  <Check className="w-4 h-4" />
-                  <span>{checkingNameConflict ? 'בודק...' : 'אישור'}</span>
+                  {normalizedRole === 'customer' && !isRegisteredCustomer && !selectedUser?.id ? (
+                    <>
+                      <UserPlus className="w-4 h-4" />
+                      <span>{creatingDirectoryUser ? 'יוצר משתמש...' : 'צור משתמש'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Check className="w-4 h-4" />
+                      <span>{checkingNameConflict ? 'בודק...' : 'אישור'}</span>
+                    </>
+                  )}
                 </button>
               </div>
             </div>

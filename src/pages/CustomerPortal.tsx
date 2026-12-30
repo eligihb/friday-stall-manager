@@ -114,21 +114,29 @@ export function CustomerPortal({
 }: CustomerPortalProps = {}) {
   const { user, impersonatedUser, refreshUser, logout } = useAuth();
   const isGuestMode = Boolean(!user && guestSession && guestSession.customerId > 0);
+  const [directoryCustomer, setDirectoryCustomer] = useState<{
+    id: number;
+    customerNumber?: number;
+    name: string;
+    phone: string;
+    notes?: string;
+  } | null>(null);
   const effectiveUser = useMemo<User | null>(() => {
     if (user) return user;
     if (guestSession && guestSession.customerId > 0) {
       return {
         id: guestSession.customerId,
-        name: guestSession.name,
-        phone: guestSession.phone,
+        customerNumber: directoryCustomer?.customerNumber,
+        name: directoryCustomer?.name || '',
+        phone: directoryCustomer?.phone || '',
         email: '',
         role: 'customer',
         balance: 0,
-        notes: '',
+        notes: directoryCustomer?.notes || '',
       };
     }
     return null;
-  }, [user, guestSession]);
+  }, [user, guestSession, directoryCustomer]);
   const upcomingFriday = useMemo(() => getNextFridayISO(), []);
   const fridayOptions = useMemo(() => getUpcomingFridays(5), []);
   const storefrontCfg = useMemo(() => loadStorefrontConfig(), []);
@@ -230,7 +238,13 @@ export function CustomerPortal({
             settings?: BusinessSettings | null;
           }>('/api/public/storefront'),
           apiFetch<{
-            customer?: { id: number; name: string; phone: string; notes?: string } | null;
+            customer?: {
+              id: number;
+              customerNumber?: number;
+              name: string;
+              phone: string;
+              notes?: string;
+            } | null;
             orders?: Order[];
             transactions?: Transaction[];
           }>(`/api/public/customer-history?customer_id=${encodeURIComponent(String(guestSession.customerId))}`),
@@ -240,8 +254,9 @@ export function CustomerPortal({
         setTransactions(histRes.transactions || []);
         if (pubRes.settings) setBizSettings(pubRes.settings);
         if (histRes.customer) {
-          setProfileName(histRes.customer.name || guestSession.name || '');
-          setProfilePhone(histRes.customer.phone || guestSession.phone || '');
+          setDirectoryCustomer(histRes.customer);
+          setProfileName(histRes.customer.name || '');
+          setProfilePhone(histRes.customer.phone || '');
           setProfileNotes(histRes.customer.notes || '');
         }
       } else if (user) {
@@ -686,9 +701,14 @@ export function CustomerPortal({
         });
         const updated = saveGuestSession({
           customerId: guestSession.customerId,
+        });
+        setDirectoryCustomer((prev) => ({
+          id: guestSession.customerId,
+          customerNumber: prev?.customerNumber,
           name: profileName.trim(),
           phone: profilePhone.trim(),
-        });
+          notes: profileNotes.trim(),
+        }));
         if (updated) onUpdateGuestSession?.(updated);
       } else if (user) {
         await apiFetch('/api/me/profile', {
@@ -718,6 +738,7 @@ export function CustomerPortal({
 
   const handlePortalLogout = () => {
     if (isGuestMode) {
+      setDirectoryCustomer(null);
       setOrders([]);
       setTransactions([]);
       setCart({});

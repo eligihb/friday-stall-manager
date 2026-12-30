@@ -2509,12 +2509,16 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     return {
       customer: {
         id: found.id,
+        customerNumber: found.customerNumber || found.id,
         name: found.name,
         phone: found.phone || '',
         notes: found.notes || '',
         balance: computedBalance,
       },
-      orders: mergedCustOrders,
+      orders: mergedCustOrders.map((o) => ({
+        ...o,
+        recipient_name: found!.name || o.recipient_name,
+      })),
       transactions: custTransactions,
     } as T;
   }
@@ -2552,6 +2556,66 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
   const NAME_COLLISION_ERROR =
     'השם הזה כבר קיים במערכת — הוסיפו שם משפחה או מספר טלפון לזיהוי';
 
+  // אחידות אלפון כמקור אמת יחיד: הבטחת customerNumber לכל לקוח ושיוך הזמנות יתומות (ללא user_id) לרשומת אלפון
+  {
+    const normNameKey = (raw: string) =>
+      String(raw || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    let dirMutated = false;
+    let maxCustNum = Math.max(
+      1000,
+      ...db.users.map((u) => Number(u.customerNumber) || 0)
+    );
+    for (const u of db.users) {
+      if (u.role !== 'admin' && (!u.customerNumber || Number(u.customerNumber) <= 0)) {
+        maxCustNum += 1;
+        u.customerNumber = maxCustNum;
+        dirMutated = true;
+      }
+      if (!u.uid) {
+        u.uid = generateUniqueId('usr');
+        dirMutated = true;
+      }
+    }
+    const existingUserIds = new Set(db.users.map((u) => u.id));
+    for (const o of db.orders) {
+      if (o.is_test_order || o.order_type === 'charity') continue;
+      if (o.user_id && existingUserIds.has(o.user_id)) continue;
+      const rName = String(o.recipient_name || '').trim();
+      if (!rName) continue;
+      const rKey = normNameKey(rName);
+      let dirUser = db.users.find(
+        (u) => u.role !== 'admin' && normNameKey(u.name) === rKey
+      );
+      if (!dirUser) {
+        const maxUid = Math.max(0, ...db.users.map((u) => Number(u.id) || 0));
+        const newUid = Math.max(Number(db.nextIds.users) || 1, maxUid + 1);
+        db.nextIds.users = newUid + 1;
+        maxCustNum += 1;
+        dirUser = {
+          id: newUid,
+          uid: generateUniqueId('usr'),
+          customerNumber: maxCustNum,
+          name: rName,
+          phone: '',
+          email: `customer${newUid}@teimani.local`,
+          password: '',
+          role: o.order_type === 'supplier' ? 'supplier' : 'customer',
+          balance: 0,
+          notes: 'אוחד אוטומטית מהזמנה קיימת לאלפון',
+          created_at: (o.created_at || new Date().toISOString()).slice(0, 10),
+        };
+        db.users.push(dirUser);
+        existingUserIds.add(dirUser.id);
+      }
+      o.user_id = dirUser.id;
+      o.customer_uid = dirUser.uid || null;
+      dirMutated = true;
+    }
+    if (dirMutated) {
+      saveDb(db, false, false);
+    }
+  }
+
   // בדיקת התנגשות שם פרטית (מחזירה boolean בלבד — לעולם לא חושפת טלפון או פרטי לקוח קיים)
   if (path === '/api/public/check-customer-name' && method === 'GET') {
     const nameParam = String(q.get('name') || '');
@@ -2559,6 +2623,66 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     const excludeId = Number(q.get('exclude_id') || 0) || null;
     return {
       conflict: hasCustomerNameCollision(nameParam, phoneParam, excludeId),
+    } as T;
+  }
+
+  // זיהוי שם אך ורק מול האלפון (db.users) — מחזיר שם, customerNumber ורמז טלפון מוסתר (***XXXX) בלבד
+  if (path === '/api/public/directory-lookup' && method === 'GET') {
+    const normQuery = normalizeCustomerName(String(q.get('name') || ''));
+    if (!normQuery) return { matches: [] } as T;
+    const matches = db.users
+      .filter((u) => u.role !== 'admin' && normalizeCustomerName(u.name) === normQuery)
+      .map((u) => {
+        const digits = normalizePhoneDigits(u.phone || '');
+        const maskedPhone = digits.length >= 4 ? `***${digits.slice(-4)}` : null;
+        return {
+          id: u.id,
+          name: u.name,
+          customerNumber: u.customerNumber || u.id,
+          maskedPhone,
+        };
+      });
+    return { matches } as T;
+  }
+
+  // יצירת משתמש חדש ישירות באלפון (db.users) עם customerNumber קבוע וסנכרון ל-Supabase
+  if (path === '/api/public/directory-create' && method === 'POST') {
+    const cleanName = String(body.name || '').trim().replace(/\s+/g, ' ');
+    const cleanPhone = String(body.phone || '').trim();
+    if (!cleanName) throwErr('יש להזין שם מלא', 400);
+    if (hasCustomerNameCollision(cleanName, cleanPhone, null)) {
+      throwErr(NAME_COLLISION_ERROR, 409);
+    }
+    const maxUserId = Math.max(0, ...db.users.map((u) => Number(u.id) || 0));
+    const newUid = Math.max(Number(db.nextIds.users) || 1, maxUserId + 1);
+    const maxCustNum = Math.max(
+      1000,
+      ...db.users.map((u) => Number(u.customerNumber) || 0)
+    );
+    db.nextIds.users = newUid + 1;
+    const createdUser: StoredUser = {
+      id: newUid,
+      uid: generateUniqueId('usr'),
+      customerNumber: maxCustNum + 1,
+      name: cleanName,
+      phone: cleanPhone,
+      email: `customer${newUid}@teimani.local`,
+      password: '',
+      role: 'customer',
+      balance: 0,
+      notes: 'נוצר מתפריט הלקוחות (אלפון)',
+      created_at: new Date().toISOString().slice(0, 10),
+    };
+    db.users.push(createdUser);
+    saveDb(db, false);
+    void pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+    return {
+      customer: {
+        id: createdUser.id,
+        name: createdUser.name,
+        phone: createdUser.phone || '',
+        customerNumber: createdUser.customerNumber,
+      },
     } as T;
   }
 
@@ -3683,15 +3807,22 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         ? 'auto'
         : 'manual');
 
+    const linkedDirUser = o.user_id ? userMap.get(o.user_id) || null : null;
+    const resolvedRecipientName =
+      linkedDirUser && (o.order_type === 'customer' || !o.order_type || o.order_type === 'supplier')
+        ? linkedDirUser.name
+        : o.recipient_name;
+
     return {
       ...o,
+      recipient_name: resolvedRecipientName,
       order_type: o.order_type || 'customer',
       source: inferredSource,
       recurring_template_id: o.recurring_template_id || null,
       friday_date: o.friday_date || getActiveWeekRange().fridayDate,
       total_amount: effectiveTotal,
-      user_name: o.user_id ? userMap.get(o.user_id)?.name || null : null,
-      user_phone: o.user_id ? userMap.get(o.user_id)?.phone || null : null,
+      user_name: linkedDirUser?.name || null,
+      user_phone: linkedDirUser?.phone || null,
       items,
       ...(isOperator ? { estimated_cost } : {}),
       ...(me.role === 'admin'
