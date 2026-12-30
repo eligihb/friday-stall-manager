@@ -522,8 +522,8 @@ export function UnifiedOrderFlow({
   const exitToastTimerRef = useRef<number | null>(null);
   const [noWhatsappOpen, setNoWhatsappOpen] = useState(false);
 
-  // שלב 3: תשלום (תשלום בדוכן מנטרל השאר; אחרת ביט/פייבוקס/העברה/אחר + אסמכתא; במנהל: נעילה + סכום + תקרה)
-  const [payAtStall, setPayAtStall] = useState(true);
+  // שלב 3: תשלום (ברירת מחדל "שלם עכשיו" מודגש בצבע המותג הראשי; החלפה חופשית מול "תשלום בדוכן")
+  const [payAtStall, setPayAtStall] = useState(false);
   const [prepayMethod, setPrepayMethod] = useState<'bit' | 'paybox' | 'transfer' | 'other'>('bit');
   const [paymentReference, setPaymentReference] = useState('');
   const [paymentProofImage, setPaymentProofImage] = useState<string | null>(null);
@@ -707,7 +707,7 @@ export function UnifiedOrderFlow({
       setManagerPaidAmount('');
       setAdminPaymentAmountInput('');
       setIsEditingExistingPayment(false);
-      setPayAtStall(true);
+      setPayAtStall(false);
       setPrepayMethod('bit');
       setPaymentReference('');
       setPaymentProofImage(null);
@@ -1809,7 +1809,7 @@ export function UnifiedOrderFlow({
       setItemPriceOverrides({});
       setNotes('');
       setInternalNotes('');
-      setPayAtStall(true);
+      setPayAtStall(false);
       setPrepayMethod('bit');
       setPaymentReference('');
       setPaymentProofImage(null);
@@ -3239,39 +3239,42 @@ export function UnifiedOrderFlow({
                     )}
                   </div>
 
-                  {/* בחירת תשלום בדוכן מול שלם עכשיו — חופשי בהזמנה חדשה, נועל שאר השיטות בעמעום עדין בלבד לאחר בחירה */}
+                  {/* בחירת שלם עכשיו (ברירת מחדל מודגשת בצבע המותג הראשי) מול תשלום בדוכן */}
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
-                      disabled={isAdminPaymentLocked || (isMethodLockedByChoice && !payAtStall)}
+                      aria-pressed={!payAtStall}
+                      disabled={isAdminPaymentLocked}
+                      onClick={() => {
+                        setPayAtStall(false);
+                        setBitAmountEditing(false);
+                      }}
+                      className={`h-11 px-2 rounded-xl border-2 text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all focus:outline-none focus:ring-2 focus:ring-[#C85A17]/40 disabled:opacity-40 disabled:cursor-not-allowed ${
+                        !payAtStall
+                          ? 'bg-[#C85A17] hover:bg-[#A9440F] border-[#C85A17] text-white shadow-sm ring-2 ring-[#C85A17]/30'
+                          : 'bg-[#FAF6F0] hover:bg-amber-50/60 border-[#E8D5BE] text-slate-700'
+                      }`}
+                    >
+                      <Wallet className="w-4 h-4 shrink-0" />
+                      <span>שלם עכשיו</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={payAtStall}
+                      disabled={isAdminPaymentLocked}
                       onClick={() => {
                         setPayAtStall(true);
                         setPaymentMethodSelected(true);
                         setBitAmountEditing(false);
                       }}
-                      className={`h-11 px-2 rounded-xl border-2 text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
-                        paymentMethodSelected && payAtStall
-                          ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
-                          : 'bg-[#FAF6F0] border-[#E8D5BE] text-slate-700'
+                      className={`h-11 px-2 rounded-xl border-2 text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all focus:outline-none focus:ring-2 focus:ring-[#C85A17]/40 disabled:opacity-40 disabled:cursor-not-allowed ${
+                        payAtStall
+                          ? 'bg-[#C85A17] hover:bg-[#A9440F] border-[#C85A17] text-white shadow-sm ring-2 ring-[#C85A17]/30'
+                          : 'bg-[#FAF6F0] hover:bg-amber-50/60 border-[#E8D5BE] text-slate-700'
                       }`}
                     >
                       <Store className="w-4 h-4 shrink-0" />
                       <span>תשלום בדוכן</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isAdminPaymentLocked || (isMethodLockedByChoice && payAtStall)}
-                      onClick={() => {
-                        setPayAtStall(false);
-                      }}
-                      className={`h-11 px-2 rounded-xl border-2 text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
-                        !payAtStall
-                          ? 'bg-[#C85A17] border-[#C85A17] text-white shadow-sm'
-                          : 'bg-[#FAF6F0] border-[#E8D5BE] text-slate-700'
-                      }`}
-                    >
-                      <Wallet className="w-4 h-4 shrink-0" />
-                      <span>שלם עכשיו</span>
                     </button>
                   </div>
 

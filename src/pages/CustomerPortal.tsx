@@ -23,9 +23,10 @@ import {
   Trash2,
   Upload,
   User as UserIcon,
+  UserCheck,
   Wallet,
 } from 'lucide-react';
-import { getOrderPaymentSummary } from '../lib/accountingEngine';
+import { computeUserLedger, getOrderPaymentSummary } from '../lib/accountingEngine';
 import { resolveCustomerOrderStatusDisplay } from '../lib/orderProgress';
 import { apiFetch } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
@@ -142,7 +143,7 @@ export function CustomerPortal({
   const storefrontCfg = useMemo(() => loadStorefrontConfig(), []);
 
   const [activeTab, setActiveTab] = useState<PortalTab>(
-    initialTab || (isGuestMode ? 'my_orders' : 'new_order')
+    initialTab || 'my_orders'
   );
   useEffect(() => {
     if ((activeTab as string) === 'payments') {
@@ -751,7 +752,52 @@ export function CustomerPortal({
     void logout();
   };
 
-  // סיכום לשונית תשלומים
+  // סיכום יתרת חובה וזכות בלבד (מתוך accountingEngine.ts, ללא כרטסת תנועות!)
+  const balanceSummary = useMemo(() => {
+    if (!effectiveUser?.id) return { debit: 0, credit: 0, isBalanced: true };
+    const ownOrders = orders.filter(
+      (o) => Number(o.user_id) === Number(effectiveUser.id) && !isOrderHiddenFromCustomer(o)
+    );
+    const ledger = computeUserLedger({
+      userId: effectiveUser.id,
+      users: [effectiveUser],
+      orders: ownOrders,
+      products: products.map((p) => ({
+        id: p.id,
+        cost_price: 0,
+        supplier_price: Number(p.supplier_price) || 0,
+        preorder_price: Number(p.preorder_price) || 0,
+        customer_price: Number(p.customer_price) || 0,
+      })),
+      transactions,
+    });
+    const bal = Math.round((Number(ledger.balance) || 0) * 100) / 100;
+    const debit = bal < -0.005 ? Math.round(Math.abs(bal) * 100) / 100 : 0;
+    const credit = bal > 0.005 ? Math.round(bal * 100) / 100 : 0;
+    return { debit, credit, isBalanced: debit === 0 && credit === 0 };
+  }, [effectiveUser, orders, products, transactions]);
+
+  const { activeCustomerOrders, pastCustomerOrders } = useMemo(() => {
+    const uid = Number(effectiveUser?.id || 0);
+    const ownVisible = orders.filter(
+      (o) => (!uid || Number(o.user_id) === uid) && !isOrderHiddenFromCustomer(o)
+    );
+    const active: Order[] = [];
+    const past: Order[] = [];
+    for (const o of ownVisible) {
+      const isClosedStatus =
+        o.status === 'delivered' || o.status === 'cancelled' || o.status === 'deleted_by_vendor';
+      const isPastDate = Boolean(o.friday_date && o.friday_date < upcomingFriday);
+      if (isClosedStatus || isPastDate) {
+        past.push(o);
+      } else {
+        active.push(o);
+      }
+    }
+    return { activeCustomerOrders: active, pastCustomerOrders: past };
+  }, [orders, effectiveUser?.id, upcomingFriday]);
+
+  // סיכום לשונית תשלומים (פנימי לתאימות קיימת בלבד — לא מוצג ככרטסת)
   const paymentsSummary = useMemo(() => {
     const activeOrders = orders.filter(
       (o) => !o.is_test_order && o.status !== 'cancelled' && o.status !== 'deleted_by_vendor'
@@ -887,143 +933,53 @@ export function CustomerPortal({
 
   return (
     <div dir="rtl" className="min-h-screen bg-[#FAF6F0] pb-32">
-      {/* סרגל ניווט עליון דביק (מתחת לבאנר "צופה כ:" כשקיים) */}
+      {/* סרגל עליון נקי: שלום למשתמש + עריכת פרטים + החלפת משתמש */}
       <header
         className={`sticky ${
           impersonatedUser ? 'top-[41px]' : 'top-0'
-        } z-30 bg-white/95 backdrop-blur border-b border-[#E8D5BE] shadow-sm`}
+        } z-30 bg-[#172554] text-white shadow-sm`}
+        style={{ paddingTop: 'max(0.45rem, env(safe-area-inset-top))' }}
       >
-        <div className="max-w-3xl mx-auto px-3 pt-2 pb-2 space-y-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="w-7 h-7 rounded-xl bg-[#C85A17] text-white flex items-center justify-center font-black text-sm shrink-0">
-                🫓
-              </span>
-              <div className="min-w-0 flex items-center gap-1.5">
-                <span className="font-extrabold text-sm text-slate-900 truncate">
-                  היי {effectiveUser?.name || 'לקוח יקר'}
-                </span>
-                <span className="text-[11px] text-slate-400 hidden sm:inline">· דוכן תימני לשישי</span>
+        <div className="max-w-3xl mx-auto px-3 pt-1.5 pb-2.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <span className="relative inline-flex items-center justify-center w-8 h-8 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 shrink-0">
+              <UserCheck className="w-4 h-4" />
+              <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-[#172554]" />
+            </span>
+            <div className="min-w-0">
+              <div className="font-black text-sm text-white truncate">
+                שלום, {effectiveUser?.name || 'אורח'}
               </div>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setUnifiedOrderMode('create');
-                  setUnifiedEditOrder(null);
-                  setUnifiedDuplicateOrder(null);
-                  setUnifiedOrderOpen(true);
-                }}
-                className="px-2 py-1.5 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap shrink-0 shadow-sm"
-              >
-                <Plus className="w-3.5 h-3.5 shrink-0" />
-                <span>הזמנה נוספת</span>
-              </button>
-              <button
-                type="button"
-                onClick={handlePortalLogout}
-                className="px-2 py-1.5 rounded-xl bg-stone-100 hover:bg-red-50 border border-[#E8D5BE] hover:border-red-200 text-slate-700 hover:text-red-700 text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
-              >
-                <LogOut className="w-3.5 h-3.5 shrink-0" />
-                <span>התנתק</span>
-              </button>
-              {cartTotalUnits > 0 && activeTab !== 'new_order' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCartStep('cart');
-                    setCartDrawerOpen(true);
-                  }}
-                  className="px-2.5 py-1 rounded-xl bg-[#172554] text-white text-xs font-extrabold inline-flex items-center gap-1 shrink-0 shadow-sm"
-                >
-                  <ShoppingBag className="w-3.5 h-3.5" />
-                  <span>{cartTotalUnits}</span>
-                  <span>·</span>
-                  <span className="tabular-nums">{formatILS(cartTotalAmount)}</span>
-                </button>
+              {effectiveUser?.customerNumber && (
+                <div className="text-[10.5px] font-bold text-blue-200/80 tabular-nums leading-tight">
+                  לקוח #{effectiveUser.customerNumber}
+                </div>
               )}
             </div>
           </div>
 
-          <nav className="grid grid-cols-3 gap-1 bg-[#FAF6F0] p-1 rounded-2xl border border-[#E8D5BE]">
-            {(
-              [
-                { key: 'my_orders', label: 'ההזמנות שלי', Icon: Package },
-                { key: 'new_order', label: 'הזמנה נוספת', Icon: ShoppingBag },
-                { key: 'profile', label: 'עריכת פרטים', Icon: UserIcon },
-              ] as const
-            ).map(({ key, label, Icon }) => {
-              const active = activeTab === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => {
-                    if (key === 'new_order' && isGuestMode) {
-                      setUnifiedOrderMode('create');
-                      setUnifiedEditOrder(null);
-                      setUnifiedDuplicateOrder(null);
-                      setUnifiedOrderOpen(true);
-                      return;
-                    }
-                    setActiveTab(key);
-                  }}
-                  className={`py-1.5 px-1 rounded-xl text-[11px] font-extrabold flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 transition-all ${
-                    active
-                      ? 'bg-[#1E242B] text-white shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">{label}</span>
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* פס שלבים נקי (בסגנון מודאל המנהל) כשנמצאים בטאב הזמנה חדשה */}
-          {activeTab === 'new_order' && (
-            <div className="grid grid-cols-4 gap-1 text-[10px] font-extrabold text-center pt-0.5">
-              {(
-                [
-                  { step: 1, label: '1. מוצרים' },
-                  { step: 2, label: '2. איסוף והערות' },
-                  { step: 3, label: '3. תשלום' },
-                  { step: 4, label: '4. שליחה בוואטסאפ' },
-                ] as const
-              ).map(({ step, label }) => {
-                const isActive = activeOrderStage === step;
-                const isDone = activeOrderStage > step;
-                return (
-                  <button
-                    key={step}
-                    type="button"
-                    onClick={() => {
-                      if (step === 1) {
-                        setCartDrawerOpen(false);
-                      } else if (step === 2 && cartTotalUnits > 0) {
-                        setCartStep('cart');
-                        setCartDrawerOpen(true);
-                      } else if (step === 3 && cartTotalUnits > 0) {
-                        setCartStep('prepay');
-                        setCartDrawerOpen(true);
-                      }
-                    }}
-                    className={`py-1 px-1 rounded-lg border truncate transition-colors ${
-                      isActive
-                        ? 'bg-[#FFF7ED] border-[#C85A17] text-[#9A3412]'
-                        : isDone
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                        : 'bg-[#FAF6F0] border-[#EFE3D2] text-slate-400'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setActiveTab((prev) => (prev === 'profile' ? 'my_orders' : 'profile'))}
+              className={`px-2 py-1.5 rounded-xl text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap shrink-0 border transition-colors ${
+                activeTab === 'profile'
+                  ? 'bg-white text-[#172554] border-white'
+                  : 'bg-white/15 hover:bg-white/25 text-white border-white/20'
+              }`}
+            >
+              <UserIcon className="w-3.5 h-3.5 shrink-0" />
+              <span>עריכת פרטים</span>
+            </button>
+            <button
+              type="button"
+              onClick={handlePortalLogout}
+              className="px-2 py-1.5 rounded-xl bg-white/10 hover:bg-red-500/25 border border-white/20 text-white text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <LogOut className="w-3.5 h-3.5 shrink-0" />
+              <span>החלפת משתמש</span>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -1172,41 +1128,90 @@ export function CustomerPortal({
           </>
         )}
 
-        {/* ================= טאב 2: ההזמנות שלי ================= */}
-        {activeTab === 'my_orders' && (
-          <section className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="font-black text-base text-slate-900">ההזמנות שלי ({orders.length})</h2>
-              <button
-                type="button"
-                onClick={() => {
-                  setUnifiedOrderMode('create');
-                  setUnifiedEditOrder(null);
-                  setUnifiedDuplicateOrder(null);
-                  setUnifiedOrderOpen(true);
-                }}
-                className="px-3 py-1.5 rounded-xl bg-[#C85A17] text-white text-xs font-extrabold"
-              >
-                + הזמנה חדשה
-              </button>
+        {/* ================= טאב ראשי: יתרת חובה וזכות + הזמנה חדשה + הזמנות פעילות + הזמנות ישנות ================= */}
+        {activeTab !== 'profile' && (
+          <section className="space-y-4">
+            {/* כרטיס יתרת חובה וזכות (סיכום בלבד — ללא כרטסת תנועות) */}
+            <div className="rounded-3xl bg-white border border-[#E8D5BE] p-3.5 shadow-sm space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-black text-slate-800">יתרת חובה וזכות</span>
+                {balanceSummary.isBalanced && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-extrabold">
+                    מאוזן
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div
+                  className={`rounded-2xl border p-3 text-center ${
+                    balanceSummary.debit > 0
+                      ? 'bg-red-50/70 border-red-200'
+                      : 'bg-[#FAF6F0] border-[#E8D5BE]/70'
+                  }`}
+                >
+                  <div className="text-[11px] font-bold text-slate-600">יתרת חובה</div>
+                  <div
+                    dir="ltr"
+                    className={`text-base font-black tabular-nums mt-0.5 ${
+                      balanceSummary.debit > 0 ? 'text-red-700' : 'text-slate-800'
+                    }`}
+                  >
+                    {formatILS(balanceSummary.debit)}
+                  </div>
+                </div>
+                <div
+                  className={`rounded-2xl border p-3 text-center ${
+                    balanceSummary.credit > 0
+                      ? 'bg-emerald-50/70 border-emerald-200'
+                      : 'bg-[#FAF6F0] border-[#E8D5BE]/70'
+                  }`}
+                >
+                  <div className="text-[11px] font-bold text-slate-600">יתרת זכות</div>
+                  <div
+                    dir="ltr"
+                    className={`text-base font-black tabular-nums mt-0.5 ${
+                      balanceSummary.credit > 0 ? 'text-emerald-700' : 'text-slate-800'
+                    }`}
+                  >
+                    {formatILS(balanceSummary.credit)}
+                  </div>
+                </div>
+              </div>
             </div>
 
-            {orders.filter((o) => !isOrderHiddenFromCustomer(o)).length === 0 ? (
-              <div className="rounded-3xl bg-white border border-[#E8D5BE] p-8 text-center space-y-3">
-                <div className="text-3xl">🧺</div>
-                <div className="font-bold text-sm text-slate-600">עדיין לא ביצעת הזמנות מוקדמות.</div>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('new_order')}
-                  className="px-4 py-2 rounded-xl bg-[#C85A17] text-white text-xs font-extrabold"
-                >
-                  לתפריט שישי הקרוב
-                </button>
+            {/* כפתור ראשי ברור — הזמנה חדשה */}
+            <button
+              type="button"
+              onClick={() => {
+                setUnifiedOrderMode('create');
+                setUnifiedEditOrder(null);
+                setUnifiedDuplicateOrder(null);
+                setUnifiedOrderOpen(true);
+              }}
+              className="w-full h-12 rounded-2xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-sm font-black inline-flex items-center justify-center gap-2 shadow-sm transition-colors"
+            >
+              <Plus className="w-4 h-4 shrink-0" />
+              <span>הזמנה חדשה</span>
+            </button>
+
+            {/* חלון 1: הזמנות פעילות */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between px-1">
+                <h2 className="font-black text-sm text-slate-900 flex items-center gap-1.5">
+                  <Package className="w-4 h-4 text-[#C85A17]" />
+                  <span>הזמנות פעילות</span>
+                </h2>
+                <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-950 text-[11px] font-black tabular-nums">
+                  {activeCustomerOrders.length}
+                </span>
               </div>
-            ) : (
-              orders
-                .filter((o) => !isOrderHiddenFromCustomer(o))
-                .map((o) => {
+
+              {activeCustomerOrders.length === 0 ? (
+                <div className="rounded-2xl bg-white border border-[#E8D5BE] p-5 text-center text-xs font-bold text-slate-500">
+                  אין הזמנות פעילות כרגע
+                </div>
+              ) : (
+                activeCustomerOrders.map((o) => {
                 const payBadge = getOrderPaymentBadge(o);
                 const statusDisplay = resolveCustomerOrderStatusDisplay(
                   o as unknown as Order & Record<string, unknown>
@@ -1453,14 +1458,89 @@ export function CustomerPortal({
                   </div>
                 );
               })
-            )}
+              )}
+            </div>
+
+            {/* חלון 2: הזמנות ישנות (היסטוריה לקריאה בלבד — ללא כפתורי עריכה/מחיקה פגי תוקף) */}
+            <div className="space-y-2.5 pt-2">
+              <div className="flex items-center justify-between px-1">
+                <h2 className="font-black text-sm text-slate-700 flex items-center gap-1.5">
+                  <Clock className="w-4 h-4 text-slate-500" />
+                  <span>הזמנות ישנות</span>
+                </h2>
+                <span className="px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-700 text-[11px] font-black tabular-nums">
+                  {pastCustomerOrders.length}
+                </span>
+              </div>
+
+              {pastCustomerOrders.length === 0 ? (
+                <div className="rounded-2xl bg-white/80 border border-[#E8D5BE]/80 p-4 text-center text-xs font-bold text-slate-400">
+                  אין הזמנות ישנות
+                </div>
+              ) : (
+                pastCustomerOrders.map((o) => {
+                  const statusDisplay = resolveCustomerOrderStatusDisplay(
+                    o as unknown as Order & Record<string, unknown>
+                  );
+                  const isCancelled = o.status === 'cancelled' || o.status === 'deleted_by_vendor';
+                  return (
+                    <div
+                      key={`past_${o.id}`}
+                      className={`rounded-2xl bg-white/90 border p-3.5 space-y-2 ${
+                        isCancelled ? 'border-slate-200 opacity-75' : 'border-[#E8D5BE]/80'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                          <span className="font-black text-xs text-slate-800">
+                            הזמנה {formatOrderCode(o.id)}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full bg-[#FAF6F0] border border-[#E8D5BE] text-[10.5px] font-bold text-slate-600">
+                            שישי {formatDDMM(o.friday_date)}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[10.5px] font-extrabold">
+                            {statusDisplay.label}
+                          </span>
+                        </div>
+                        <span className="font-black text-sm text-slate-800 tabular-nums shrink-0">
+                          {formatILS(o.total_amount)}
+                        </span>
+                      </div>
+                      {(o.items || []).length > 0 && (
+                        <div className="rounded-xl bg-[#FAF6F0] border border-[#F1E6D8] px-2.5 py-2 text-[11px] space-y-1">
+                          {(o.items || []).map((it) => (
+                            <div key={it.id} className="flex items-center justify-between gap-2 tabular-nums">
+                              <span className="font-semibold text-slate-700">
+                                {it.quantity}× {it.product_name}
+                              </span>
+                              <span className="text-slate-500">
+                                {formatILS(it.unit_price_snapshot * it.quantity)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
           </section>
         )}
 
-        {/* ================= טאב 3: הפרטים שלי ================= */}
+        {/* ================= טאב עריכת פרטים ================= */}
         {activeTab === 'profile' && (
           <section className="rounded-3xl bg-white border border-[#E8D5BE] p-4 shadow-sm">
-            <h2 className="font-black text-base text-slate-900 mb-3">הפרטים שלי</h2>
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <h2 className="font-black text-base text-slate-900">עריכת פרטים</h2>
+              <button
+                type="button"
+                onClick={() => setActiveTab('my_orders')}
+                className="px-2.5 py-1 rounded-xl bg-[#FAF6F0] hover:bg-stone-200/70 border border-[#E8D5BE] text-slate-700 text-xs font-extrabold"
+              >
+                חזור להזמנות
+              </button>
+            </div>
             <form onSubmit={handleSaveProfile} className="space-y-3">
               <div>
                 <label className="block text-xs font-bold text-slate-600 mb-1">שם מלא</label>
