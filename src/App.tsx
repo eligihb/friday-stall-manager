@@ -178,15 +178,9 @@ function getTabFromHash(): AdminTab {
   return VALID_TABS.includes(clean) ? clean : 'dashboard';
 }
 
-function isLoginHash(): boolean {
-  const clean = window.location.hash.replace(/^#\/?/, '');
-  return clean === 'login' || clean === 'vendor';
-}
-
 function AppRouter() {
   const { user, realUser, impersonatedUser, stopImpersonation, loading } = useAuth();
   const [adminTab, setAdminTabState] = useState<AdminTab>(() => getTabFromHash());
-  const [showStaffLogin, setShowStaffLogin] = useState<boolean>(() => isLoginHash());
   const [specialRoute, setSpecialRoute] = useState(() => parseSpecialRoute());
   const [creatingTestOrder, setCreatingTestOrder] = useState(false);
   const [lastTestOrderId, setLastTestOrderId] = useState<number | null>(null);
@@ -199,23 +193,12 @@ function AppRouter() {
     }
   }, []);
 
-  const openStaffLogin = useCallback(() => {
-    setShowStaffLogin(true);
-    window.location.hash = '#/login';
-  }, []);
-
-  const closeStaffLogin = useCallback(() => {
-    setShowStaffLogin(false);
-    window.location.hash = '';
-  }, []);
-
   useEffect(() => {
     // שמירה אוטומטית של נקודת שחזור שבועית בכל יום שישי (עד 12 גרסאות אחרונות)
     ensureWeeklyFridayBackup();
 
     const onHashChange = () => {
       setAdminTabState(getTabFromHash());
-      setShowStaffLogin(isLoginHash());
       setSpecialRoute(parseSpecialRoute());
     };
     window.addEventListener('hashchange', onHashChange);
@@ -245,7 +228,7 @@ function AppRouter() {
     }
   }, [specialRoute.directOrderId, specialRoute.encodedOrderData]);
 
-  // עמוד תפריט לקוחות דיגיטלי מעוצב ללא סיסמה (#/menu ו-#/order)
+  // קישור הלקוחות (#/menu ו-#/order) נפתח ישירות לאשף ההזמנה במצב אורח (ללא כניסת ספקים/ניהול)
   if (specialRoute.isDigitalMenu) {
     return (
       <UnifiedOrderFlow
@@ -254,7 +237,6 @@ function AppRouter() {
         mode="create"
         role="customer"
         onClose={() => {}}
-        onOpenStaffLogin={openStaffLogin}
       />
     );
   }
@@ -300,21 +282,9 @@ function AppRouter() {
     );
   }
 
-  // נתיב ברירת המחדל (/) נפתח ישירות לתפריט הלקוחות ללא צורך בהתחברות או הרשמה!
+  // הקישור הרגיל (/) וכל נתיב פנימי ללא התחברות מציגים אך ורק את מסך הכניסה הנקי לרשומים בלבד
   if (!user) {
-    if (showStaffLogin) {
-      return <AuthScreen onBackToStorefront={closeStaffLogin} />;
-    }
-    return (
-      <UnifiedOrderFlow
-        open
-        embedded
-        mode="create"
-        role="customer"
-        onClose={() => {}}
-        onOpenStaffLogin={openStaffLogin}
-      />
-    );
+    return <AuthScreen />;
   }
 
   // חסימת כניסה חובה עד להחלפת סיסמת ברירת מחדל (כולל ברענון דף / Session)

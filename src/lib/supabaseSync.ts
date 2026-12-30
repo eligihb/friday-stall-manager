@@ -446,9 +446,13 @@ function mergeRemoteAndLocalMainDb(
         };
         const wRank = STATUS_RANK[String(winner.status || '')] || 0;
         const lRank = STATUS_RANK[String(loser.status || '')] || 0;
-        // לעולם לא להחזיר הזמנה אחורה ל-awaiting_approval כשכבר סומנה כנשלחה בוואטסאפ או התקדמה
+        const canonicalSentChannel =
+          winner.sentChannel === 'direct' || loser.sentChannel === 'direct'
+            ? 'direct'
+            : winner.sentChannel || loser.sentChannel || undefined;
+        // לעולם לא להחזיר הזמנה אחורה ל-awaiting_approval כשכבר סומנה כנשלחה בוואטסאפ, נשלחה ישירות מהאתר או התקדמה
         let mergedStatus = winner.status;
-        if (canonicalWaSentAt && mergedStatus === 'awaiting_approval') {
+        if ((canonicalWaSentAt || canonicalSentChannel === 'direct') && mergedStatus === 'awaiting_approval') {
           mergedStatus = lRank >= 2 ? loser.status : 'pending';
         } else if (wRank === 1 && lRank >= 2 && lRank <= 5) {
           mergedStatus = loser.status;
@@ -458,6 +462,7 @@ function mergeRemoteAndLocalMainDb(
           ...winner,
           status: mergedStatus,
           ...(canonicalWaSentAt ? { whatsapp_sent_at: canonicalWaSentAt } : {}),
+          ...(canonicalSentChannel ? { sentChannel: canonicalSentChannel } : {}),
           ...(winner.payment_reference || loser.payment_reference
             ? { payment_reference: winner.payment_reference || loser.payment_reference }
             : {}),

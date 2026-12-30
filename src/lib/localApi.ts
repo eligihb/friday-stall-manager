@@ -2843,10 +2843,17 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     const clientTotal = Number(body.total_amount ?? 0);
     total_amount = clientTotal > 0 ? round2(clientTotal) : round2(total_amount);
     const specialEventLabel = String(body.special_event_label || '').trim() || null;
+    const isDirectChannel = body.sent_channel === 'direct' || body.sentChannel === 'direct';
+    const sentChannelVal: 'whatsapp' | 'direct' = isDirectChannel ? 'direct' : 'whatsapp';
+    const directNote =
+      isDirectChannel && !notesRaw.includes('נשלח מהאתר ללא וואטסאפ')
+        ? 'נשלח מהאתר ללא וואטסאפ'
+        : '';
     const combinedNotes = [
       specialEventLabel ? `אירוע: ${specialEventLabel}` : '',
       phone ? `טלפון: ${phone}` : '',
       payPrefNote,
+      directNote,
       notesRaw,
     ]
       .filter(Boolean)
@@ -2861,6 +2868,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       price_tier: pricing.isPreorder ? 'preorder_price' : 'customer_price',
       ...(specialEventLabel ? { special_event_label: specialEventLabel } : {}),
       source: 'auto',
+      sentChannel: sentChannelVal,
       delivery_fee: 0,
       credit_discount: 0,
       total_amount,
@@ -2886,7 +2894,8 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       phone,
       pricing_mode: pricing.mode,
       total_amount,
-      status: 'awaiting_approval',
+      status: 'pending',
+      sentChannel: sentChannelVal,
       items: resultItems,
       business_name: db.settings.business_name || 'דוכן שישי תימני',
       admin_whatsapp_phone: ORDERS_WHATSAPP_LOCAL_PHONE,
@@ -3788,8 +3797,9 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         ? String(body.manager_discount_note).trim()
         : '';
     const resolvedPayerId = body.payer_id ? Number(body.payer_id) : null;
+    const isDirectOrderChannel = body.sent_channel === 'direct' || body.sentChannel === 'direct';
     const resolvedStatus: OrderStatus =
-      body.status === 'awaiting_approval' ? 'awaiting_approval' : 'pending';
+      !isDirectOrderChannel && body.status === 'awaiting_approval' ? 'awaiting_approval' : 'pending';
     const isTestOrder = Boolean(body.is_test_order);
     const linkedCustomerUid = user_id ? userMap.get(user_id)?.uid || null : null;
     db.orders.push({
@@ -3809,6 +3819,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       price_tier: tier,
       special_event_label: specialEventLabel,
       source: body.source === 'auto' || me.role === 'supplier' ? 'auto' : 'manual',
+      ...(isDirectOrderChannel ? { sentChannel: 'direct' as const } : {}),
       recurring_template_id: recurringTplId,
       ...(body.bundle_id !== undefined ? { bundle_id: body.bundle_id ? String(body.bundle_id).trim() : null } : {}),
       ...(body.bundle_name !== undefined ? { bundle_name: body.bundle_name ? String(body.bundle_name).trim() : null } : {}),

@@ -527,6 +527,8 @@ export function UnifiedOrderFlow({
     status?: string;
     cancelled?: boolean;
     cancelMessage?: string;
+    sentChannel?: 'whatsapp' | 'direct';
+    contactPhone?: string;
   } | null>(null);
   const [cancellingOrder, setCancellingOrder] = useState(false);
 
@@ -1239,8 +1241,14 @@ export function UnifiedOrderFlow({
     return lines.join('\n');
   };
 
-  const executeSubmit = async (openWhatsAppNow: boolean, editReason?: string) => {
+  const executeSubmit = async (
+    openWhatsAppNow: boolean,
+    editReason?: string,
+    channelOverride?: 'whatsapp' | 'direct'
+  ) => {
     const cleanName = (selectedUser?.name || customerName).trim();
+    const effectiveChannel: 'whatsapp' | 'direct' =
+      channelOverride === 'direct' ? 'direct' : 'whatsapp';
     if (!cleanName) {
       setError('יש להזין שם');
       setStep(1);
@@ -1320,6 +1328,7 @@ export function UnifiedOrderFlow({
         .map((it) => `${it.name}: ${it.flavor}`);
       const combinedNotes = [
         flavorNoteParts.length > 0 ? `סוגים/טעמים: ${flavorNoteParts.join(', ')}` : '',
+        effectiveChannel === 'direct' ? 'נשלח מהאתר ללא וואטסאפ' : '',
         notes.trim(),
         effectiveIsAdmin && internalNotes.trim() ? `פנימי: ${internalNotes.trim()}` : '',
         normalizedRole === 'admin' && phoneInput.trim() && !resolvedUserId && mode === 'create'
@@ -1439,6 +1448,7 @@ export function UnifiedOrderFlow({
               recipient_name: cleanName,
               phone: phoneInput.trim(),
               payment_preference: payPrefVal,
+              sent_channel: effectiveChannel,
               notes: combinedNotes,
               items: itemsPayload,
             }),
@@ -1467,6 +1477,7 @@ export function UnifiedOrderFlow({
               : {}),
             ...(paymentReference.trim() ? { payment_reference: paymentReference.trim() } : {}),
             ...(paymentProofImage ? { payment_proof_image: paymentProofImage } : {}),
+            sent_channel: effectiveChannel,
             notes: combinedNotes,
             items: itemsPayload,
           }),
@@ -1567,7 +1578,7 @@ export function UnifiedOrderFlow({
         totalUnits: totals.units,
         totalAmount: totals.amount,
         paymentMethodLabel: pmLabel,
-        whatsappUrl: waUrl || '',
+        whatsappUrl: effectiveChannel === 'direct' ? '' : waUrl || '',
         items: selectedItems.map((i) => ({
           name: i.name,
           quantity: i.qty,
@@ -1576,6 +1587,8 @@ export function UnifiedOrderFlow({
         })),
         isEdit: mode === 'edit',
         status: mode === 'edit' ? initialOrder?.status || 'pending' : 'pending',
+        sentChannel: effectiveChannel,
+        contactPhone: resolvedPhoneForMsg,
       });
       setStep(5);
     } catch (err) {
@@ -1585,7 +1598,10 @@ export function UnifiedOrderFlow({
     }
   };
 
-  const handleTriggerSubmit = (openWhatsAppNow: boolean) => {
+  const handleTriggerSubmit = (
+    openWhatsAppNow: boolean,
+    channelOverride?: 'whatsapp' | 'direct'
+  ) => {
     const activeFriday = getActiveWeekRange().fridayDate;
     if (
       effectiveIsAdmin &&
@@ -1596,7 +1612,7 @@ export function UnifiedOrderFlow({
       setConfirmPastEditOpen(true);
       return;
     }
-    void executeSubmit(openWhatsAppNow);
+    void executeSubmit(openWhatsAppNow, undefined, channelOverride);
   };
 
   const startFreshNewOrder = useCallback(() => {
@@ -3324,6 +3340,15 @@ export function UnifiedOrderFlow({
                 {completedReceipt.cancelled && completedReceipt.cancelMessage && (
                   <p className="text-xs font-bold text-slate-600 pt-1">{completedReceipt.cancelMessage}</p>
                 )}
+                {!completedReceipt.cancelled && completedReceipt.sentChannel === 'direct' && (
+                  <div className="mt-2 px-3 py-2 rounded-xl bg-blue-50 border border-blue-200 text-blue-950 text-xs font-extrabold leading-relaxed">
+                    ההזמנה נקלטה וממתינה לאישור המוכר שיחזור אליך לטלפון{' '}
+                    <span dir="ltr" className="tabular-nums underline">
+                      {completedReceipt.contactPhone || phoneInput.trim()}
+                    </span>
+                    .
+                  </div>
+                )}
               </div>
 
               {normalizedRole === 'admin' ? (
@@ -3395,10 +3420,10 @@ export function UnifiedOrderFlow({
                 </div>
               )}
 
-              {/* פעולות גיבוי + ביטול עצמי עד חמישי 23:59:59 IST (ללקוח בלבד — ללא וואטסאפ למנהל!) */}
+              {/* פעולות גיבוי + ביטול עצמי עד חמישי 23:59:59 IST (ללקוח בלבד — ללא וואטסאפ למנהל או בשליחה ישירה!) */}
               {!completedReceipt.cancelled && (
                 <div className="flex flex-col gap-2">
-                  {normalizedRole === 'customer' && (
+                  {normalizedRole === 'customer' && completedReceipt.sentChannel !== 'direct' && (
                     completedReceipt.whatsappUrl ? (
                       <button
                         type="button"
@@ -3491,48 +3516,88 @@ export function UnifiedOrderFlow({
               </div>
             )}
 
-            {step === 4 && (
-              <div className="space-y-2">
-                <button
-                  type="button"
-                  disabled={saving || selectedItems.length === 0}
-                  onClick={() => handleTriggerSubmit(normalizedRole !== 'supplier')}
-                  className="w-full h-12 rounded-2xl bg-[#25D366] hover:bg-[#1ebe5d] disabled:opacity-45 text-white text-sm font-black inline-flex items-center justify-center gap-2 shadow-sm"
-                >
-                  <MessageCircle className="w-5 h-5" />
-                  <span>
-                    {saving
-                      ? 'שומר...'
-                      : normalizedRole === 'supplier'
-                      ? 'שלח הזמנה'
-                      : 'שלח למוכר'}
-                  </span>
-                </button>
-                <div className="grid grid-cols-2 gap-2">
+            {step === 4 && (() => {
+              const effectiveDirectPhone = (selectedUser?.phone || phoneInput || currentUser?.phone || '').trim();
+              const hasValidDirectPhone = effectiveDirectPhone.replace(/\D/g, '').length >= 9;
+
+              return (
+                <div className="space-y-2">
                   <button
                     type="button"
-                    disabled={saving}
-                    onClick={() => {
-                      setError('');
-                      setStep(3);
-                    }}
-                    className="min-h-[42px] px-2 rounded-xl bg-white hover:bg-stone-100 border border-[#E8D5BE] text-slate-800 text-xs font-extrabold inline-flex items-center justify-center gap-1"
+                    disabled={saving || selectedItems.length === 0}
+                    onClick={() => handleTriggerSubmit(normalizedRole !== 'supplier', 'whatsapp')}
+                    className="w-full h-12 rounded-2xl bg-[#25D366] hover:bg-[#1ebe5d] disabled:opacity-45 text-white text-sm font-black inline-flex items-center justify-center gap-2 shadow-sm"
                   >
-                    <ChevronRight className="w-4 h-4 shrink-0" />
-                    <span>חזור לעריכה</span>
+                    <MessageCircle className="w-5 h-5" />
+                    <span>
+                      {saving
+                        ? 'שומר...'
+                        : normalizedRole === 'supplier'
+                        ? 'שלח הזמנה'
+                        : 'שלח למוכר'}
+                    </span>
                   </button>
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={handleRequestExit}
-                    className="min-h-[42px] px-2 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-extrabold inline-flex items-center justify-center gap-1"
-                  >
-                    <XCircle className="w-4 h-4 shrink-0" />
-                    <span>בטל הזמנה</span>
-                  </button>
+
+                  {normalizedRole === 'customer' && (
+                    <div className="space-y-1.5">
+                      <button
+                        type="button"
+                        disabled={saving || selectedItems.length === 0 || !hasValidDirectPhone}
+                        onClick={() => handleTriggerSubmit(false, 'direct')}
+                        className="w-full min-h-[42px] px-3 rounded-xl bg-[#172554] hover:bg-[#1E3A8A] disabled:bg-slate-200 disabled:text-slate-500 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <Send className="w-3.5 h-3.5 shrink-0" />
+                        <span>{saving ? 'שומר...' : 'אין לי וואטסאפ — שלח הזמנה'}</span>
+                      </button>
+
+                      {!hasValidDirectPhone && (
+                        <div className="p-2.5 rounded-xl bg-blue-50/80 border border-blue-200 space-y-1.5">
+                          <div className="text-[11px] font-extrabold text-blue-950">
+                            לשליחה ללא וואטסאפ יש להזין מספר טלפון
+                          </div>
+                          <div className="relative">
+                            <Phone className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            <input
+                              type="tel"
+                              inputMode="tel"
+                              dir="ltr"
+                              value={phoneInput}
+                              onChange={(e) => setPhoneInput(e.target.value)}
+                              placeholder="050-0000000"
+                              className="w-full pr-8 pl-3 py-1.5 rounded-lg border border-blue-300 bg-white text-xs font-bold text-left tabular-nums focus:border-[#1D4ED8] focus:outline-none"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => {
+                        setError('');
+                        setStep(3);
+                      }}
+                      className="min-h-[42px] px-2 rounded-xl bg-white hover:bg-stone-100 border border-[#E8D5BE] text-slate-800 text-xs font-extrabold inline-flex items-center justify-center gap-1"
+                    >
+                      <ChevronRight className="w-4 h-4 shrink-0" />
+                      <span>חזור לעריכה</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={handleRequestExit}
+                      className="min-h-[42px] px-2 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-extrabold inline-flex items-center justify-center gap-1"
+                    >
+                      <XCircle className="w-4 h-4 shrink-0" />
+                      <span>בטל הזמנה</span>
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             {step === 5 && (
               <div className="grid grid-cols-2 gap-2">

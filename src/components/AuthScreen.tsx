@@ -1,21 +1,13 @@
 import React, { useState } from 'react';
-import { Flame, Lock, Mail, Phone, User as UserIcon, ShieldCheck, Store, ShoppingBag, ArrowLeft, ArrowRight } from 'lucide-react';
+import { ArrowLeft, Eye, EyeOff, Flame, Lock, User as UserIcon } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { APP_BRAND_NAME, APP_VERSION } from '../lib/version';
-import type { UserRole } from '../types';
 
-interface AuthScreenProps {
-  onBackToStorefront?: () => void;
-}
-
-export function AuthScreen({ onBackToStorefront }: AuthScreenProps) {
-  const { login, signup } = useAuth();
-  const [mode, setMode] = useState<'login' | 'signup'>('login');
-  const [name, setName] = useState('');
-  const [phone, setPhone] = useState('');
-  const [email, setEmail] = useState('');
+export function AuthScreen() {
+  const { login } = useAuth();
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
-  const [role, setRole] = useState<Exclude<UserRole, 'admin'>>('supplier');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -24,220 +16,116 @@ export function AuthScreen({ onBackToStorefront }: AuthScreenProps) {
     setError('');
     setSubmitting(true);
     try {
-      if (mode === 'login') {
-        await login(email, password);
-      } else {
-        await signup({ name, phone, email, password, role });
-      }
+      await login(identifier, password);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'אירעה שגיאה');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const quickLogin = async (demoEmail: string) => {
-    setError('');
-    setSubmitting(true);
-    try {
-      await login(demoEmail, '123456');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'שגיאה בכניסה מהירה');
+      setError(err instanceof Error ? err.message : 'אירעה שגיאה בהתחברות');
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-[#FAF6F0] flex flex-col lg:flex-row">
-      {/* צד מיתוג נקי */}
-      <div className="lg:w-[40%] bg-[#231A14] text-cream-50 p-8 lg:p-14 flex flex-col justify-between">
-        <div>
-          <div className="inline-flex items-center gap-2.5 bg-white/10 border border-white/15 px-3.5 py-1.5 rounded-full mb-8">
-            <Flame className="w-4 h-4 text-amber-400" />
-            <span className="text-xs font-semibold text-amber-100">ניהול דוכן שישי</span>
-            <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-white/10 text-amber-200 tabular-nums">
+    <div dir="rtl" className="min-h-[100dvh] bg-[#FAF6F0] flex flex-col lg:flex-row">
+      {/* צד מיתוג נקי עם ריפוד עליון תקין */}
+      <div
+        className="lg:w-[40%] bg-[#172554] text-white px-6 pb-8 pt-8 lg:p-14 flex flex-col justify-between"
+        style={{ paddingTop: 'max(2rem, env(safe-area-inset-top))' }}
+      >
+        <div className="space-y-4">
+          <div className="inline-flex items-center gap-2 bg-white/10 border border-white/15 px-3.5 py-1.5 rounded-full">
+            <Flame className="w-4 h-4 text-amber-400 shrink-0" />
+            <span className="text-xs font-bold text-blue-100">{APP_BRAND_NAME}</span>
+            <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-white/10 text-blue-200 tabular-nums">
               {APP_VERSION}
             </span>
           </div>
 
-          <h1 className="font-serif text-4xl font-bold tracking-tight text-white mb-3">
+          <h1 className="font-serif text-3xl sm:text-4xl font-bold tracking-tight text-white">
             {APP_BRAND_NAME}
           </h1>
-          <p className="text-stone-300 text-sm lg:text-base leading-relaxed max-w-sm">
-            כניסת צוות וספקים — ניהול הזמנות, מחירון, רכש מאפייה וכספים.
+          <p className="text-blue-100/85 text-sm leading-relaxed max-w-sm">
+            כניסה לחשבון אישי להזמנות, מעקב וניהול המערכת.
           </p>
-          {onBackToStorefront && (
-            <button
-              type="button"
-              onClick={onBackToStorefront}
-              className="mt-6 inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-amber-200 text-sm font-bold border border-white/15 transition-colors"
-            >
-              <ArrowRight className="w-4 h-4" />
-              <span>חזרה לתפריט הלקוחות</span>
-            </button>
-          )}
         </div>
       </div>
 
-      {/* צד טופס */}
-      <div className="flex-1 flex items-center justify-center p-6 lg:p-12">
+      {/* צד טופס כניסה נקי */}
+      <div className="flex-1 flex items-center justify-center p-5 sm:p-8 lg:p-12">
         <div className="w-full max-w-md">
           <div className="bg-white rounded-3xl shadow-card border border-[#E8D5BE]/70 p-6 sm:p-8">
-            <div className="flex bg-[#FAF6F0] p-1.5 rounded-2xl mb-6 border border-[#E8D5BE]/60">
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('login');
-                  setError('');
-                }}
-                className="flex-1 py-2.5 text-sm font-semibold rounded-xl bg-[#C85A17] text-white shadow-sm"
-              >
-                כניסת מנהל / משתמש / ספק
-              </button>
-            </div>
+            <h2 className="text-xl font-black text-slate-900 mb-6 text-right">
+              כניסה למערכת
+            </h2>
 
             {error && (
-              <div className="mb-5 p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm font-medium">
+              <div className="mb-5 p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm font-bold">
                 {error}
               </div>
             )}
 
             <form onSubmit={handleSubmit} className="space-y-4">
-              {mode === 'signup' && (
-                <>
-                  <div>
-                    <label className="block text-sm font-semibold text-slate-700 mb-1.5">שם מלא / שם עסק</label>
-                    <div className="relative">
-                      <UserIcon className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        required
-                        value={name}
-                        onChange={(e) => setName(e.target.value)}
-                        placeholder="לדוגמה: מעדניית השוק"
-                        className="w-full pr-10 pl-4 py-2.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#C85A17]/30 focus:border-[#C85A17]"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-sm font-semibold text-slate-700 mb-1.5">טלפון</label>
-                    <div className="relative">
-                      <Phone className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="tel"
-                        inputMode="tel"
-                        value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
-                        placeholder="050-0000000"
-                        className="w-full pr-10 pl-4 py-2.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#C85A17]/30 focus:border-[#C85A17] tabular-nums"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-sm font-semibold text-slate-700 mb-1.5">סוג חשבון</label>
-                    <div className="grid grid-cols-2 gap-3">
-                      <button
-                        type="button"
-                        onClick={() => setRole('supplier')}
-                        className={`flex items-center justify-center gap-2 p-3 rounded-xl border text-sm font-semibold transition-all ${
-                          role === 'supplier'
-                            ? 'border-[#C85A17] bg-[#FFF7ED] text-[#8A330B]'
-                            : 'border-[#E8D5BE] bg-white text-slate-600 hover:bg-[#FAF6F0]'
-                        }`}
-                      >
-                        <Store className="w-4 h-4" />
-                        ספק סיטונאי
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRole('customer')}
-                        className={`flex items-center justify-center gap-2 p-3 rounded-xl border text-sm font-semibold transition-all ${
-                          role === 'customer'
-                            ? 'border-[#C85A17] bg-[#FFF7ED] text-[#8A330B]'
-                            : 'border-[#E8D5BE] bg-white text-slate-600 hover:bg-[#FAF6F0]'
-                        }`}
-                      >
-                        <ShoppingBag className="w-4 h-4" />
-                        לקוח פרטי
-                      </button>
-                    </div>
-                  </div>
-                </>
-              )}
-
               <div>
-                <label className="block text-sm font-semibold text-slate-700 mb-1.5">
-                  מספר טלפון / שם משתמש / אימייל
+                <label
+                  htmlFor="auth-identifier"
+                  className="block text-sm font-bold text-slate-700 mb-1.5"
+                >
+                  זיהוי משתמש
                 </label>
                 <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+                  <UserIcon className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
+                    id="auth-identifier"
                     type="text"
                     required
-                    dir="ltr"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="050-0000000 או שם משתמש"
-                    className="w-full pr-10 pl-4 py-2.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#C85A17]/30 focus:border-[#C85A17] text-left"
+                    autoComplete="username"
+                    value={identifier}
+                    onChange={(e) => setIdentifier(e.target.value)}
+                    placeholder="טלפון, שם משתמש או אימייל"
+                    className="w-full pr-10 pl-4 py-2.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/25 focus:border-[#1D4ED8] text-sm font-semibold text-right"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-sm font-semibold text-slate-700 mb-1.5">סיסמה</label>
+                <label
+                  htmlFor="auth-password"
+                  className="block text-sm font-bold text-slate-700 mb-1.5"
+                >
+                  סיסמה
+                </label>
                 <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+                  <Lock className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
-                    type="password"
+                    id="auth-password"
+                    type={showPassword ? 'text' : 'password'}
                     required
+                    autoComplete="current-password"
                     minLength={6}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••"
-                    className="w-full pr-10 pl-4 py-2.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#C85A17]/30 focus:border-[#C85A17]"
+                    className="w-full pr-10 pl-11 py-2.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/25 focus:border-[#1D4ED8] text-sm font-semibold"
                   />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? 'הסתר סיסמה' : 'הצג סיסמה'}
+                    className="absolute left-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 inline-flex items-center justify-center transition-colors"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
                 </div>
               </div>
 
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full py-3 px-4 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-60 text-white font-bold text-base shadow-sm transition-colors flex items-center justify-center gap-2"
+                className="w-full py-3 px-4 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-60 text-white font-black text-base shadow-sm transition-colors flex items-center justify-center gap-2"
               >
-                <span>{submitting ? 'מתחבר...' : mode === 'login' ? 'כניסה' : 'יצירת חשבון'}</span>
+                <span>{submitting ? 'מתחבר...' : 'כניסה'}</span>
                 <ArrowLeft className="w-4 h-4" />
               </button>
             </form>
-
-            {/* כניסה מהירה לחשבונות מנהל וספק */}
-            <div className="mt-7 pt-6 border-t border-[#F3E9DC]">
-              <p className="text-xs font-semibold text-slate-500 mb-3 text-center">
-                כניסה מהירה למנהל או ספק (סיסמה: 123456)
-              </p>
-              <div className="grid grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => quickLogin('admin@teimani.co.il')}
-                  className="min-h-[48px] flex flex-col items-center justify-center gap-1 p-2.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] hover:border-[#C85A17] hover:bg-[#FFF7ED] transition-colors"
-                >
-                  <ShieldCheck className="w-4 h-4 text-[#C85A17]" />
-                  <span className="text-xs font-bold text-slate-800">מנהל</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => quickLogin('supplier@teimani.co.il')}
-                  className="min-h-[48px] flex flex-col items-center justify-center gap-1 p-2.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] hover:border-[#C85A17] hover:bg-[#FFF7ED] transition-colors"
-                >
-                  <Store className="w-4 h-4 text-amber-700" />
-                  <span className="text-xs font-bold text-slate-800">ספק</span>
-                </button>
-              </div>
-            </div>
           </div>
         </div>
       </div>

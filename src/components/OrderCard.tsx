@@ -799,7 +799,7 @@ export function OrderCard({
           ))}
         </div>
 
-        {(order.delivery_fee > 0 || order.credit_discount > 0 || order.include_vat || order.notes || order.lastEditSummary) && (
+        {(order.delivery_fee > 0 || order.credit_discount > 0 || order.include_vat || order.notes || order.lastEditSummary || order.sentChannel === 'direct') && (
           <div className="mt-2.5 space-y-1 text-xs">
             {(order.delivery_fee > 0 || order.credit_discount > 0 || order.include_vat) && (
               <div className="flex flex-wrap gap-3 text-slate-500 tabular-nums">
@@ -824,6 +824,12 @@ export function OrderCard({
             {order.lastEditSummary && (
               <p className="text-indigo-950 bg-indigo-50 border border-indigo-200 rounded-xl px-3 py-1.5 font-extrabold">
                 ✏️ {order.lastEditSummary}
+              </p>
+            )}
+            {order.sentChannel === 'direct' && (
+              <p className="text-sky-900 bg-sky-50 border border-sky-200 rounded-xl px-3 py-1 text-[11px] font-extrabold inline-flex items-center gap-1">
+                <span>🌐</span>
+                <span>נשלח מהאתר ללא וואטסאפ</span>
               </p>
             )}
             {order.notes && (

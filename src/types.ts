@@ -176,6 +176,8 @@ export interface Order {
   allow_late_override?: boolean;
   /** חותמת זמן שליחה בוואטסאפ (ISO) — מקור אמת יחיד לסטטוס "נשלח בוואטסאפ ✓" */
   whatsapp_sent_at?: string | null;
+  /** ערוץ שליחת ההזמנה: וואטסאפ או שליחה ישירה מהאתר ללא וואטסאפ */
+  sentChannel?: 'whatsapp' | 'direct';
   delivery_fee: number;
   credit_discount: number;
   fixed_discount?: number;
