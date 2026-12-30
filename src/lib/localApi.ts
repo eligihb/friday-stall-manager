@@ -2062,8 +2062,18 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     [...list].sort((a, b) => (a.sort_order ?? a.id) - (b.sort_order ?? b.id) || a.id - b.id);
 
   if (path === '/api/public/storefront' && method === 'GET') {
-    await ensureInitialCloudHydration(false).catch(() => false);
     db = loadDb();
+    const hasLocalActive = db.products.some((p) => p.is_active);
+    if (hasLocalActive) {
+      // החזרה מיידית מהמטמון המקומי + רענון רקע בטוח מ-Supabase ללא חסימת מסך הטעינה
+      void ensureInitialCloudHydration(false).catch(() => false);
+    } else {
+      await Promise.race([
+        ensureInitialCloudHydration(false).catch(() => false),
+        new Promise((resolve) => globalThis.setTimeout(resolve, 4500)),
+      ]);
+      db = loadDb();
+    }
     const resolvedSellerWa =
       db.settings.seller_whatsapp_phone ||
       db.settings.admin_whatsapp_phone ||

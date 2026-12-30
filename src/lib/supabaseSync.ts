@@ -170,15 +170,27 @@ async function fetchRemoteStallSyncRow(): Promise<{
     STALL_SYNC_ROW_ID
   )}&select=*`;
 
-  const res = await fetch(endpoint, {
-    method: 'GET',
-    cache: 'no-store',
-    headers: {
-      ...getSupabaseHeaders(key),
-      'Cache-Control': 'no-cache, no-store, must-revalidate',
-      Pragma: 'no-cache',
-    },
-  });
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId =
+    controller !== null
+      ? globalThis.setTimeout(() => controller.abort(), 5000)
+      : null;
+
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      method: 'GET',
+      cache: 'no-store',
+      ...(controller ? { signal: controller.signal } : {}),
+      headers: {
+        ...getSupabaseHeaders(key),
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        Pragma: 'no-cache',
+      },
+    });
+  } finally {
+    if (timeoutId !== null) globalThis.clearTimeout(timeoutId);
+  }
 
   if (!res.ok) {
     const errBody = await res.json().catch(() => null);

@@ -534,9 +534,13 @@ export function UnifiedOrderFlow({
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [catalogError, setCatalogError] = useState('');
   const [confirmPastEditOpen, setConfirmPastEditOpen] = useState(false);
 
   const wasOpenRef = useRef(false);
+  const catalogReqIdRef = useRef(0);
+  const productsCountRef = useRef(0);
+  productsCountRef.current = products.length;
   const fridayOptions = useMemo(() => getUpcomingFridays(5), []);
   const bizConfig = useMemo(() => getBusinessConfig(bizSettings), [bizSettings]);
   const paymentChannels = useMemo(() => loadPaymentChannelConfig(bizSettings), [bizSettings]);
@@ -694,87 +698,96 @@ export function UnifiedOrderFlow({
     initialCustomer,
   ]);
 
-  useEffect(() => {
-    if (!open) {
-      wasOpenRef.current = false;
-      return;
-    }
-    const justOpened = !wasOpenRef.current;
-    wasOpenRef.current = true;
-    if (!justOpened) return;
-
-    hydrateOnOpen();
-    setActiveCategory('pastries');
-    setSearchOpen(false);
-    setSearchQuery('');
-
-    let active = true;
-    setLoading(true);
-    const isGuest = !currentUser;
-    const loadCatalogAndSettings = async (): Promise<{
-      products: AdminProduct[];
-      settings: BusinessSettings | null;
-    }> => {
-      if (isGuest) {
-        const pub = await apiFetch<{
-          products?: AdminProduct[];
-          settings?: BusinessSettings | null;
-          business_name?: string;
-          business_address?: string;
-          pickup_hours?: string;
-          admin_whatsapp_phone?: string;
-          seller_whatsapp_phone?: string;
-          whatsapp_footer?: string;
-        }>('/api/public/storefront');
-        const fallbackSettings: BusinessSettings | null =
-          pub.settings ||
-          (pub.business_name
-            ? {
-                business_name: pub.business_name,
-                business_address: pub.business_address || '',
-                pickup_hours: pub.pickup_hours || '08:00–13:00',
-                admin_whatsapp_phone: pub.seller_whatsapp_phone || pub.admin_whatsapp_phone || '',
-                seller_whatsapp_phone: pub.seller_whatsapp_phone || pub.admin_whatsapp_phone || '',
-                default_delivery_fee: 0,
-                whatsapp_footer: pub.whatsapp_footer || '',
-              }
-            : null);
-        return { products: pub.products || [], settings: fallbackSettings };
+  const loadCatalog = useCallback(
+    async (silent = false) => {
+      const reqId = ++catalogReqIdRef.current;
+      if (!silent && productsCountRef.current === 0) {
+        setLoading(true);
       }
-      try {
-        const [prodRes, settingsRes] = await Promise.all([
-          apiFetch<{ products: AdminProduct[] }>('/api/products'),
-          apiFetch<{ settings: BusinessSettings }>('/api/settings').catch(() => ({ settings: null })),
+      setCatalogError('');
+
+      const withTimeout = <T,>(p: Promise<T>, ms = 5000): Promise<T> =>
+        Promise.race([
+          p,
+          new Promise<never>((_, reject) =>
+            window.setTimeout(() => reject(new Error('פג זמן טעינת התפריט')), ms)
+          ),
         ]);
-        return {
-          products: prodRes.products || [],
-          settings: settingsRes?.settings || null,
-        };
-      } catch {
-        const pub = await apiFetch<{
-          products?: AdminProduct[];
-          settings?: BusinessSettings | null;
-        }>('/api/public/storefront');
-        return {
-          products: pub.products || [],
-          settings: pub.settings || null,
-        };
+
+      const loadCatalogAndSettings = async (): Promise<{
+        products: AdminProduct[];
+        settings: BusinessSettings | null;
+      }> => {
+        if (!currentUser) {
+          const pub = await withTimeout(
+            apiFetch<{
+              products?: AdminProduct[];
+              settings?: BusinessSettings | null;
+              business_name?: string;
+              business_address?: string;
+              pickup_hours?: string;
+              admin_whatsapp_phone?: string;
+              seller_whatsapp_phone?: string;
+              whatsapp_footer?: string;
+            }>('/api/public/storefront')
+          );
+          const fallbackSettings: BusinessSettings | null =
+            pub.settings ||
+            (pub.business_name
+              ? {
+                  business_name: pub.business_name,
+                  business_address: pub.business_address || '',
+                  pickup_hours: pub.pickup_hours || '08:00–13:00',
+                  admin_whatsapp_phone: pub.seller_whatsapp_phone || pub.admin_whatsapp_phone || '',
+                  seller_whatsapp_phone: pub.seller_whatsapp_phone || pub.admin_whatsapp_phone || '',
+                  default_delivery_fee: 0,
+                  whatsapp_footer: pub.whatsapp_footer || '',
+                }
+              : null);
+          return { products: pub.products || [], settings: fallbackSettings };
+        }
+        try {
+          const [prodRes, settingsRes] = await withTimeout(
+            Promise.all([
+              apiFetch<{ products: AdminProduct[] }>('/api/products'),
+              apiFetch<{ settings: BusinessSettings }>('/api/settings').catch(() => ({
+                settings: null,
+              })),
+            ])
+          );
+          return {
+            products: prodRes.products || [],
+            settings: settingsRes?.settings || null,
+          };
+        } catch {
+          const pub = await withTimeout(
+            apiFetch<{
+              products?: AdminProduct[];
+              settings?: BusinessSettings | null;
+            }>('/api/public/storefront')
+          );
+          return {
+            products: pub.products || [],
+            settings: pub.settings || null,
+          };
+        }
+      };
+
+      const loaders: Promise<unknown>[] = [loadCatalogAndSettings()];
+      if (normalizedRole === 'admin') {
+        loaders.push(
+          apiFetch<{ users: User[] }>('/api/users').catch(() => ({ users: [] as User[] }))
+        );
+        loaders.push(
+          apiFetch<{ transactions: Transaction[] }>('/api/finance/transactions').catch(() => ({
+            transactions: [] as Transaction[],
+          }))
+        );
       }
-    };
 
-    const loaders: Promise<unknown>[] = [loadCatalogAndSettings()];
-    if (normalizedRole === 'admin') {
-      loaders.push(apiFetch<{ users: User[] }>('/api/users').catch(() => ({ users: [] as User[] })));
-      loaders.push(
-        apiFetch<{ transactions: Transaction[] }>('/api/finance/transactions').catch(() => ({
-          transactions: [] as Transaction[],
-        }))
-      );
-    }
-
-    Promise.all(loaders)
-      .then((results) => {
-        if (!active) return;
+      try {
+        const results = await Promise.all(loaders);
+        if (reqId !== catalogReqIdRef.current) return;
         const catalogRes = results[0] as {
           products: AdminProduct[];
           settings: BusinessSettings | null;
@@ -782,7 +795,9 @@ export function UnifiedOrderFlow({
         const sortedProds = [...(catalogRes.products || [])]
           .filter((p) => p.is_active !== false)
           .sort((a, b) => (a.sort_order ?? 999) - (b.sort_order ?? 999) || a.id - b.id);
-        setProducts(sortedProds);
+        if (sortedProds.length > 0 || productsCountRef.current === 0) {
+          setProducts(sortedProds);
+        }
         if (catalogRes.settings) setBizSettings(catalogRes.settings);
         if (normalizedRole === 'admin' && results[1]) {
           const usrRes = results[1] as { users: User[] };
@@ -815,18 +830,47 @@ export function UnifiedOrderFlow({
             }
           }
         }
-      })
-      .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : 'שגיאה בטעינת הנתונים');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+      } catch (err) {
+        if (reqId !== catalogReqIdRef.current) return;
+        const msg = err instanceof Error ? err.message : 'שגיאה בטעינת התפריט';
+        setCatalogError(msg);
+        if (productsCountRef.current === 0) {
+          setError(msg);
+        }
+      } finally {
+        if (reqId === catalogReqIdRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [currentUser, normalizedRole, mode, initialOrder]
+  );
 
-    return () => {
-      active = false;
+  useEffect(() => {
+    if (!open) {
+      wasOpenRef.current = false;
+      setLoading(false);
+      return;
+    }
+    const justOpened = !wasOpenRef.current;
+    wasOpenRef.current = true;
+    if (justOpened) {
+      hydrateOnOpen();
+      setActiveCategory('pastries');
+      setSearchOpen(false);
+      setSearchQuery('');
+    }
+    void loadCatalog(!justOpened && productsCountRef.current > 0);
+  }, [open, hydrateOnOpen, loadCatalog]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onCloudUpdated = () => {
+      void loadCatalog(true);
     };
-  }, [open, hydrateOnOpen, currentUser, normalizedRole, mode, initialOrder]);
+    window.addEventListener('fsm-cloud-data-updated', onCloudUpdated);
+    return () => window.removeEventListener('fsm-cloud-data-updated', onCloudUpdated);
+  }, [open, loadCatalog]);
 
   useEffect(() => {
     if (!open) return;
@@ -2284,10 +2328,21 @@ export function UnifiedOrderFlow({
               )}
 
               {/* רשימת מוצרים בעמודה אחת נקייה — עם הבלטת מארזים וטאב מארזים ייעודי */}
-              {loading ? (
+              {loading && products.length === 0 ? (
                 <div className="py-10 text-center text-xs font-bold text-slate-400">טוען תפריט...</div>
               ) : visibleGroups.length === 0 ? (
-                <div className="py-10 text-center text-xs font-bold text-slate-400">לא נמצאו מוצרים</div>
+                <div className="py-10 text-center space-y-2.5">
+                  <div className="text-xs font-bold text-slate-500">
+                    {catalogError || 'לא נמצאו מוצרים להצגה'}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void loadCatalog(false)}
+                    className="px-4 py-2 rounded-xl bg-[#172554] hover:bg-[#1E3A8A] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs"
+                  >
+                    <span>נסה שוב</span>
+                  </button>
+                </div>
               ) : !searchOpen && activeCategory === 'packs' ? (
                 <div className="space-y-2.5">
                   {visibleGroups.flatMap((g) => {
