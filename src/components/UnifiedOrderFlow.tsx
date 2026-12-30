@@ -465,6 +465,8 @@ export function UnifiedOrderFlow({
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   const [showUserSuggestions, setShowUserSuggestions] = useState(false);
   const [phoneExistsNotice, setPhoneExistsNotice] = useState(false);
+  const [nameConflictError, setNameConflictError] = useState('');
+  const [checkingNameConflict, setCheckingNameConflict] = useState(false);
 
   // הגדרות מנהל (אך ורק admin במגירת ⚙)
   const [orderType, setOrderType] = useState<OrderType>(
@@ -1670,7 +1672,7 @@ export function UnifiedOrderFlow({
           ? `${basePmLabel}${paymentProofImage ? ' (צורפה אסמכתא)' : paymentReference.trim() ? ` (אסמכתא: ${paymentReference.trim()})` : ''}`
           : basePmLabel;
 
-      const resolvedPhoneForMsg = (selectedUser?.phone || phoneInput || currentUser?.phone || '').trim();
+      const resolvedPhoneForMsg = phoneInput.trim();
       const submittedAtStr = formatIsraelDateTime(new Date());
       const waText = buildOrderWhatsAppMessage(
         savedOrderId,
@@ -1781,6 +1783,7 @@ export function UnifiedOrderFlow({
       setCartSummaryExpanded(false);
       setNoWhatsappOpen(false);
       setPhoneExistsNotice(false);
+      setNameConflictError('');
       setOrderFridayDate(getNextFridayISO());
       if (normalizedRole === 'admin') {
         setCustomerName('');
@@ -2098,10 +2101,11 @@ export function UnifiedOrderFlow({
                     <input
                       id="uof-name"
                       type="text"
-                      autoComplete="name"
+                      autoComplete="off"
                       value={customerName}
                       onChange={(e) => {
                         setCustomerName(e.target.value);
+                        setNameConflictError('');
                         if (normalizedRole === 'admin') {
                           if (selectedUser) setSelectedUser(null);
                           setShowUserSuggestions(true);
@@ -2112,6 +2116,11 @@ export function UnifiedOrderFlow({
                       className={`w-full ${normalizedRole === 'admin' ? 'pr-9 pl-3' : 'px-3'} py-2.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] focus:bg-white text-sm font-bold focus:border-[#C85A17] focus:outline-none`}
                     />
                   </div>
+                  {nameConflictError && (
+                    <div className="mt-1.5 px-2.5 py-1.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-extrabold">
+                      {nameConflictError}
+                    </div>
+                  )}
 
                   {normalizedRole === 'admin' &&
                     showUserSuggestions &&
@@ -2166,9 +2175,13 @@ export function UnifiedOrderFlow({
                       id="uof-phone"
                       type="tel"
                       inputMode="tel"
+                      autoComplete="off"
                       dir="ltr"
                       value={phoneInput}
-                      onChange={(e) => setPhoneInput(e.target.value)}
+                      onChange={(e) => {
+                        setPhoneInput(e.target.value);
+                        setNameConflictError('');
+                      }}
                       placeholder="050-0000000"
                       className="w-full pr-9 pl-3 py-2.5 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] focus:bg-white text-sm font-bold text-left tabular-nums focus:border-[#C85A17] focus:outline-none"
                     />
@@ -2182,18 +2195,38 @@ export function UnifiedOrderFlow({
 
                 <button
                   type="button"
-                  onClick={() => {
-                    if (!(selectedUser?.name || customerName).trim()) {
+                  disabled={checkingNameConflict}
+                  onClick={async () => {
+                    const cleanEntryName = (selectedUser?.name || customerName).trim();
+                    if (!cleanEntryName) {
                       setError('יש להזין שם');
                       return;
                     }
                     setError('');
+                    setNameConflictError('');
+                    if (normalizedRole === 'customer' && !selectedUser?.id) {
+                      setCheckingNameConflict(true);
+                      try {
+                        const excludeId = initialCustomer?.id || currentUser?.id || 0;
+                        const checkRes = await apiFetch<{ conflict?: boolean }>(
+                          `/api/public/check-customer-name?name=${encodeURIComponent(cleanEntryName)}&phone=${encodeURIComponent(phoneInput.trim())}${excludeId ? `&exclude_id=${excludeId}` : ''}`
+                        ).catch(() => ({ conflict: false }));
+                        if (checkRes.conflict) {
+                          setNameConflictError(
+                            'השם הזה כבר קיים במערכת — הוסיפו שם משפחה או מספר טלפון לזיהוי'
+                          );
+                          return;
+                        }
+                      } finally {
+                        setCheckingNameConflict(false);
+                      }
+                    }
                     setStep(2);
                   }}
-                  className="w-full h-11 rounded-2xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-sm font-black inline-flex items-center justify-center gap-1.5 shadow-sm"
+                  className="w-full h-11 rounded-2xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-60 text-white text-sm font-black inline-flex items-center justify-center gap-1.5 shadow-sm"
                 >
                   <Check className="w-4 h-4" />
-                  <span>אישור</span>
+                  <span>{checkingNameConflict ? 'בודק...' : 'אישור'}</span>
                 </button>
               </div>
             </div>
@@ -3387,7 +3420,7 @@ export function UnifiedOrderFlow({
 
           {/* ============== שלב 4: שלח למוכר (פירוט מלא התואם 1:1 לוואטסאפ) ============== */}
           {step === 4 && (() => {
-            const displayPhone = (selectedUser?.phone || phoneInput || currentUser?.phone || '').trim();
+            const displayPhone = phoneInput.trim();
             const submittedAtPreview = formatIsraelDateTime(new Date());
             const paymentDisplay =
               normalizedRole === 'supplier'
@@ -3711,7 +3744,7 @@ export function UnifiedOrderFlow({
             )}
 
             {step === 4 && (() => {
-              const effectiveDirectPhone = (selectedUser?.phone || phoneInput || currentUser?.phone || '').trim();
+              const effectiveDirectPhone = phoneInput.trim();
               const hasValidDirectPhone = effectiveDirectPhone.replace(/\D/g, '').length >= 9;
 
               return (
@@ -3789,6 +3822,7 @@ export function UnifiedOrderFlow({
                                   <input
                                     type="tel"
                                     inputMode="tel"
+                                    autoComplete="off"
                                     dir="ltr"
                                     value={phoneInput}
                                     onChange={(e) => setPhoneInput(e.target.value)}

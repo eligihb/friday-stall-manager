@@ -2519,6 +2519,49 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     } as T;
   }
 
+  const normalizeCustomerName = (raw: string) =>
+    String(raw || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const normalizePhoneDigits = (raw: string) => String(raw || '').replace(/\D/g, '');
+  const normalizePhoneTail = (raw: string) => {
+    const d = normalizePhoneDigits(raw);
+    return d.length >= 9 ? d.slice(-9) : d;
+  };
+  const hasCustomerNameCollision = (
+    name: string,
+    phone: string,
+    excludeUserId?: number | null
+  ): boolean => {
+    const normName = normalizeCustomerName(name);
+    if (!normName) return false;
+    const sameNameUsers = db.users.filter(
+      (u) =>
+        u.role !== 'admin' &&
+        (!excludeUserId || u.id !== excludeUserId) &&
+        normalizeCustomerName(u.name) === normName
+    );
+    if (sameNameUsers.length === 0) return false;
+    const incomingDigits = normalizePhoneDigits(phone);
+    if (incomingDigits.length < 9) return true;
+    const incomingTail = normalizePhoneTail(phone);
+    // אם המספר זהה לאחד הלקוחות עם אותו שם — קיימת התנגשות; אם הוא מספר תקין שונה — מותר ליצור לקוח נפרד
+    return sameNameUsers.some((u) => {
+      const existingTail = normalizePhoneTail(u.phone || '');
+      return existingTail.length >= 9 && existingTail === incomingTail;
+    });
+  };
+  const NAME_COLLISION_ERROR =
+    'השם הזה כבר קיים במערכת — הוסיפו שם משפחה או מספר טלפון לזיהוי';
+
+  // בדיקת התנגשות שם פרטית (מחזירה boolean בלבד — לעולם לא חושפת טלפון או פרטי לקוח קיים)
+  if (path === '/api/public/check-customer-name' && method === 'GET') {
+    const nameParam = String(q.get('name') || '');
+    const phoneParam = String(q.get('phone') || '');
+    const excludeId = Number(q.get('exclude_id') || 0) || null;
+    return {
+      conflict: hasCustomerNameCollision(nameParam, phoneParam, excludeId),
+    } as T;
+  }
+
   // עדכון פרטי לקוח אורח על אותו customer_id ללא יצירת כפילות
   if (path === '/api/public/customer-profile' && method === 'PUT') {
     const cid = Number(body.customer_id || 0);
@@ -2529,6 +2572,9 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     if (!nextName) throwErr('יש להזין שם מלא', 400);
     const target = db.users.find((u) => u.id === cid && u.role === 'customer');
     if (!target) throwErr('לקוח לא נמצא', 404);
+    if (hasCustomerNameCollision(nextName, nextPhone, cid)) {
+      throwErr(NAME_COLLISION_ERROR, 409);
+    }
     target.name = nextName;
     target.phone = nextPhone;
     if (nextNotes !== undefined) target.notes = nextNotes;
@@ -2685,31 +2731,37 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     if (!recipient_name) throwErr('יש להזין שם מלא', 400);
     if (!validItems.length) throwErr('יש לבחור לפחות מוצר אחד להזמנה', 400);
 
-    // מניעת כפילויות לפי מספר טלפון מנורמל (9 ספרות אחרונות), user_id קיים או שם זהה כשאין טלפון
-    const normTail = (p: string) => {
-      const d = p.replace(/\D/g, '');
-      return d.length >= 9 ? d.slice(-9) : d;
-    };
-    const phoneTail = normTail(phone);
+    // התאמה אך ורק לפי incomingUserId מפורש או טלפון תקין (9+ ספרות) — לעולם לא לפי טלפון ריק או שם בלבד!
+    const phoneDigitsOnly = normalizePhoneDigits(phone);
+    const phoneTail = normalizePhoneTail(phone);
 
     let matchedCustomer =
       (incomingUserId ? db.users.find((u) => u.id === incomingUserId && u.role !== 'admin') : null) ||
-      (phoneTail.length >= 7
-        ? db.users.find((u) => u.role !== 'admin' && normTail(u.phone || '') === phoneTail)
-        : null) ||
-      (!phone
+      (phoneDigitsOnly.length >= 9
         ? db.users.find(
-            (u) => u.role !== 'admin' && u.name.trim().toLowerCase() === recipient_name.toLowerCase()
+            (u) =>
+              u.role !== 'admin' &&
+              normalizePhoneDigits(u.phone || '').length >= 9 &&
+              normalizePhoneTail(u.phone || '') === phoneTail
           )
         : null) ||
       null;
 
     if (!matchedCustomer) {
+      if (hasCustomerNameCollision(recipient_name, phone, null)) {
+        throwErr(NAME_COLLISION_ERROR, 409);
+      }
       const maxUserId = Math.max(0, ...db.users.map((u) => Number(u.id) || 0));
       const newUid = Math.max(Number(db.nextIds.users) || 1, maxUserId + 1);
+      const maxCustNum = Math.max(
+        0,
+        ...db.users.map((u) => Number(u.customerNumber) || 0)
+      );
       db.nextIds.users = newUid + 1;
       matchedCustomer = {
         id: newUid,
+        uid: generateUniqueId('usr'),
+        customerNumber: maxCustNum + 1,
         name: recipient_name,
         phone,
         email: `customer${newUid}@teimani.local`,

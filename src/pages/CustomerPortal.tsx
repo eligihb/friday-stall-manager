@@ -10,6 +10,7 @@ import {
   Copy,
   CreditCard,
   ExternalLink,
+  LogOut,
   MessageCircle,
   Minus,
   MoreHorizontal,
@@ -211,6 +212,7 @@ export function CustomerPortal({
   const [profileNotes, setProfileNotes] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileSavedMsg, setProfileSavedMsg] = useState('');
+  const [profileConflictError, setProfileConflictError] = useState('');
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -663,7 +665,15 @@ export function CustomerPortal({
     if (!effectiveUser) return;
     setSavingProfile(true);
     setProfileSavedMsg('');
+    setProfileConflictError('');
     try {
+      const checkRes = await apiFetch<{ conflict?: boolean }>(
+        `/api/public/check-customer-name?name=${encodeURIComponent(profileName.trim())}&phone=${encodeURIComponent(profilePhone.trim())}&exclude_id=${encodeURIComponent(String(effectiveUser.id))}`
+      ).catch(() => ({ conflict: false }));
+      if (checkRes.conflict) {
+        setProfileConflictError('השם הזה כבר קיים במערכת — הוסיפו שם משפחה או מספר טלפון לזיהוי');
+        return;
+      }
       if (isGuestMode && guestSession) {
         await apiFetch('/api/public/customer-profile', {
           method: 'PUT',
@@ -695,10 +705,29 @@ export function CustomerPortal({
       setProfileSavedMsg('הפרטים נשמרו בהצלחה ✓');
       showToast('הפרטים עודכנו ✓');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'שגיאה בשמירת הפרטים');
+      const msg = err instanceof Error ? err.message : 'שגיאה בשמירת הפרטים';
+      if (msg.includes('השם הזה כבר קיים')) {
+        setProfileConflictError(msg);
+      } else {
+        showToast(msg);
+      }
     } finally {
       setSavingProfile(false);
     }
+  };
+
+  const handlePortalLogout = () => {
+    if (isGuestMode) {
+      setOrders([]);
+      setTransactions([]);
+      setCart({});
+      setProfileName('');
+      setProfilePhone('');
+      setProfileNotes('');
+      onClearGuestSession?.();
+      return;
+    }
+    void logout();
   };
 
   // סיכום לשונית תשלומים
@@ -865,10 +894,18 @@ export function CustomerPortal({
                   setUnifiedDuplicateOrder(null);
                   setUnifiedOrderOpen(true);
                 }}
-                className="px-2.5 py-1.5 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-xs font-extrabold inline-flex items-center gap-1 shrink-0 shadow-sm"
+                className="px-2 py-1.5 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap shrink-0 shadow-sm"
               >
                 <Plus className="w-3.5 h-3.5 shrink-0" />
                 <span>הזמנה נוספת</span>
+              </button>
+              <button
+                type="button"
+                onClick={handlePortalLogout}
+                className="px-2 py-1.5 rounded-xl bg-stone-100 hover:bg-red-50 border border-[#E8D5BE] hover:border-red-200 text-slate-700 hover:text-red-700 text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                <span>התנתק</span>
               </button>
               {cartTotalUnits > 0 && activeTab !== 'new_order' && (
                 <button
@@ -1410,9 +1447,17 @@ export function CustomerPortal({
                   type="text"
                   required
                   value={profileName}
-                  onChange={(e) => setProfileName(e.target.value)}
+                  onChange={(e) => {
+                    setProfileName(e.target.value);
+                    setProfileConflictError('');
+                  }}
                   className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8D5BE] bg-[#FAF6F0] text-sm font-bold"
                 />
+                {profileConflictError && (
+                  <div className="mt-1.5 px-2.5 py-1.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-extrabold">
+                    {profileConflictError}
+                  </div>
+                )}
               </div>
               <div>
                 <label className="block text-xs font-bold text-slate-600 mb-1">
@@ -1420,9 +1465,13 @@ export function CustomerPortal({
                 </label>
                 <input
                   type="tel"
+                  autoComplete="off"
                   dir="ltr"
                   value={profilePhone}
-                  onChange={(e) => setProfilePhone(e.target.value)}
+                  onChange={(e) => {
+                    setProfilePhone(e.target.value);
+                    setProfileConflictError('');
+                  }}
                   className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8D5BE] bg-[#FAF6F0] text-left text-sm font-bold tabular-nums"
                 />
               </div>
@@ -1458,18 +1507,10 @@ export function CustomerPortal({
         <div className="pt-4 pb-2 text-center">
           <button
             type="button"
-            onClick={() => {
-              if (isGuestMode) {
-                if (window.confirm('להתנתק ממסך הלקוח במכשיר זה? ההזמנות שלך יישארו שמורות במערכת.')) {
-                  onClearGuestSession?.();
-                }
-              } else {
-                void logout();
-              }
-            }}
+            onClick={handlePortalLogout}
             className="text-[11px] font-semibold text-stone-400 hover:text-stone-600 underline underline-offset-2 py-1"
           >
-            יציאה / החלף לקוח
+            התנתק / החלף לקוח
           </button>
         </div>
       </main>

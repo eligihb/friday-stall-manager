@@ -170,8 +170,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = async () => {
     stopImpersonation();
-    await apiFetch('/api/auth/logout', { method: 'POST' });
-    setRealUser(null);
+    try {
+      await apiFetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // ממשיכים לניקוי מלא גם במקרה של שגיאת רשת/שרת
+    } finally {
+      try {
+        window.localStorage.removeItem('fsm_session_uid');
+        window.localStorage.removeItem('fsm_session_role');
+        window.localStorage.removeItem('fsm_guest_session_v1');
+        window.localStorage.removeItem('fsm_admin_display_name');
+        window.sessionStorage.removeItem(IMPERSONATE_USER_KEY);
+        window.sessionStorage.removeItem(IMPERSONATE_UID_KEY);
+      } catch {
+        // ignore
+      }
+      setRealUser(null);
+      setImpersonatedUser(null);
+      try {
+        const cleanHash = window.location.hash.replace(/^#\/?/, '').split('?')[0];
+        if (cleanHash !== 'menu' && cleanHash !== 'order') {
+          window.location.hash = '';
+        }
+      } catch {
+        // ignore
+      }
+    }
   };
 
   return (
