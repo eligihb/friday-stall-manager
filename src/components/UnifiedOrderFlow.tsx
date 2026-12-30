@@ -493,6 +493,9 @@ export function UnifiedOrderFlow({
   const dateToastTimerRef = useRef<number | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{ src: string; title: string } | null>(null);
   const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
+  const [exitToast, setExitToast] = useState<string | null>(null);
+  const exitToastTimerRef = useRef<number | null>(null);
+  const [noWhatsappOpen, setNoWhatsappOpen] = useState(false);
 
   // שלב 3: תשלום (תשלום בדוכן מנטרל השאר; אחרת ביט/פייבוקס/העברה/אחר + אסמכתא; במנהל: נעילה + סכום + תקרה)
   const [payAtStall, setPayAtStall] = useState(true);
@@ -1686,13 +1689,17 @@ export function UnifiedOrderFlow({
     setSearchOpen(false);
     setSearchQuery('');
     setActiveCategory('pastries');
-    if (normalizedRole === 'admin') {
+    setCartSummaryExpanded(false);
+    setNoWhatsappOpen(false);
+    setPhoneExistsNotice(false);
+    setOrderFridayDate(getNextFridayISO());
+    if (normalizedRole === 'admin' || !isRegisteredCustomer) {
       setCustomerName('');
       setPhoneInput('');
       setSelectedUser(null);
       setStep(1);
     } else {
-      setStep(isRegisteredCustomer ? 2 : 1);
+      setStep(2);
     }
   }, [normalizedRole, isRegisteredCustomer]);
 
@@ -1746,22 +1753,35 @@ export function UnifiedOrderFlow({
 
   if (!open) return null;
 
-  const hasUnsavedDraft =
-    step !== 5 && (selectedItems.length > 0 || Boolean(notes.trim()) || mode === 'edit');
+  const hasUnsavedCart = step !== 5 && selectedItems.length > 0;
 
-  const performSafeExit = () => {
+  const performSafeExit = (toastMsg?: string) => {
     setExitConfirmOpen(false);
+    setNoWhatsappOpen(false);
     setError('');
+    startFreshNewOrder();
     if (embedded) {
-      startFreshNewOrder();
+      if (exitToastTimerRef.current !== null) {
+        window.clearTimeout(exitToastTimerRef.current);
+      }
+      setExitToast(toastMsg || 'הטופס אופס');
+      exitToastTimerRef.current = window.setTimeout(() => {
+        setExitToast(null);
+        exitToastTimerRef.current = null;
+      }, 2600);
+      try {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } catch {
+        // ignore
+      }
     } else {
       onClose();
     }
   };
 
   const handleRequestExit = () => {
-    if (!hasUnsavedDraft) {
-      performSafeExit();
+    if (!hasUnsavedCart) {
+      performSafeExit(step === 5 ? 'יצאת מההזמנה' : 'הטופס אופס');
       return;
     }
     setExitConfirmOpen(true);
@@ -1919,6 +1939,11 @@ export function UnifiedOrderFlow({
           {error && (
             <div className="px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold">
               {error}
+            </div>
+          )}
+          {exitToast && (
+            <div className="px-3 py-2 rounded-xl bg-[#172554] text-white text-xs font-extrabold text-center shadow-sm">
+              {exitToast}
             </div>
           )}
 
@@ -3593,40 +3618,6 @@ export function UnifiedOrderFlow({
                     </span>
                   </button>
 
-                  {normalizedRole === 'customer' && (
-                    <div className="space-y-1.5">
-                      <button
-                        type="button"
-                        disabled={saving || selectedItems.length === 0 || !hasValidDirectPhone}
-                        onClick={() => handleTriggerSubmit(false, 'direct')}
-                        className="w-full min-h-[42px] px-3 rounded-xl bg-[#172554] hover:bg-[#1E3A8A] disabled:bg-slate-200 disabled:text-slate-500 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors"
-                      >
-                        <Send className="w-3.5 h-3.5 shrink-0" />
-                        <span>{saving ? 'שומר...' : 'אין לי וואטסאפ — שלח הזמנה'}</span>
-                      </button>
-
-                      {!hasValidDirectPhone && (
-                        <div className="p-2.5 rounded-xl bg-blue-50/80 border border-blue-200 space-y-1.5">
-                          <div className="text-[11px] font-extrabold text-blue-950">
-                            לשליחה ללא וואטסאפ יש להזין מספר טלפון
-                          </div>
-                          <div className="relative">
-                            <Phone className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                            <input
-                              type="tel"
-                              inputMode="tel"
-                              dir="ltr"
-                              value={phoneInput}
-                              onChange={(e) => setPhoneInput(e.target.value)}
-                              placeholder="050-0000000"
-                              className="w-full pr-8 pl-3 py-1.5 rounded-lg border border-blue-300 bg-white text-xs font-bold text-left tabular-nums focus:border-[#1D4ED8] focus:outline-none"
-                            />
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
@@ -3650,6 +3641,62 @@ export function UnifiedOrderFlow({
                       <span>בטל הזמנה</span>
                     </button>
                   </div>
+
+                  {normalizedRole === 'customer' && (
+                    <div className="pt-1 text-center space-y-2">
+                      <button
+                        type="button"
+                        onClick={() => setNoWhatsappOpen((v) => !v)}
+                        className="text-[11px] text-stone-400 hover:text-stone-600 underline underline-offset-2 font-normal py-0.5"
+                      >
+                        אין לי וואטסאפ
+                      </button>
+
+                      {noWhatsappOpen && (
+                        <div className="p-2.5 rounded-xl bg-stone-50 border border-stone-200/80 space-y-2 text-right">
+                          {hasValidDirectPhone ? (
+                            <button
+                              type="button"
+                              disabled={saving || selectedItems.length === 0}
+                              onClick={() => handleTriggerSubmit(false, 'direct')}
+                              className="w-full h-9 px-3 rounded-lg bg-stone-700 hover:bg-stone-800 disabled:opacity-45 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
+                            >
+                              <Send className="w-3.5 h-3.5 shrink-0" />
+                              <span>{saving ? 'שומר...' : 'שלח ללא וואטסאפ'}</span>
+                            </button>
+                          ) : (
+                            <div className="space-y-1.5">
+                              <div className="text-[11px] font-semibold text-stone-500">
+                                נדרש טלפון לשליחה ללא וואטסאפ
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <div className="relative flex-1 min-w-0">
+                                  <Phone className="w-3.5 h-3.5 text-stone-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                                  <input
+                                    type="tel"
+                                    inputMode="tel"
+                                    dir="ltr"
+                                    value={phoneInput}
+                                    onChange={(e) => setPhoneInput(e.target.value)}
+                                    placeholder="050-0000000"
+                                    className="w-full pr-8 pl-2.5 py-1.5 rounded-lg border border-stone-300 bg-white text-xs font-semibold text-left tabular-nums focus:border-stone-500 focus:outline-none"
+                                  />
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={saving || selectedItems.length === 0 || !hasValidDirectPhone}
+                                  onClick={() => handleTriggerSubmit(false, 'direct')}
+                                  className="h-8 px-3 rounded-lg bg-stone-700 hover:bg-stone-800 disabled:opacity-40 text-white text-xs font-bold shrink-0"
+                                >
+                                  שלח
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })()}
@@ -4109,14 +4156,14 @@ export function UnifiedOrderFlow({
         }}
       />
 
-      {/* ============== חלונית אישור ביטול ויציאה (כשיש פריטים בסל או שינויים שלא נשמרו) ============== */}
+      {/* ============== חלונית אישור ביטול ויציאה (כשיש פריטים בסל) ============== */}
       {exitConfirmOpen && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label="לבטל את ההזמנה ולצאת?"
           onClick={() => setExitConfirmOpen(false)}
-          className="fixed inset-0 z-[75] bg-black/65 backdrop-blur-[2px] flex items-center justify-center p-4 animate-fade-in"
+          className="fixed inset-0 z-[9999] bg-black/65 backdrop-blur-[2px] flex items-center justify-center p-4 animate-fade-in"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -4134,7 +4181,7 @@ export function UnifiedOrderFlow({
             <div className="flex flex-col gap-2 pt-1">
               <button
                 type="button"
-                onClick={performSafeExit}
+                onClick={() => performSafeExit('יצאת מההזמנה')}
                 className="w-full min-h-[42px] rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-black"
               >
                 כן, בטל וצא
