@@ -35,6 +35,11 @@ import { ROLE_LABELS } from './lib/format';
 import { apiFetch } from './lib/api';
 import { decodeOrderLinkPayload, persistImportedOrderBackup } from './lib/orderLinkCodec';
 import { ensureWeeklyFridayBackup } from './lib/backupManager';
+import {
+  clearGuestSession,
+  loadGuestSession,
+  type GuestSession,
+} from './lib/guestSession';
 
 const VALID_TABS: AdminTab[] = [
   'dashboard',
@@ -182,6 +187,7 @@ function AppRouter() {
   const { user, realUser, impersonatedUser, stopImpersonation, loading } = useAuth();
   const [adminTab, setAdminTabState] = useState<AdminTab>(() => getTabFromHash());
   const [specialRoute, setSpecialRoute] = useState(() => parseSpecialRoute());
+  const [guestSession, setGuestSession] = useState<GuestSession | null>(() => loadGuestSession());
   const [creatingTestOrder, setCreatingTestOrder] = useState(false);
   const [lastTestOrderId, setLastTestOrderId] = useState<number | null>(null);
 
@@ -228,8 +234,21 @@ function AppRouter() {
     }
   }, [specialRoute.directOrderId, specialRoute.encodedOrderData]);
 
-  // קישור הלקוחות (#/menu ו-#/order) נפתח ישירות לאשף ההזמנה במצב אורח (ללא כניסת ספקים/ניהול)
+  // קישור הלקוחות (#/menu ו-#/order): למכשיר שכבר הזמין -> CustomerPortal (ההזמנות שלי); למכשיר חדש -> אשף ההזמנה
   if (specialRoute.isDigitalMenu) {
+    if (guestSession && guestSession.customerId > 0) {
+      return (
+        <CustomerPortal
+          guestSession={guestSession}
+          initialTab="my_orders"
+          onUpdateGuestSession={(next) => setGuestSession(next)}
+          onClearGuestSession={() => {
+            clearGuestSession();
+            setGuestSession(null);
+          }}
+        />
+      );
+    }
     return (
       <UnifiedOrderFlow
         open
@@ -237,6 +256,12 @@ function AppRouter() {
         mode="create"
         role="customer"
         onClose={() => {}}
+        onGoToMyOrders={() => {
+          const fresh = loadGuestSession();
+          if (fresh && fresh.customerId > 0) {
+            setGuestSession(fresh);
+          }
+        }}
       />
     );
   }

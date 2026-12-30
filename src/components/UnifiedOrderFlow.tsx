@@ -81,6 +81,7 @@ import {
   type CustomerProductVariant,
 } from '../lib/productArtwork';
 import { pushLocalStateToCloud } from '../lib/supabaseSync';
+import { saveGuestSession } from '../lib/guestSession';
 import { appendActivityLog } from '../lib/activityLog';
 import { filterUsersByNameOrPhone, getPhoneLast4 } from '../lib/whatsappParser';
 import { useAuth } from '../context/AuthContext';
@@ -124,6 +125,17 @@ export interface UnifiedOrderFlowProps {
   embedded?: boolean;
   /** כפתור "כניסת ספקים / ניהול" בבר העליון במצב אורח */
   onOpenStaffLogin?: () => void;
+  /** האם קיים סשן לקוח/הזמנות קודמות לחזור אליו (למשל פתיחה מ-CustomerPortal) */
+  hasExistingCustomerSession?: boolean;
+  /** מעבר ישיר למסך ההזמנות שלי (CustomerPortal) לאחר הזמנה או יציאה */
+  onGoToMyOrders?: () => void;
+  /** callback מיד עם שמירת הזמנת אורח (לשמירת סשן אורח במכשיר) */
+  onGuestOrderCreated?: (info: {
+    customerId: number;
+    orderId: number;
+    name: string;
+    phone: string;
+  }) => void;
 }
 
 type CategoryTabKey = Exclude<CustomerMenuCategory, 'all'>;
@@ -385,6 +397,9 @@ export function UnifiedOrderFlow({
   onViewOrder,
   embedded = false,
   onOpenStaffLogin,
+  hasExistingCustomerSession = false,
+  onGoToMyOrders,
+  onGuestOrderCreated,
 }: UnifiedOrderFlowProps) {
   const { fridayDate: contextFriday, triggerRefresh } = useFriday();
   const { user: currentUser, realUser } = useAuth();
@@ -398,7 +413,10 @@ export function UnifiedOrderFlow({
   const effectiveIsAdmin = normalizedRole === 'admin' && currentUser?.role === 'admin';
   const isRegisteredCustomer =
     normalizedRole === 'customer' &&
-    Boolean(currentUser && (currentUser.id > 0 || currentUser.name?.trim()));
+    Boolean(
+      (currentUser && (currentUser.id > 0 || currentUser.name?.trim())) ||
+        (initialCustomer && initialCustomer.id > 0 && initialCustomer.name?.trim())
+    );
 
   // שלבים גלויים בסרגל העליון: ללקוחה רשומה שלב 1 (פרטים) מדולג אוטומטית
   const visibleSteps = useMemo<
@@ -1424,8 +1442,38 @@ export function UnifiedOrderFlow({
         : {};
 
       let savedOrderId = initialOrder?.id || 0;
+      let savedGuestCustomerId = initialCustomer?.id || initialOrder?.user_id || 0;
 
-      if (mode === 'edit' && initialOrder) {
+      if (mode === 'edit' && initialOrder && !currentUser && normalizedRole === 'customer') {
+        const payPrefVal = payAtStall
+          ? 'cash_pickup'
+          : prepayMethod === 'bit'
+          ? 'bit'
+          : prepayMethod === 'paybox'
+          ? 'paybox'
+          : prepayMethod === 'transfer'
+          ? 'bank_transfer'
+          : 'cash_pickup';
+        const res = await apiFetch<{ id?: number; customer_id?: number; user_id?: number }>(
+          '/api/public/orders',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              replace_order_id: initialOrder.id,
+              customer_id: savedGuestCustomerId || undefined,
+              friday_date: resolvedAccountingFriday,
+              recipient_name: cleanName,
+              phone: phoneInput.trim(),
+              payment_preference: payPrefVal,
+              sent_channel: effectiveChannel,
+              notes: combinedNotes,
+              items: itemsPayload,
+            }),
+          }
+        );
+        savedOrderId = Number(res.id || initialOrder.id);
+        savedGuestCustomerId = Number(res.customer_id || res.user_id || savedGuestCustomerId || 0);
+      } else if (mode === 'edit' && initialOrder) {
         // אם תשלום קיים נשאר נעול (המנהל ערך רק מוצרים ולא לחץ "ערוך תשלום") — לא שולחים paid_amount כדי לשמר את הכרטסת ללא שינוי
         const shouldSendPaymentUpdate = effectiveIsAdmin && !isAdminPaymentLocked;
         await apiFetch(`/api/orders/${initialOrder.id}`, {
@@ -1486,22 +1534,41 @@ export function UnifiedOrderFlow({
           : prepayMethod === 'transfer'
           ? 'bank_transfer'
           : 'cash_pickup';
-        const res = await apiFetch<{ id?: number; order_id?: number; total_amount?: number }>(
-          '/api/public/orders',
-          {
-            method: 'POST',
-            body: JSON.stringify({
-              friday_date: resolvedAccountingFriday,
-              recipient_name: cleanName,
-              phone: phoneInput.trim(),
-              payment_preference: payPrefVal,
-              sent_channel: effectiveChannel,
-              notes: combinedNotes,
-              items: itemsPayload,
-            }),
-          }
-        );
+        const res = await apiFetch<{
+          id?: number;
+          order_id?: number;
+          customer_id?: number;
+          user_id?: number;
+          total_amount?: number;
+        }>('/api/public/orders', {
+          method: 'POST',
+          body: JSON.stringify({
+            ...(savedGuestCustomerId ? { customer_id: savedGuestCustomerId } : {}),
+            friday_date: resolvedAccountingFriday,
+            recipient_name: cleanName,
+            phone: phoneInput.trim(),
+            payment_preference: payPrefVal,
+            sent_channel: effectiveChannel,
+            notes: combinedNotes,
+            items: itemsPayload,
+          }),
+        });
         savedOrderId = Number(res.id || res.order_id || 0);
+        savedGuestCustomerId = Number(res.customer_id || res.user_id || savedGuestCustomerId || 0);
+        if (savedGuestCustomerId > 0) {
+          saveGuestSession({
+            customerId: savedGuestCustomerId,
+            name: cleanName,
+            phone: phoneInput.trim(),
+            orderId: savedOrderId || undefined,
+          });
+          onGuestOrderCreated?.({
+            customerId: savedGuestCustomerId,
+            orderId: savedOrderId,
+            name: cleanName,
+            phone: phoneInput.trim(),
+          });
+        }
       } else {
         const res = await apiFetch<{ id: number; total_amount: number }>('/api/orders', {
           method: 'POST',
@@ -1532,18 +1599,31 @@ export function UnifiedOrderFlow({
         savedOrderId = res.id;
       }
 
-      if (currentUser && normalizedRole === 'customer' && !payAtStall && savedOrderId) {
+      if (normalizedRole === 'customer' && !payAtStall && savedOrderId) {
         const declaredAmount =
           prepayMethod === 'bit' && bitPayNow > 0 ? bitPayNow : totals.amount;
-        await apiFetch(`/api/orders/${savedOrderId}/payment-proof`, {
-          method: 'POST',
-          body: JSON.stringify({
-            payment_method: chosenPm,
-            payment_proof_image: paymentProofImage || undefined,
-            payment_reference: paymentReference.trim() || undefined,
-            amount: declaredAmount,
-          }),
-        }).catch(() => {});
+        if (currentUser) {
+          await apiFetch(`/api/orders/${savedOrderId}/payment-proof`, {
+            method: 'POST',
+            body: JSON.stringify({
+              payment_method: chosenPm,
+              payment_proof_image: paymentProofImage || undefined,
+              payment_reference: paymentReference.trim() || undefined,
+              amount: declaredAmount,
+            }),
+          }).catch(() => {});
+        } else if (paymentProofImage || paymentReference.trim()) {
+          await apiFetch(`/api/public/orders/${savedOrderId}/payment-proof`, {
+            method: 'POST',
+            body: JSON.stringify({
+              customer_id: savedGuestCustomerId || undefined,
+              payment_method: chosenPm,
+              payment_proof_image: paymentProofImage || undefined,
+              payment_reference: paymentReference.trim() || undefined,
+              amount: declaredAmount,
+            }),
+          }).catch(() => {});
+        }
       }
 
       if (savedOrderId && !payAtStall && (prepayMethod === 'bit' || prepayMethod === 'paybox' || prepayMethod === 'transfer')) {
@@ -1610,9 +1690,16 @@ export function UnifiedOrderFlow({
         } else {
           // שמירה סינכרונית של whatsapp_sent_at לפני פתיחת וואטסאפ כדי שלא יאבד במעבר אפליקציה במובייל
           if (savedOrderId) {
-            await apiFetch(`/api/orders/${savedOrderId}/whatsapp-sent`, {
-              method: 'POST',
-            }).catch(() => {});
+            if (currentUser) {
+              await apiFetch(`/api/orders/${savedOrderId}/whatsapp-sent`, {
+                method: 'POST',
+              }).catch(() => {});
+            } else {
+              await apiFetch(`/api/public/orders/${savedOrderId}/whatsapp-sent`, {
+                method: 'POST',
+                body: JSON.stringify({ customer_id: savedGuestCustomerId || undefined }),
+              }).catch(() => {});
+            }
           }
           window.open(waUrl, '_blank', 'noopener,noreferrer');
         }
@@ -1754,28 +1841,40 @@ export function UnifiedOrderFlow({
   if (!open) return null;
 
   const hasUnsavedCart = step !== 5 && selectedItems.length > 0;
+  const hasTypedEntryFields = Boolean(customerName.trim() || phoneInput.trim());
+  const showExitButton =
+    step !== 1 ||
+    !embedded ||
+    Boolean(hasExistingCustomerSession) ||
+    hasTypedEntryFields ||
+    selectedItems.length > 0;
 
   const performSafeExit = (toastMsg?: string) => {
     setExitConfirmOpen(false);
     setNoWhatsappOpen(false);
     setError('');
-    startFreshNewOrder();
-    if (embedded) {
-      if (exitToastTimerRef.current !== null) {
-        window.clearTimeout(exitToastTimerRef.current);
-      }
-      setExitToast(toastMsg || 'הטופס אופס');
-      exitToastTimerRef.current = window.setTimeout(() => {
-        setExitToast(null);
-        exitToastTimerRef.current = null;
-      }, 2600);
-      try {
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-      } catch {
-        // ignore
-      }
-    } else {
+    if (!embedded) {
+      startFreshNewOrder();
       onClose();
+      return;
+    }
+    if (onGoToMyOrders && (hasExistingCustomerSession || step === 5)) {
+      onGoToMyOrders();
+      return;
+    }
+    startFreshNewOrder();
+    if (exitToastTimerRef.current !== null) {
+      window.clearTimeout(exitToastTimerRef.current);
+    }
+    setExitToast(toastMsg || 'הטופס אופס');
+    exitToastTimerRef.current = window.setTimeout(() => {
+      setExitToast(null);
+      exitToastTimerRef.current = null;
+    }, 2600);
+    try {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch {
+      // ignore
     }
   };
 
@@ -1868,14 +1967,20 @@ export function UnifiedOrderFlow({
                   <span>כניסת ספקים / ניהול</span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={handleRequestExit}
-                className="h-8 px-2 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-extrabold inline-flex items-center gap-0.5 whitespace-nowrap shrink-0"
-              >
-                <X className="w-3.5 h-3.5 shrink-0" />
-                <span>יציאה</span>
-              </button>
+              {showExitButton && (
+                <button
+                  type="button"
+                  onClick={handleRequestExit}
+                  className="h-8 px-2 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-extrabold inline-flex items-center gap-0.5 whitespace-nowrap shrink-0"
+                >
+                  <X className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {!embedded && (normalizedRole === 'customer' || hasExistingCustomerSession)
+                      ? 'חזור להזמנות'
+                      : 'יציאה'}
+                  </span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -3703,31 +3808,60 @@ export function UnifiedOrderFlow({
 
             {step === 5 && (
               <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={startFreshNewOrder}
-                  className="h-11 rounded-2xl bg-[#FFF7ED] hover:bg-amber-100 border border-[#C85A17] text-[#9A3412] text-xs font-black inline-flex items-center justify-center gap-1"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>בצע הזמנה נוספת</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={embedded ? startFreshNewOrder : onClose}
-                  className="h-11 rounded-2xl bg-[#231A14] hover:bg-slate-800 text-white text-xs font-black inline-flex items-center justify-center gap-1"
-                >
-                  {normalizedRole === 'admin' ? (
-                    <>
-                      <ListChecks className="w-4 h-4" />
-                      <span>חזור להזמנות</span>
-                    </>
-                  ) : (
-                    <>
-                      <X className="w-4 h-4" />
-                      <span>יציאה</span>
-                    </>
-                  )}
-                </button>
+                {normalizedRole === 'customer' && (onGoToMyOrders || !embedded) ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onGoToMyOrders) {
+                          onGoToMyOrders();
+                        } else {
+                          onClose();
+                        }
+                      }}
+                      className="h-11 rounded-2xl bg-[#172554] hover:bg-[#1E3A8A] text-white text-xs font-black inline-flex items-center justify-center gap-1 shadow-sm"
+                    >
+                      <ListChecks className="w-4 h-4 shrink-0" />
+                      <span>להזמנות שלי</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={startFreshNewOrder}
+                      className="h-11 rounded-2xl bg-[#FFF7ED] hover:bg-amber-100 border border-[#C85A17] text-[#9A3412] text-xs font-black inline-flex items-center justify-center gap-1"
+                    >
+                      <Plus className="w-4 h-4 shrink-0" />
+                      <span>הזמנה נוספת</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={startFreshNewOrder}
+                      className="h-11 rounded-2xl bg-[#FFF7ED] hover:bg-amber-100 border border-[#C85A17] text-[#9A3412] text-xs font-black inline-flex items-center justify-center gap-1"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>בצע הזמנה נוספת</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={embedded ? startFreshNewOrder : onClose}
+                      className="h-11 rounded-2xl bg-[#231A14] hover:bg-slate-800 text-white text-xs font-black inline-flex items-center justify-center gap-1"
+                    >
+                      {normalizedRole === 'admin' ? (
+                        <>
+                          <ListChecks className="w-4 h-4" />
+                          <span>חזור להזמנות</span>
+                        </>
+                      ) : (
+                        <>
+                          <X className="w-4 h-4" />
+                          <span>יציאה</span>
+                        </>
+                      )}
+                    </button>
+                  </>
+                )}
               </div>
             )}
           </footer>

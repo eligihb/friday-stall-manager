@@ -46,13 +46,14 @@ import {
   PAYMENT_METHOD_LABELS,
 } from '../lib/format';
 import { loadStorefrontConfig } from '../lib/storefrontConfig';
+import { saveGuestSession, type GuestSession } from '../lib/guestSession';
 import { canCustomerSelfCancel } from '../lib/orderCutoff';
 import { buildWhatsAppShareUrl } from '../lib/whatsappFormat';
 import { BottomSheet } from '../components/BottomSheet';
 import { PaymentProofUpload, PaymentProofViewerButton } from '../components/PaymentProofUpload';
 import { UnifiedOrderFlow } from '../components/UnifiedOrderFlow';
 import { UnifiedProductPicker } from '../components/UnifiedProductPicker';
-import type { BusinessSettings, Order, PaymentMethod, Product, Transaction } from '../types';
+import type { BusinessSettings, Order, PaymentMethod, Product, Transaction, User } from '../types';
 
 type PortalTab = 'new_order' | 'my_orders' | 'profile';
 type PrepayChoice = 'bit' | 'paybox' | 'transfer' | 'other';
@@ -97,13 +98,43 @@ async function copyTextSafe(text: string): Promise<void> {
   }
 }
 
-export function CustomerPortal() {
-  const { user, impersonatedUser, refreshUser } = useAuth();
+export interface CustomerPortalProps {
+  guestSession?: GuestSession | null;
+  onUpdateGuestSession?: (next: GuestSession) => void;
+  onClearGuestSession?: () => void;
+  initialTab?: PortalTab;
+}
+
+export function CustomerPortal({
+  guestSession = null,
+  onUpdateGuestSession,
+  onClearGuestSession,
+  initialTab,
+}: CustomerPortalProps = {}) {
+  const { user, impersonatedUser, refreshUser, logout } = useAuth();
+  const isGuestMode = Boolean(!user && guestSession && guestSession.customerId > 0);
+  const effectiveUser = useMemo<User | null>(() => {
+    if (user) return user;
+    if (guestSession && guestSession.customerId > 0) {
+      return {
+        id: guestSession.customerId,
+        name: guestSession.name,
+        phone: guestSession.phone,
+        email: '',
+        role: 'customer',
+        balance: 0,
+        notes: '',
+      };
+    }
+    return null;
+  }, [user, guestSession]);
   const upcomingFriday = useMemo(() => getNextFridayISO(), []);
   const fridayOptions = useMemo(() => getUpcomingFridays(5), []);
   const storefrontCfg = useMemo(() => loadStorefrontConfig(), []);
 
-  const [activeTab, setActiveTab] = useState<PortalTab>('new_order');
+  const [activeTab, setActiveTab] = useState<PortalTab>(
+    initialTab || (isGuestMode ? 'my_orders' : 'new_order')
+  );
   useEffect(() => {
     if ((activeTab as string) === 'payments') {
       setActiveTab('my_orders');
@@ -187,43 +218,66 @@ export function CustomerPortal() {
   }, []);
 
   const loadData = useCallback(async () => {
-    if (!user) return;
+    if (!effectiveUser) return;
     setLoading(true);
     try {
-      const uidQuery = `?user_id=${encodeURIComponent(String(user.id))}`;
-      const [pRes, oRes, txRes, sRes] = await Promise.all([
-        apiFetch<{ products: Product[] }>('/api/products'),
-        apiFetch<{ orders: Order[] }>(`/api/orders${uidQuery}`),
-        apiFetch<{ transactions: Transaction[] }>(`/api/me/transactions${uidQuery}`).catch(() => ({
-          transactions: [] as Transaction[],
-        })),
-        apiFetch<{ settings: BusinessSettings }>('/api/settings').catch(() => ({ settings: null })),
-      ]);
-      setProducts(pRes.products || []);
-      setOrders(oRes.orders || []);
-      setTransactions(txRes.transactions || []);
-      if (sRes.settings) setBizSettings(sRes.settings);
+      if (isGuestMode && guestSession) {
+        const [pubRes, histRes] = await Promise.all([
+          apiFetch<{
+            products?: Product[];
+            settings?: BusinessSettings | null;
+          }>('/api/public/storefront'),
+          apiFetch<{
+            customer?: { id: number; name: string; phone: string; notes?: string } | null;
+            orders?: Order[];
+            transactions?: Transaction[];
+          }>(`/api/public/customer-history?customer_id=${encodeURIComponent(String(guestSession.customerId))}`),
+        ]);
+        setProducts(pubRes.products || []);
+        setOrders(histRes.orders || []);
+        setTransactions(histRes.transactions || []);
+        if (pubRes.settings) setBizSettings(pubRes.settings);
+        if (histRes.customer) {
+          setProfileName(histRes.customer.name || guestSession.name || '');
+          setProfilePhone(histRes.customer.phone || guestSession.phone || '');
+          setProfileNotes(histRes.customer.notes || '');
+        }
+      } else if (user) {
+        const uidQuery = `?user_id=${encodeURIComponent(String(user.id))}`;
+        const [pRes, oRes, txRes, sRes] = await Promise.all([
+          apiFetch<{ products: Product[] }>('/api/products'),
+          apiFetch<{ orders: Order[] }>(`/api/orders${uidQuery}`),
+          apiFetch<{ transactions: Transaction[] }>(`/api/me/transactions${uidQuery}`).catch(() => ({
+            transactions: [] as Transaction[],
+          })),
+          apiFetch<{ settings: BusinessSettings }>('/api/settings').catch(() => ({ settings: null })),
+        ]);
+        setProducts(pRes.products || []);
+        setOrders(oRes.orders || []);
+        setTransactions(txRes.transactions || []);
+        if (sRes.settings) setBizSettings(sRes.settings);
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'שגיאה בטעינת הנתונים');
     } finally {
       setLoading(false);
     }
-  }, [user, showToast]);
+  }, [effectiveUser, isGuestMode, guestSession, user, showToast]);
 
   useEffect(() => {
     void loadData();
   }, [loadData]);
 
   useEffect(() => {
-    if (user) {
-      setProfileName(user.name || '');
-      setProfilePhone(user.phone || '');
-      setProfileNotes(user.notes || '');
-      if (!notes && user.notes) {
-        setNotes(user.notes);
+    if (effectiveUser) {
+      setProfileName(effectiveUser.name || '');
+      setProfilePhone(effectiveUser.phone || '');
+      setProfileNotes(effectiveUser.notes || '');
+      if (!notes && effectiveUser.notes) {
+        setNotes(effectiveUser.notes);
       }
     }
-  }, [user]);
+  }, [effectiveUser]);
 
   const productById = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
 
@@ -536,7 +590,14 @@ export function CustomerPortal() {
       setHandoffOrder((prev) => (prev && prev.id === orderId ? { ...prev, whatsappSent: true } : prev));
     }
     try {
-      await apiFetch(`/api/orders/${orderId}/whatsapp-sent`, { method: 'POST' });
+      if (isGuestMode && guestSession) {
+        await apiFetch(`/api/public/orders/${orderId}/whatsapp-sent`, {
+          method: 'POST',
+          body: JSON.stringify({ customer_id: guestSession.customerId }),
+        });
+      } else {
+        await apiFetch(`/api/orders/${orderId}/whatsapp-sent`, { method: 'POST' });
+      }
     } catch {
       // non-fatal
     }
@@ -559,16 +620,30 @@ export function CustomerPortal() {
     setProofUploading(true);
     setProofError('');
     try {
-      await apiFetch(`/api/orders/${proofTargetOrder.id}/payment-proof`, {
-        method: 'POST',
-        body: JSON.stringify({
-          payment_proof_image: proofImage || undefined,
-          payment_reference: proofRefInput.trim() || undefined,
-          payment_method: proofMethod,
-          amount: proofTargetOrder.amount,
-          notes: proofNoteInput.trim() || undefined,
-        }),
-      });
+      if (isGuestMode && guestSession) {
+        await apiFetch(`/api/public/orders/${proofTargetOrder.id}/payment-proof`, {
+          method: 'POST',
+          body: JSON.stringify({
+            customer_id: guestSession.customerId,
+            payment_proof_image: proofImage || undefined,
+            payment_reference: proofRefInput.trim() || undefined,
+            payment_method: proofMethod,
+            amount: proofTargetOrder.amount,
+            notes: proofNoteInput.trim() || undefined,
+          }),
+        });
+      } else {
+        await apiFetch(`/api/orders/${proofTargetOrder.id}/payment-proof`, {
+          method: 'POST',
+          body: JSON.stringify({
+            payment_proof_image: proofImage || undefined,
+            payment_reference: proofRefInput.trim() || undefined,
+            payment_method: proofMethod,
+            amount: proofTargetOrder.amount,
+            notes: proofNoteInput.trim() || undefined,
+          }),
+        });
+      }
       setProofTargetOrder(null);
       setProofImage(null);
       setProofRefInput('');
@@ -585,20 +660,38 @@ export function CustomerPortal() {
   // שמירת פרטים אישיים
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) return;
+    if (!effectiveUser) return;
     setSavingProfile(true);
     setProfileSavedMsg('');
     try {
-      await apiFetch('/api/me/profile', {
-        method: 'PUT',
-        body: JSON.stringify({
-          user_id: user.id,
+      if (isGuestMode && guestSession) {
+        await apiFetch('/api/public/customer-profile', {
+          method: 'PUT',
+          body: JSON.stringify({
+            customer_id: guestSession.customerId,
+            name: profileName.trim(),
+            phone: profilePhone.trim(),
+            notes: profileNotes.trim(),
+          }),
+        });
+        const updated = saveGuestSession({
+          customerId: guestSession.customerId,
           name: profileName.trim(),
           phone: profilePhone.trim(),
-          notes: profileNotes.trim(),
-        }),
-      });
-      await refreshUser().catch(() => {});
+        });
+        if (updated) onUpdateGuestSession?.(updated);
+      } else if (user) {
+        await apiFetch('/api/me/profile', {
+          method: 'PUT',
+          body: JSON.stringify({
+            user_id: user.id,
+            name: profileName.trim(),
+            phone: profilePhone.trim(),
+            notes: profileNotes.trim(),
+          }),
+        });
+        await refreshUser().catch(() => {});
+      }
       setProfileSavedMsg('הפרטים נשמרו בהצלחה ✓');
       showToast('הפרטים עודכנו ✓');
     } catch (err) {
@@ -758,34 +851,49 @@ export function CustomerPortal() {
               </span>
               <div className="min-w-0 flex items-center gap-1.5">
                 <span className="font-extrabold text-sm text-slate-900 truncate">
-                  היי {user?.name || 'לקוח יקר'}
+                  היי {effectiveUser?.name || 'לקוח יקר'}
                 </span>
                 <span className="text-[11px] text-slate-400 hidden sm:inline">· דוכן תימני לשישי</span>
               </div>
             </div>
-            {cartTotalUnits > 0 && activeTab !== 'new_order' && (
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => {
-                  setCartStep('cart');
-                  setCartDrawerOpen(true);
+                  setUnifiedOrderMode('create');
+                  setUnifiedEditOrder(null);
+                  setUnifiedDuplicateOrder(null);
+                  setUnifiedOrderOpen(true);
                 }}
-                className="px-2.5 py-1 rounded-xl bg-[#C85A17] text-white text-xs font-extrabold inline-flex items-center gap-1 shrink-0 shadow-sm"
+                className="px-2.5 py-1.5 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-xs font-extrabold inline-flex items-center gap-1 shrink-0 shadow-sm"
               >
-                <ShoppingBag className="w-3.5 h-3.5" />
-                <span>{cartTotalUnits}</span>
-                <span>·</span>
-                <span className="tabular-nums">{formatILS(cartTotalAmount)}</span>
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span>הזמנה נוספת</span>
               </button>
-            )}
+              {cartTotalUnits > 0 && activeTab !== 'new_order' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCartStep('cart');
+                    setCartDrawerOpen(true);
+                  }}
+                  className="px-2.5 py-1 rounded-xl bg-[#172554] text-white text-xs font-extrabold inline-flex items-center gap-1 shrink-0 shadow-sm"
+                >
+                  <ShoppingBag className="w-3.5 h-3.5" />
+                  <span>{cartTotalUnits}</span>
+                  <span>·</span>
+                  <span className="tabular-nums">{formatILS(cartTotalAmount)}</span>
+                </button>
+              )}
+            </div>
           </div>
 
           <nav className="grid grid-cols-3 gap-1 bg-[#FAF6F0] p-1 rounded-2xl border border-[#E8D5BE]">
             {(
               [
-                { key: 'new_order', label: 'הזמנה חדשה', Icon: ShoppingBag },
                 { key: 'my_orders', label: 'ההזמנות שלי', Icon: Package },
-                { key: 'profile', label: 'הפרטים שלי', Icon: UserIcon },
+                { key: 'new_order', label: 'הזמנה נוספת', Icon: ShoppingBag },
+                { key: 'profile', label: 'עריכת פרטים', Icon: UserIcon },
               ] as const
             ).map(({ key, label, Icon }) => {
               const active = activeTab === key;
@@ -793,7 +901,16 @@ export function CustomerPortal() {
                 <button
                   key={key}
                   type="button"
-                  onClick={() => setActiveTab(key)}
+                  onClick={() => {
+                    if (key === 'new_order' && isGuestMode) {
+                      setUnifiedOrderMode('create');
+                      setUnifiedEditOrder(null);
+                      setUnifiedDuplicateOrder(null);
+                      setUnifiedOrderOpen(true);
+                      return;
+                    }
+                    setActiveTab(key);
+                  }}
                   className={`py-1.5 px-1 rounded-xl text-[11px] font-extrabold flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 transition-all ${
                     active
                       ? 'bg-[#1E242B] text-white shadow-sm'
@@ -1101,15 +1218,27 @@ export function CustomerPortal() {
                                     if (!window.confirm(`לבקש ביטול עבור הזמנה ${formatOrderCode(o.id)}?`)) return;
                                     setCancellingOrderId(o.id);
                                     try {
-                                      const res = await apiFetch<{ ok: boolean; customer_message?: string }>(
-                                        `/api/orders/${o.id}/cancel`,
-                                        {
-                                          method: 'POST',
-                                          body: JSON.stringify({
-                                            reason: 'בוטלה על ידי הלקוח',
-                                          }),
-                                        }
-                                      );
+                                      const res = isGuestMode
+                                        ? await apiFetch<{ ok: boolean; customer_message?: string }>(
+                                            '/api/public/request-cancel',
+                                            {
+                                              method: 'POST',
+                                              body: JSON.stringify({
+                                                order_id: o.id,
+                                                phone: effectiveUser?.phone || '',
+                                                reason: 'בוטלה על ידי הלקוח',
+                                              }),
+                                            }
+                                          )
+                                        : await apiFetch<{ ok: boolean; customer_message?: string }>(
+                                            `/api/orders/${o.id}/cancel`,
+                                            {
+                                              method: 'POST',
+                                              body: JSON.stringify({
+                                                reason: 'בוטלה על ידי הלקוח',
+                                              }),
+                                            }
+                                          );
                                       showToast(res.customer_message || 'בקשת הביטול נשלחה וממתינה לאישור המוכר.');
                                       await loadData();
                                     } catch (err) {
@@ -1286,7 +1415,9 @@ export function CustomerPortal() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-slate-600 mb-1">טלפון</label>
+                <label className="block text-xs font-bold text-slate-600 mb-1">
+                  טלפון <span className="text-slate-400 font-semibold">(לא חובה)</span>
+                </label>
                 <input
                   type="tel"
                   dir="ltr"
@@ -1322,6 +1453,25 @@ export function CustomerPortal() {
             </form>
           </section>
         )}
+
+        {/* כפתור קטן ושקט בתחתית הפורטל ליציאה / החלפת לקוח (מנקה רק סשן אורח במכשיר, לא מוחק הזמנות מה-DB) */}
+        <div className="pt-4 pb-2 text-center">
+          <button
+            type="button"
+            onClick={() => {
+              if (isGuestMode) {
+                if (window.confirm('להתנתק ממסך הלקוח במכשיר זה? ההזמנות שלך יישארו שמורות במערכת.')) {
+                  onClearGuestSession?.();
+                }
+              } else {
+                void logout();
+              }
+            }}
+            className="text-[11px] font-semibold text-stone-400 hover:text-stone-600 underline underline-offset-2 py-1"
+          >
+            יציאה / החלף לקוח
+          </button>
+        </div>
       </main>
 
       {/* ================= סרגל סל צף בתחתית המסך ================= */}
@@ -1644,9 +1794,22 @@ export function CustomerPortal() {
         }}
         mode={unifiedOrderMode}
         role="customer"
+        initialCustomer={effectiveUser}
+        hasExistingCustomerSession
         initialOrder={unifiedEditOrder}
         duplicateFromOrder={unifiedDuplicateOrder}
         initialFridayDate={fridayDate}
+        onGuestOrderCreated={(info) => {
+          const updated = saveGuestSession(info);
+          if (updated) onUpdateGuestSession?.(updated);
+        }}
+        onGoToMyOrders={() => {
+          setUnifiedOrderOpen(false);
+          setUnifiedEditOrder(null);
+          setUnifiedDuplicateOrder(null);
+          setActiveTab('my_orders');
+          void loadData();
+        }}
         onOrderSaved={() => {
           void loadData();
           setActiveTab('my_orders');

@@ -2441,8 +2441,17 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         total_amount: effectiveTotal,
         paid_amount: o.paid_amount || 0,
         status: o.status,
+        whatsapp_sent_at: o.whatsapp_sent_at ?? null,
+        ...(o.sentChannel ? { sentChannel: o.sentChannel } : {}),
+        payment_proof_image: o.payment_proof_image ?? null,
+        payment_reference: o.payment_reference ?? null,
+        allow_late_override: Boolean(o.allow_late_override),
         cancelled_by: o.cancelled_by ?? null,
         cancelled_at: o.cancelled_at ?? null,
+        cancellation_reason: o.cancellation_reason ?? null,
+        cancellationReason: o.cancellationReason ?? null,
+        cancellationVisibility: o.cancellationVisibility ?? null,
+        cancellation_payment_resolution: o.cancellation_payment_resolution ?? null,
         notes: o.notes || '',
         created_at: o.created_at,
         items,
@@ -2482,15 +2491,125 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     const computedPaid = round2(activeOrders.reduce((s, o) => s + (Number(o.paid_amount) || 0), 0));
     const computedBalance = round2(computedPaid - computedTotal);
 
+    const custTransactions = (db.transactions || [])
+      .filter((t) => t.status !== 'refunded' && t.type === 'income' && t.user_id === found!.id)
+      .map((t) => ({
+        id: t.id,
+        user_id: t.user_id,
+        order_id: t.order_id ?? null,
+        type: 'income' as const,
+        amount: Number(t.amount) || 0,
+        payment_method: t.payment_method,
+        status: t.status || 'approved',
+        date: t.date,
+        payment_proof_image: t.payment_proof_image ?? null,
+        payment_reference: t.payment_reference ?? null,
+      }));
+
     return {
       customer: {
         id: found.id,
         name: found.name,
-        phone: found.phone,
+        phone: found.phone || '',
+        notes: found.notes || '',
         balance: computedBalance,
       },
       orders: mergedCustOrders,
+      transactions: custTransactions,
     } as T;
+  }
+
+  // עדכון פרטי לקוח אורח על אותו customer_id ללא יצירת כפילות
+  if (path === '/api/public/customer-profile' && method === 'PUT') {
+    const cid = Number(body.customer_id || 0);
+    const nextName = String(body.name || '').trim();
+    const nextPhone = String(body.phone || '').trim();
+    const nextNotes = body.notes !== undefined ? String(body.notes || '').trim() : undefined;
+    if (!cid) throwErr('מזהה לקוח חסר', 400);
+    if (!nextName) throwErr('יש להזין שם מלא', 400);
+    const target = db.users.find((u) => u.id === cid && u.role === 'customer');
+    if (!target) throwErr('לקוח לא נמצא', 404);
+    target.name = nextName;
+    target.phone = nextPhone;
+    if (nextNotes !== undefined) target.notes = nextNotes;
+    saveDb(db, false);
+    void pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+    return {
+      ok: true,
+      customer: {
+        id: target.id,
+        name: target.name,
+        phone: target.phone || '',
+        notes: target.notes || '',
+      },
+    } as T;
+  }
+
+  // סימון שליחה בוואטסאפ להזמנת אורח (מאומת לפי customer_id)
+  const pubWaMatch = path.match(/^\/api\/public\/orders\/(\d+)\/whatsapp-sent$/);
+  if (pubWaMatch && method === 'POST') {
+    const orderId = Number(pubWaMatch[1]);
+    const cid = Number(body.customer_id || 0);
+    const ord = db.orders.find((o) => o.id === orderId);
+    if (!ord) throwErr('הזמנה לא נמצאה', 404);
+    if (cid && ord.user_id !== cid) throwErr('אין הרשאה להזמנה זו', 403);
+    const nowIso = new Date().toISOString();
+    ord.whatsapp_sent_at = ord.whatsapp_sent_at || nowIso;
+    if (ord.status === 'awaiting_approval') ord.status = 'pending';
+    ord.updated_at = nowIso;
+    saveDb(db, false);
+    void pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+    return { ok: true, whatsapp_sent_at: ord.whatsapp_sent_at, status: ord.status } as T;
+  }
+
+  // העלאת אסמכתא/תשלום להזמנת אורח (ממתין לאישור מנהל, מאומת לפי customer_id)
+  const pubProofMatch = path.match(/^\/api\/public\/orders\/(\d+)\/payment-proof$/);
+  if (pubProofMatch && method === 'POST') {
+    const orderId = Number(pubProofMatch[1]);
+    const cid = Number(body.customer_id || 0);
+    const ord = db.orders.find((o) => o.id === orderId);
+    if (!ord) throwErr('הזמנה לא נמצאה', 404);
+    if (cid && ord.user_id !== cid) throwErr('אין הרשאה להזמנה זו', 403);
+    const proofImage = body.payment_proof_image ? String(body.payment_proof_image) : undefined;
+    const proofRef = body.payment_reference ? String(body.payment_reference).trim() : undefined;
+    const pm = normalizePaymentMethod(body.payment_method, 'bit');
+    const amount = Math.max(0, round2(Number(body.amount ?? ord.total_amount ?? 0)));
+    const noteText = body.notes ? String(body.notes).trim() : '';
+    const nowIso = new Date().toISOString();
+    if (proofImage) ord.payment_proof_image = proofImage;
+    if (proofRef) ord.payment_reference = proofRef;
+    ord.updated_at = nowIso;
+
+    const existingPending = db.transactions.find(
+      (t) => t.order_id === orderId && t.type === 'income' && t.status === 'pending'
+    );
+    if (existingPending) {
+      if (proofImage) existingPending.payment_proof_image = proofImage;
+      if (proofRef) existingPending.payment_reference = proofRef;
+      existingPending.payment_method = pm;
+      if (amount > 0) existingPending.amount = amount;
+      if (noteText) existingPending.notes = noteText;
+    } else if (amount > 0) {
+      db.transactions.push({
+        id: db.nextIds.transactions++,
+        uid: generateUniqueId('pay'),
+        user_id: ord.user_id,
+        order_id: orderId,
+        friday_date: ord.friday_date,
+        category: 'customer_payment',
+        type: 'income',
+        amount,
+        payment_method: pm,
+        status: 'pending',
+        date: nowIso.slice(0, 10),
+        payment_proof_image: proofImage || null,
+        payment_reference: proofRef || null,
+        notes: noteText || `דיווח תשלום להזמנה #${orderId}`,
+      });
+    }
+    saveDb(db, false);
+    void pushLocalStateToCloud({ mergeWithRemoteFirst: true, force: true }).catch(() => false);
+    return { ok: true } as T;
   }
 
   // מסך / קישור ספק משותף ללא חשיפת מחירי עלות פנימיים
