@@ -15,6 +15,7 @@ import {
   ExternalLink,
   Files,
   FileText,
+  Home,
   ListChecks,
   Lock,
   MapPin,
@@ -81,7 +82,13 @@ import {
   type CustomerProductVariant,
 } from '../lib/productArtwork';
 import { pushLocalStateToCloud } from '../lib/supabaseSync';
-import { loadGuestSession, saveGuestSession } from '../lib/guestSession';
+import {
+  clearOrderDraft,
+  loadGuestSession,
+  saveGuestSession,
+  saveOrderDraft,
+  type OrderDraft,
+} from '../lib/guestSession';
 import { appendActivityLog } from '../lib/activityLog';
 import { filterUsersByNameOrPhone, getPhoneLast4 } from '../lib/whatsappParser';
 import { useAuth } from '../context/AuthContext';
@@ -136,6 +143,10 @@ export interface UnifiedOrderFlowProps {
     name: string;
     phone: string;
   }) => void;
+  /** טיוטה שמורה מקומית להמשך הזמנה בדיוק מאותו שלב */
+  resumeDraft?: OrderDraft | null;
+  /** callback לאחר "שמור וצא" של טיוטה מקומית */
+  onDraftSaved?: () => void;
 }
 
 type CategoryTabKey = Exclude<CustomerMenuCategory, 'all'>;
@@ -400,6 +411,8 @@ export function UnifiedOrderFlow({
   hasExistingCustomerSession = false,
   onGoToMyOrders,
   onGuestOrderCreated,
+  resumeDraft = null,
+  onDraftSaved,
 }: UnifiedOrderFlowProps) {
   const { fridayDate: contextFriday, triggerRefresh } = useFriday();
   const { user: currentUser, realUser } = useAuth();
@@ -697,7 +710,16 @@ export function UnifiedOrderFlow({
         setSelectedUser(null);
       }
 
-      if (srcOrder && mode === 'create') {
+      if (resumeDraft && mode === 'create') {
+        if (resumeDraft.fridayDate) setOrderFridayDate(resumeDraft.fridayDate);
+        setQuantities(resumeDraft.quantities || {});
+        setSelectedFlavors(resumeDraft.selectedFlavors || {});
+        setNotes(resumeDraft.notes || '');
+        setPayAtStall(Boolean(resumeDraft.payAtStall));
+        setPrepayMethod(resumeDraft.prepayMethod || 'bit');
+        setPaymentReference(resumeDraft.paymentReference || '');
+        setStep(resumeDraft.step || 2);
+      } else if (srcOrder && mode === 'create') {
         const qMap: Record<number, number> = {};
         for (const it of srcOrder.items || []) {
           if (it.quantity > 0) qMap[it.product_id] = (qMap[it.product_id] || 0) + it.quantity;
@@ -717,9 +739,11 @@ export function UnifiedOrderFlow({
       setManagerPaidAmount('');
       setAdminPaymentAmountInput('');
       setIsEditingExistingPayment(false);
-      setPayAtStall(false);
-      setPrepayMethod('bit');
-      setPaymentReference('');
+      if (!resumeDraft) {
+        setPayAtStall(false);
+        setPrepayMethod('bit');
+        setPaymentReference('');
+      }
       setPaymentProofImage(null);
       setInternalNotes('');
     }
@@ -727,6 +751,7 @@ export function UnifiedOrderFlow({
     mode,
     initialOrder,
     duplicateFromOrder,
+    resumeDraft,
     initialFridayDate,
     contextFriday,
     isRegisteredCustomer,
@@ -1768,6 +1793,7 @@ export function UnifiedOrderFlow({
         }
       }
 
+      clearOrderDraft(savedGuestCustomerId || currentUser?.id || undefined);
       setCompletedReceipt({
         orderId: savedOrderId,
         customerId: savedGuestCustomerId || undefined,
@@ -1915,36 +1941,45 @@ export function UnifiedOrderFlow({
 
   if (!open) return null;
 
-  const hasUnsavedCart = step !== 5 && selectedItems.length > 0;
+  const hasUnsavedCart = step !== 5 && (selectedItems.length > 0 || mode === 'edit');
   const hasTypedEntryFields = Boolean(customerName.trim() || phoneInput.trim());
-  const showExitButton =
+  const showHomeButton =
     step !== 1 ||
     !embedded ||
     Boolean(hasExistingCustomerSession) ||
     hasTypedEntryFields ||
     selectedItems.length > 0;
 
-  const performSafeExit = (toastMsg?: string) => {
+  const resolveActiveCustomerId = (): number =>
+    Number(
+      completedReceipt?.customerId ||
+        selectedUser?.id ||
+        initialCustomer?.id ||
+        (!isGuestCustomerFlow ? currentUser?.id : 0) ||
+        loadGuestSession()?.customerId ||
+        0
+    );
+
+  const navigateHomeNow = (toastMsg?: string, preserveDraft = false) => {
     setExitConfirmOpen(false);
     setNoWhatsappOpen(false);
+    setSaving(false);
     setError('');
+    const targetCid = resolveActiveCustomerId();
+    if (!preserveDraft) {
+      clearOrderDraft(targetCid || undefined);
+    }
     if (!embedded) {
-      startFreshNewOrder();
+      startFreshNewOrder(true);
       onClose();
       return;
     }
-    if (onGoToMyOrders && (hasExistingCustomerSession || step === 5 || Boolean(completedReceipt?.customerId || selectedUser?.id || loadGuestSession()?.customerId))) {
-      const targetCid =
-        completedReceipt?.customerId ||
-        selectedUser?.id ||
-        initialCustomer?.id ||
-        loadGuestSession()?.customerId ||
-        undefined;
+    if (onGoToMyOrders && targetCid > 0) {
       startFreshNewOrder(true);
       onGoToMyOrders(targetCid);
       return;
     }
-    startFreshNewOrder();
+    startFreshNewOrder(false);
     if (exitToastTimerRef.current !== null) {
       window.clearTimeout(exitToastTimerRef.current);
     }
@@ -1960,9 +1995,30 @@ export function UnifiedOrderFlow({
     }
   };
 
+  const handleSaveDraftAndGoHome = () => {
+    const targetCid = resolveActiveCustomerId();
+    if (selectedItems.length > 0 && step !== 5) {
+      const safeStep: 1 | 2 | 3 | 4 =
+        step === 1 || step === 2 || step === 3 || step === 4 ? step : 2;
+      saveOrderDraft({
+        customerId: targetCid,
+        step: safeStep,
+        fridayDate: orderFridayDate,
+        quantities,
+        selectedFlavors,
+        payAtStall,
+        prepayMethod,
+        paymentReference,
+        notes,
+      });
+      onDraftSaved?.();
+    }
+    navigateHomeNow('הטיוטה נשמרה', true);
+  };
+
   const handleRequestExit = () => {
     if (!hasUnsavedCart) {
-      performSafeExit(step === 5 ? 'יצאת מההזמנה' : 'הטופס אופס');
+      navigateHomeNow(step === 5 ? undefined : 'הטופס אופס', false);
       return;
     }
     setExitConfirmOpen(true);
@@ -2049,18 +2105,14 @@ export function UnifiedOrderFlow({
                   <span>כניסת ספקים / ניהול</span>
                 </button>
               )}
-              {showExitButton && (
+              {showHomeButton && (
                 <button
                   type="button"
                   onClick={handleRequestExit}
-                  className="h-8 px-2 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-extrabold inline-flex items-center gap-0.5 whitespace-nowrap shrink-0"
+                  className="min-h-[36px] px-2.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-extrabold inline-flex items-center gap-1 whitespace-nowrap shrink-0 relative z-20 pointer-events-auto transition-colors"
                 >
-                  <X className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    {!embedded && (normalizedRole === 'customer' || hasExistingCustomerSession)
-                      ? 'חזור להזמנות'
-                      : 'יציאה'}
-                  </span>
+                  <Home className="w-3.5 h-3.5 shrink-0" />
+                  <span>בית</span>
                 </button>
               )}
             </div>
@@ -4536,12 +4588,12 @@ export function UnifiedOrderFlow({
         }}
       />
 
-      {/* ============== חלונית אישור ביטול ויציאה (כשיש פריטים בסל) ============== */}
+      {/* ============== חלונית אזהרה באמצע הזמנה: שמור וצא / חזור להזמנה ============== */}
       {exitConfirmOpen && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="לבטל את ההזמנה ולצאת?"
+          aria-label="לצאת מהזמנה לדף הבית?"
           onClick={() => setExitConfirmOpen(false)}
           className="fixed inset-0 z-[9999] bg-black/65 backdrop-blur-[2px] flex items-center justify-center p-4 animate-fade-in"
         >
@@ -4549,29 +4601,29 @@ export function UnifiedOrderFlow({
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-xs bg-white rounded-3xl border border-[#E8D5BE] p-4 shadow-2xl space-y-3 text-center"
           >
-            <div className="w-11 h-11 mx-auto rounded-2xl bg-red-50 border border-red-200 text-red-600 flex items-center justify-center">
-              <AlertTriangle className="w-5 h-5" />
+            <div className="w-11 h-11 mx-auto rounded-2xl bg-amber-50 border border-amber-200 text-[#C85A17] flex items-center justify-center">
+              <Home className="w-5 h-5" />
             </div>
             <div className="space-y-1">
-              <h3 className="text-sm font-black text-slate-900">לבטל את ההזמנה ולצאת?</h3>
-              <p className="text-xs font-semibold text-slate-500">
-                הפרטים והפריטים שטרם נשמרו יימחקו מהטופס הנוכחי.
+              <h3 className="text-sm font-black text-slate-900">לצאת מהזמנה לדף הבית?</h3>
+              <p className="text-xs font-semibold text-slate-500 leading-relaxed">
+                ההזמנה טרם נשלחה למוכר. אפשר לשמור טיוטה ולהמשיך אחר כך.
               </p>
             </div>
             <div className="flex flex-col gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => performSafeExit('יצאת מההזמנה')}
-                className="w-full min-h-[42px] rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-black"
+                onClick={handleSaveDraftAndGoHome}
+                className="w-full min-h-[44px] rounded-xl bg-[#172554] hover:bg-[#1E3A8A] text-white text-xs font-black shadow-sm"
               >
-                כן, בטל וצא
+                שמור וצא
               </button>
               <button
                 type="button"
                 onClick={() => setExitConfirmOpen(false)}
-                className="w-full min-h-[42px] rounded-xl bg-[#FAF6F0] hover:bg-stone-200/70 border border-[#E8D5BE] text-slate-800 text-xs font-extrabold"
+                className="w-full min-h-[44px] rounded-xl bg-[#FAF6F0] hover:bg-stone-200/70 border border-[#E8D5BE] text-slate-800 text-xs font-extrabold"
               >
-                המשך בהזמנה
+                חזור להזמנה
               </button>
             </div>
           </div>

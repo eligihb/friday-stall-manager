@@ -25,6 +25,7 @@ import {
   User as UserIcon,
   UserCheck,
   Wallet,
+  X,
 } from 'lucide-react';
 import { computeUserLedger, getOrderPaymentSummary } from '../lib/accountingEngine';
 import { resolveCustomerOrderStatusDisplay } from '../lib/orderProgress';
@@ -48,7 +49,13 @@ import {
   PAYMENT_METHOD_LABELS,
 } from '../lib/format';
 import { loadStorefrontConfig } from '../lib/storefrontConfig';
-import { saveGuestSession, type GuestSession } from '../lib/guestSession';
+import {
+  clearOrderDraft,
+  loadOrderDraft,
+  saveGuestSession,
+  type GuestSession,
+  type OrderDraft,
+} from '../lib/guestSession';
 import { canCustomerSelfCancel } from '../lib/orderCutoff';
 import { buildWhatsAppShareUrl } from '../lib/whatsappFormat';
 import { BottomSheet } from '../components/BottomSheet';
@@ -162,7 +169,17 @@ export function CustomerPortal({
   const [unifiedOrderMode, setUnifiedOrderMode] = useState<'create' | 'edit'>('create');
   const [unifiedEditOrder, setUnifiedEditOrder] = useState<Order | null>(null);
   const [unifiedDuplicateOrder, setUnifiedDuplicateOrder] = useState<Order | null>(null);
+  const [unifiedResumeDraft, setUnifiedResumeDraft] = useState<OrderDraft | null>(null);
+  const [savedDraft, setSavedDraft] = useState<OrderDraft | null>(null);
   const [cancellingOrderId, setCancellingOrderId] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (effectiveUser?.id) {
+      setSavedDraft(loadOrderDraft(effectiveUser.id));
+    } else {
+      setSavedDraft(null);
+    }
+  }, [effectiveUser?.id, unifiedOrderOpen]);
 
   // תפריט והזמנה חדשה
   const [fridayDate, setFridayDate] = useState<string>(upcomingFriday);
@@ -739,6 +756,9 @@ export function CustomerPortal({
   };
 
   const handlePortalLogout = () => {
+    clearOrderDraft();
+    setSavedDraft(null);
+    setUnifiedResumeDraft(null);
     if (isGuestMode) {
       setDirectoryCustomer(null);
       setOrders([]);
@@ -1129,9 +1149,48 @@ export function CustomerPortal({
           </>
         )}
 
-        {/* ================= טאב ראשי: יתרת חובה וזכות + הזמנה חדשה + הזמנות פעילות + הזמנות ישנות ================= */}
+        {/* ================= טאב ראשי: טיוטה שמורה + יתרת חובה וזכות + הזמנה חדשה + הזמנות פעילות + הזמנות ישנות ================= */}
         {activeTab !== 'profile' && (
           <section className="space-y-4">
+            {/* פס טיוטה שמורה מקומית (עבור ה-customerId הפעיל בלבד) */}
+            {savedDraft && (
+              <div className="rounded-2xl bg-amber-50 border border-amber-300 px-3 py-2.5 flex items-center justify-between gap-2 shadow-xs">
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-black text-amber-950 truncate">
+                    יש לך הזמנה שלא נשלחה (טיוטה שמורה)
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUnifiedOrderMode('create');
+                      setUnifiedEditOrder(null);
+                      setUnifiedDuplicateOrder(null);
+                      setUnifiedResumeDraft(savedDraft);
+                      setUnifiedOrderOpen(true);
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl bg-[#172554] hover:bg-[#1E3A8A] text-white text-[11px] font-extrabold whitespace-nowrap"
+                  >
+                    המשך הזמנה
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="מחק טיוטה"
+                    title="מחק טיוטה"
+                    onClick={() => {
+                      clearOrderDraft(effectiveUser?.id);
+                      setSavedDraft(null);
+                      setUnifiedResumeDraft(null);
+                    }}
+                    className="w-7 h-7 rounded-lg bg-white hover:bg-red-50 border border-amber-200 text-slate-500 hover:text-red-600 inline-flex items-center justify-center shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* כרטיס יתרת חובה וזכות (סיכום בלבד — ללא כרטסת תנועות) */}
             <div className="rounded-3xl bg-white border border-[#E8D5BE] p-3.5 shadow-sm space-y-2.5">
               <div className="flex items-center justify-between gap-2">
@@ -1934,6 +1993,10 @@ export function CustomerPortal({
           setUnifiedOrderOpen(false);
           setUnifiedEditOrder(null);
           setUnifiedDuplicateOrder(null);
+          setUnifiedResumeDraft(null);
+          if (effectiveUser?.id) {
+            setSavedDraft(loadOrderDraft(effectiveUser.id));
+          }
         }}
         mode={unifiedOrderMode}
         role="customer"
@@ -1941,7 +2004,14 @@ export function CustomerPortal({
         hasExistingCustomerSession
         initialOrder={unifiedEditOrder}
         duplicateFromOrder={unifiedDuplicateOrder}
+        resumeDraft={unifiedResumeDraft}
         initialFridayDate={fridayDate}
+        onDraftSaved={() => {
+          if (effectiveUser?.id) {
+            setSavedDraft(loadOrderDraft(effectiveUser.id));
+          }
+          showToast('הטיוטה נשמרה');
+        }}
         onGuestOrderCreated={(info) => {
           const updated = saveGuestSession(info);
           if (updated) onUpdateGuestSession?.(updated);
@@ -1950,10 +2020,13 @@ export function CustomerPortal({
           setUnifiedOrderOpen(false);
           setUnifiedEditOrder(null);
           setUnifiedDuplicateOrder(null);
+          setUnifiedResumeDraft(null);
           setActiveTab('my_orders');
           void loadData();
         }}
         onOrderSaved={() => {
+          setSavedDraft(null);
+          setUnifiedResumeDraft(null);
           void loadData();
           setActiveTab('my_orders');
         }}

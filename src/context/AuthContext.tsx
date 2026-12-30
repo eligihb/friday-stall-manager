@@ -179,6 +179,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         window.localStorage.removeItem('fsm_session_uid');
         window.localStorage.removeItem('fsm_session_role');
         window.localStorage.removeItem('fsm_guest_session_v1');
+        window.localStorage.removeItem('fsm_order_draft_v1');
         window.localStorage.removeItem('fsm_admin_display_name');
         window.sessionStorage.removeItem(IMPERSONATE_USER_KEY);
         window.sessionStorage.removeItem(IMPERSONATE_UID_KEY);
