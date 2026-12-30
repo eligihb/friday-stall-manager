@@ -492,6 +492,7 @@ export function UnifiedOrderFlow({
   const [dateChangeToast, setDateChangeToast] = useState<string | null>(null);
   const dateToastTimerRef = useRef<number | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{ src: string; title: string } | null>(null);
+  const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
 
   // שלב 3: תשלום (תשלום בדוכן מנטרל השאר; אחרת ביט/פייבוקס/העברה/אחר + אסמכתא; במנהל: נעילה + סכום + תקרה)
   const [payAtStall, setPayAtStall] = useState(true);
@@ -833,6 +834,10 @@ export function UnifiedOrderFlow({
           setLightboxImage(null);
           return;
         }
+        if (exitConfirmOpen) {
+          setExitConfirmOpen(false);
+          return;
+        }
         if (!modalGroupKey && !confirmPastEditOpen && !adminDrawerOpen) {
           onClose();
         }
@@ -840,7 +845,7 @@ export function UnifiedOrderFlow({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose, lightboxImage, modalGroupKey, confirmPastEditOpen, adminDrawerOpen]);
+  }, [open, onClose, lightboxImage, exitConfirmOpen, modalGroupKey, confirmPastEditOpen, adminDrawerOpen]);
 
   // בדיקת טלפון קיים מאובטחת פרטיות (לשלב 1 בלבד)
   useEffect(() => {
@@ -1681,6 +1686,27 @@ export function UnifiedOrderFlow({
 
   if (!open) return null;
 
+  const hasUnsavedDraft =
+    step !== 5 && (selectedItems.length > 0 || Boolean(notes.trim()) || mode === 'edit');
+
+  const performSafeExit = () => {
+    setExitConfirmOpen(false);
+    setError('');
+    if (embedded) {
+      startFreshNewOrder();
+    } else {
+      onClose();
+    }
+  };
+
+  const handleRequestExit = () => {
+    if (!hasUnsavedDraft) {
+      performSafeExit();
+      return;
+    }
+    setExitConfirmOpen(true);
+  };
+
   const currentIdx = Math.max(0, visibleSteps.findIndex((s) => s.id === step));
   const progressPct = Math.round(((currentIdx + 1) / Math.max(1, visibleSteps.length)) * 100);
   const isGuestStep1Compact =
@@ -1752,25 +1778,24 @@ export function UnifiedOrderFlow({
                   <Settings className="w-4 h-4" />
                 </button>
               )}
-              {embedded && onOpenStaffLogin ? (
+              {embedded && onOpenStaffLogin && (
                 <button
                   type="button"
                   onClick={onOpenStaffLogin}
-                  className="h-8 px-2 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                  className="h-8 px-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[10.5px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                 >
-                  <UserIcon className="w-3.5 h-3.5 shrink-0" />
+                  <UserIcon className="w-3 h-3 shrink-0" />
                   <span>כניסת ספקים / ניהול</span>
                 </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={embedded ? startFreshNewOrder : onClose}
-                  className="h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-extrabold inline-flex items-center gap-1 shrink-0"
-                >
-                  <X className="w-3.5 h-3.5" />
-                  <span>יציאה</span>
-                </button>
               )}
+              <button
+                type="button"
+                onClick={handleRequestExit}
+                className="h-8 px-2 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-extrabold inline-flex items-center gap-0.5 whitespace-nowrap shrink-0"
+              >
+                <X className="w-3.5 h-3.5 shrink-0" />
+                <span>יציאה</span>
+              </button>
             </div>
           </div>
 
@@ -2621,6 +2646,23 @@ export function UnifiedOrderFlow({
                   })}
                 </div>
               )}
+
+              {/* כפתור חזור נוח בתחתית שלב תפריט */}
+              {!isRegisteredCustomer && (
+                <div className="pt-1 pb-2 flex justify-start">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError('');
+                      setStep(1);
+                    }}
+                    className="min-h-[38px] px-3 rounded-xl bg-white hover:bg-stone-100 border border-[#E8D5BE] text-slate-700 text-xs font-extrabold inline-flex items-center gap-1 shadow-2xs"
+                  >
+                    <ChevronRight className="w-4 h-4 shrink-0" />
+                    <span>חזור לפרטים</span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -3410,48 +3452,86 @@ export function UnifiedOrderFlow({
           >
 
             {step === 3 && (
-              normalizedRole === 'admin' ? (
+              <div className="space-y-2">
+                {normalizedRole === 'admin' ? (
+                  <button
+                    type="button"
+                    disabled={saving || selectedItems.length === 0 || Boolean(adminPaymentError) || Boolean(bitAmountError)}
+                    onClick={() => handleTriggerSubmit(false)}
+                    className="w-full h-11 rounded-2xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-45 text-white text-sm font-black inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>{saving ? 'שומר...' : mode === 'edit' ? 'שמור' : 'אישור'}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={selectedItems.length === 0 || Boolean(bitAmountError)}
+                    onClick={() => {
+                      setError('');
+                      setStep(4);
+                    }}
+                    className="w-full h-11 rounded-2xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-45 text-white text-sm font-black inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Send className="w-4 h-4" />
+                    <span>המשך</span>
+                  </button>
+                )}
                 <button
                   type="button"
-                  disabled={saving || selectedItems.length === 0 || Boolean(adminPaymentError) || Boolean(bitAmountError)}
-                  onClick={() => handleTriggerSubmit(false)}
-                  className="w-full h-11 rounded-2xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-45 text-white text-sm font-black inline-flex items-center justify-center gap-1.5"
-                >
-                  <Check className="w-4 h-4" />
-                  <span>{saving ? 'שומר...' : mode === 'edit' ? 'שמור' : 'אישור'}</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={selectedItems.length === 0 || Boolean(bitAmountError)}
                   onClick={() => {
                     setError('');
-                    setStep(4);
+                    setStep(2);
                   }}
-                  className="w-full h-11 rounded-2xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-45 text-white text-sm font-black inline-flex items-center justify-center gap-1.5"
+                  className="w-full min-h-[40px] rounded-xl bg-white hover:bg-stone-100 border border-[#E8D5BE] text-slate-700 text-xs font-extrabold inline-flex items-center justify-center gap-1"
                 >
-                  <Send className="w-4 h-4" />
-                  <span>המשך</span>
+                  <ChevronRight className="w-4 h-4 shrink-0" />
+                  <span>חזור לתפריט</span>
                 </button>
-              )
+              </div>
             )}
 
             {step === 4 && (
-              <button
-                type="button"
-                disabled={saving || selectedItems.length === 0}
-                onClick={() => handleTriggerSubmit(normalizedRole !== 'supplier')}
-                className="w-full h-12 rounded-2xl bg-[#25D366] hover:bg-[#1ebe5d] disabled:opacity-45 text-white text-sm font-black inline-flex items-center justify-center gap-2 shadow-sm"
-              >
-                <MessageCircle className="w-5 h-5" />
-                <span>
-                  {saving
-                    ? 'שומר...'
-                    : normalizedRole === 'supplier'
-                    ? 'שלח הזמנה'
-                    : 'שלח למוכר'}
-                </span>
-              </button>
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={saving || selectedItems.length === 0}
+                  onClick={() => handleTriggerSubmit(normalizedRole !== 'supplier')}
+                  className="w-full h-12 rounded-2xl bg-[#25D366] hover:bg-[#1ebe5d] disabled:opacity-45 text-white text-sm font-black inline-flex items-center justify-center gap-2 shadow-sm"
+                >
+                  <MessageCircle className="w-5 h-5" />
+                  <span>
+                    {saving
+                      ? 'שומר...'
+                      : normalizedRole === 'supplier'
+                      ? 'שלח הזמנה'
+                      : 'שלח למוכר'}
+                  </span>
+                </button>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => {
+                      setError('');
+                      setStep(3);
+                    }}
+                    className="min-h-[42px] px-2 rounded-xl bg-white hover:bg-stone-100 border border-[#E8D5BE] text-slate-800 text-xs font-extrabold inline-flex items-center justify-center gap-1"
+                  >
+                    <ChevronRight className="w-4 h-4 shrink-0" />
+                    <span>חזור לעריכה</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={handleRequestExit}
+                    className="min-h-[42px] px-2 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-extrabold inline-flex items-center justify-center gap-1"
+                  >
+                    <XCircle className="w-4 h-4 shrink-0" />
+                    <span>בטל הזמנה</span>
+                  </button>
+                </div>
+              </div>
             )}
 
             {step === 5 && (
@@ -3908,6 +3988,48 @@ export function UnifiedOrderFlow({
           await executeSubmit(false, reason);
         }}
       />
+
+      {/* ============== חלונית אישור ביטול ויציאה (כשיש פריטים בסל או שינויים שלא נשמרו) ============== */}
+      {exitConfirmOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="לבטל את ההזמנה ולצאת?"
+          onClick={() => setExitConfirmOpen(false)}
+          className="fixed inset-0 z-[75] bg-black/65 backdrop-blur-[2px] flex items-center justify-center p-4 animate-fade-in"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xs bg-white rounded-3xl border border-[#E8D5BE] p-4 shadow-2xl space-y-3 text-center"
+          >
+            <div className="w-11 h-11 mx-auto rounded-2xl bg-red-50 border border-red-200 text-red-600 flex items-center justify-center">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div className="space-y-1">
+              <h3 className="text-sm font-black text-slate-900">לבטל את ההזמנה ולצאת?</h3>
+              <p className="text-xs font-semibold text-slate-500">
+                הפרטים והפריטים שטרם נשמרו יימחקו מהטופס הנוכחי.
+              </p>
+            </div>
+            <div className="flex flex-col gap-2 pt-1">
+              <button
+                type="button"
+                onClick={performSafeExit}
+                className="w-full min-h-[42px] rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-black"
+              >
+                כן, בטל וצא
+              </button>
+              <button
+                type="button"
+                onClick={() => setExitConfirmOpen(false)}
+                className="w-full min-h-[42px] rounded-xl bg-[#FAF6F0] hover:bg-stone-200/70 border border-[#E8D5BE] text-slate-800 text-xs font-extrabold"
+              >
+                המשך בהזמנה
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ============== Lightbox להגדלת תמונת מוצר בלחיצה ============== */}
       {lightboxImage && (
