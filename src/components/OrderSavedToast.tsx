@@ -67,15 +67,14 @@ export function OrderSavedToastHost() {
   return (
     <div
       dir="rtl"
-      className="fixed top-0 inset-x-0 z-[120] pointer-events-none flex justify-center px-3"
-      style={{ paddingTop: 'max(0.75rem, env(safe-area-inset-top))' }}
+      className="fixed top-16 inset-x-0 z-[120] pointer-events-none flex justify-center px-3"
+      style={{ marginTop: 'env(safe-area-inset-top)' }}
     >
       <div
         key={toast.key}
         role="status"
         aria-live="polite"
-        onClick={() => setToast(null)}
-        className="pointer-events-auto w-full max-w-md rounded-2xl bg-[#132A1E] text-white border-2 border-emerald-400/80 shadow-2xl px-3.5 py-2.5 cursor-pointer transition-all animate-in fade-in slide-in-from-top-2 duration-200"
+        className="pointer-events-none w-full max-w-md rounded-2xl bg-[#132A1E] text-white border-2 border-emerald-400/80 shadow-2xl px-3.5 py-2.5 transition-all animate-in fade-in slide-in-from-top-2 duration-200"
       >
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-start gap-2 min-w-0">
@@ -104,7 +103,7 @@ export function OrderSavedToastHost() {
               setToast(null);
             }}
             aria-label="סגור הודעה"
-            className="p-1 rounded-lg text-emerald-200 hover:bg-white/10 hover:text-white shrink-0"
+            className="pointer-events-auto p-1 rounded-lg text-emerald-200 hover:bg-white/10 hover:text-white shrink-0"
           >
             <X className="w-4 h-4" />
           </button>

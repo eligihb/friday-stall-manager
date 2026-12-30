@@ -62,6 +62,7 @@ import { BottomSheet } from '../components/BottomSheet';
 import { PaymentProofUpload, PaymentProofViewerButton } from '../components/PaymentProofUpload';
 import { UnifiedOrderFlow } from '../components/UnifiedOrderFlow';
 import { UnifiedProductPicker } from '../components/UnifiedProductPicker';
+import { APP_BRAND_NAME, APP_VERSION } from '../lib/version';
 import type { BusinessSettings, Order, PaymentMethod, Product, Transaction, User } from '../types';
 
 type PortalTab = 'new_order' | 'my_orders' | 'profile';
@@ -1665,7 +1666,7 @@ export function CustomerPortal({
         )}
 
         {/* כפתור קטן ושקט בתחתית הפורטל ליציאה / החלפת לקוח (מנקה רק סשן אורח במכשיר, לא מוחק הזמנות מה-DB) */}
-        <div className="pt-4 pb-2 text-center">
+        <div className="pt-4 pb-2 text-center space-y-1">
           <button
             type="button"
             onClick={handlePortalLogout}
@@ -1673,6 +1674,9 @@ export function CustomerPortal({
           >
             התנתק / החלף לקוח
           </button>
+          <div className="text-[11px] font-bold text-stone-400 select-none">
+            {APP_BRAND_NAME} · {APP_VERSION}
+          </div>
         </div>
       </main>
 

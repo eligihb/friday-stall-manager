@@ -46,6 +46,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { APP_BRAND_NAME, APP_VERSION } from '../lib/version';
 import {
   buildSellerOrderWhatsAppUrl,
   getBusinessConfig,
@@ -1974,9 +1975,9 @@ export function UnifiedOrderFlow({
       onClose();
       return;
     }
-    if (onGoToMyOrders && targetCid > 0) {
+    if (onGoToMyOrders && (targetCid > 0 || hasExistingCustomerSession)) {
       startFreshNewOrder(true);
-      onGoToMyOrders(targetCid);
+      onGoToMyOrders(targetCid > 0 ? targetCid : undefined);
       return;
     }
     startFreshNewOrder(false);
@@ -3934,6 +3935,9 @@ export function UnifiedOrderFlow({
               )}
             </div>
           )}
+          <div className="pt-3 pb-1 text-center text-[11px] font-bold text-stone-400 select-none">
+            {APP_BRAND_NAME} · {APP_VERSION}
+          </div>
         </main>
 
         {/* ================= כפתור פעולה ראשי (שלב 1 מוטמע בתוך הכרטיס ושלב 2 בסרגל הסל העליון) ================= */}
@@ -4104,17 +4108,14 @@ export function UnifiedOrderFlow({
                     <button
                       type="button"
                       onClick={() => {
-                        const targetCid =
-                          completedReceipt?.customerId ||
-                          selectedUser?.id ||
-                          initialCustomer?.id ||
-                          loadGuestSession()?.customerId ||
-                          undefined;
-                        if (onGoToMyOrders) {
+                        const targetCid = resolveActiveCustomerId();
+                        if (onGoToMyOrders && (targetCid > 0 || hasExistingCustomerSession)) {
                           startFreshNewOrder(true);
-                          onGoToMyOrders(targetCid);
-                        } else {
+                          onGoToMyOrders(targetCid > 0 ? targetCid : undefined);
+                        } else if (!embedded) {
                           onClose();
+                        } else {
+                          navigateHomeNow('לא נמצא זיהוי לקוח — חוזרים למסך הפרטים', false);
                         }
                       }}
                       className="h-12 rounded-2xl bg-[#172554] hover:bg-[#1E3A8A] text-white text-sm font-black inline-flex items-center justify-center gap-1.5 shadow-md"

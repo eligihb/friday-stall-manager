@@ -189,6 +189,10 @@ function AppRouter() {
   const [adminTab, setAdminTabState] = useState<AdminTab>(() => getTabFromHash());
   const [specialRoute, setSpecialRoute] = useState(() => parseSpecialRoute());
   const [guestSession, setGuestSession] = useState<GuestSession | null>(() => loadGuestSession());
+  const [explicitCustomerId, setExplicitCustomerId] = useState<number | null>(() => {
+    const initial = loadGuestSession();
+    return initial && initial.customerId > 0 ? initial.customerId : null;
+  });
   const [showGuestOrderWizard, setShowGuestOrderWizard] = useState(false);
   const [creatingTestOrder, setCreatingTestOrder] = useState(false);
   const [lastTestOrderId, setLastTestOrderId] = useState<number | null>(null);
@@ -238,14 +242,43 @@ function AppRouter() {
 
   // קישור הלקוחות (#/menu ו-#/order): למכשיר שכבר הזמין -> CustomerPortal (דף הבית הקבוע); למכשיר חדש -> אשף ההזמנה
   if (specialRoute.isDigitalMenu) {
+    const resolveGuestCustomerId = (paramCustomerId?: number): number => {
+      const direct = Number(paramCustomerId || 0);
+      if (Number.isInteger(direct) && direct > 0) return direct;
+      if (explicitCustomerId && explicitCustomerId > 0) return explicitCustomerId;
+      if (guestSession && guestSession.customerId > 0) return guestSession.customerId;
+      const stored = loadGuestSession();
+      return stored && stored.customerId > 0 ? stored.customerId : 0;
+    };
+
+    const enterGuestPortalForCustomer = (paramCustomerId?: number) => {
+      const cid = resolveGuestCustomerId(paramCustomerId);
+      setShowGuestOrderWizard(false);
+      if (cid > 0) {
+        const nextSession: GuestSession =
+          saveGuestSession({ customerId: cid }) || {
+            customerId: cid,
+            updatedAt: new Date().toISOString(),
+          };
+        setExplicitCustomerId(cid);
+        setGuestSession(nextSession);
+      }
+    };
+
     if (guestSession && guestSession.customerId > 0 && !showGuestOrderWizard) {
       return (
         <CustomerPortal
           guestSession={guestSession}
           initialTab="my_orders"
-          onUpdateGuestSession={(next) => setGuestSession(next)}
+          onUpdateGuestSession={(next) => {
+            if (next && next.customerId > 0) {
+              setExplicitCustomerId(next.customerId);
+            }
+            setGuestSession(next);
+          }}
           onClearGuestSession={() => {
             clearGuestSession();
+            setExplicitCustomerId(null);
             setGuestSession(null);
             setShowGuestOrderWizard(false);
           }}
@@ -258,28 +291,22 @@ function AppRouter() {
         embedded
         mode="create"
         role="customer"
-        hasExistingCustomerSession={Boolean(guestSession && guestSession.customerId > 0)}
+        hasExistingCustomerSession={Boolean(
+          (guestSession && guestSession.customerId > 0) ||
+            (explicitCustomerId && explicitCustomerId > 0)
+        )}
         onClose={() => {
-          const fresh = loadGuestSession();
-          if (fresh && fresh.customerId > 0) {
-            setGuestSession(fresh);
-            setShowGuestOrderWizard(false);
-          }
+          enterGuestPortalForCustomer();
         }}
         onGuestOrderCreated={(info) => {
-          if (info.customerId > 0) {
-            saveGuestSession({ customerId: info.customerId });
+          const cid = Number(info.customerId || 0);
+          if (cid > 0) {
+            setExplicitCustomerId(cid);
+            saveGuestSession({ customerId: cid });
           }
         }}
-        onGoToMyOrders={(explicitCustomerId) => {
-          const resolved =
-            explicitCustomerId && explicitCustomerId > 0
-              ? saveGuestSession({ customerId: explicitCustomerId })
-              : loadGuestSession();
-          if (resolved && resolved.customerId > 0) {
-            setGuestSession(resolved);
-            setShowGuestOrderWizard(false);
-          }
+        onGoToMyOrders={(paramCustomerId) => {
+          enterGuestPortalForCustomer(paramCustomerId);
         }}
       />
     );
