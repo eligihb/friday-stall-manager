@@ -38,6 +38,7 @@ import { ensureWeeklyFridayBackup } from './lib/backupManager';
 import {
   clearGuestSession,
   loadGuestSession,
+  saveGuestSession,
   type GuestSession,
 } from './lib/guestSession';
 
@@ -188,6 +189,7 @@ function AppRouter() {
   const [adminTab, setAdminTabState] = useState<AdminTab>(() => getTabFromHash());
   const [specialRoute, setSpecialRoute] = useState(() => parseSpecialRoute());
   const [guestSession, setGuestSession] = useState<GuestSession | null>(() => loadGuestSession());
+  const [showGuestOrderWizard, setShowGuestOrderWizard] = useState(false);
   const [creatingTestOrder, setCreatingTestOrder] = useState(false);
   const [lastTestOrderId, setLastTestOrderId] = useState<number | null>(null);
 
@@ -234,9 +236,9 @@ function AppRouter() {
     }
   }, [specialRoute.directOrderId, specialRoute.encodedOrderData]);
 
-  // קישור הלקוחות (#/menu ו-#/order): למכשיר שכבר הזמין -> CustomerPortal (ההזמנות שלי); למכשיר חדש -> אשף ההזמנה
+  // קישור הלקוחות (#/menu ו-#/order): למכשיר שכבר הזמין -> CustomerPortal (דף הבית הקבוע); למכשיר חדש -> אשף ההזמנה
   if (specialRoute.isDigitalMenu) {
-    if (guestSession && guestSession.customerId > 0) {
+    if (guestSession && guestSession.customerId > 0 && !showGuestOrderWizard) {
       return (
         <CustomerPortal
           guestSession={guestSession}
@@ -245,6 +247,7 @@ function AppRouter() {
           onClearGuestSession={() => {
             clearGuestSession();
             setGuestSession(null);
+            setShowGuestOrderWizard(false);
           }}
         />
       );
@@ -255,11 +258,27 @@ function AppRouter() {
         embedded
         mode="create"
         role="customer"
-        onClose={() => {}}
-        onGoToMyOrders={() => {
+        hasExistingCustomerSession={Boolean(guestSession && guestSession.customerId > 0)}
+        onClose={() => {
           const fresh = loadGuestSession();
           if (fresh && fresh.customerId > 0) {
             setGuestSession(fresh);
+            setShowGuestOrderWizard(false);
+          }
+        }}
+        onGuestOrderCreated={(info) => {
+          if (info.customerId > 0) {
+            saveGuestSession({ customerId: info.customerId });
+          }
+        }}
+        onGoToMyOrders={(explicitCustomerId) => {
+          const resolved =
+            explicitCustomerId && explicitCustomerId > 0
+              ? saveGuestSession({ customerId: explicitCustomerId })
+              : loadGuestSession();
+          if (resolved && resolved.customerId > 0) {
+            setGuestSession(resolved);
+            setShowGuestOrderWizard(false);
           }
         }}
       />

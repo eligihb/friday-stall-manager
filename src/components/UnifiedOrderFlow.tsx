@@ -128,7 +128,7 @@ export interface UnifiedOrderFlowProps {
   /** האם קיים סשן לקוח/הזמנות קודמות לחזור אליו (למשל פתיחה מ-CustomerPortal) */
   hasExistingCustomerSession?: boolean;
   /** מעבר ישיר למסך ההזמנות שלי (CustomerPortal) לאחר הזמנה או יציאה */
-  onGoToMyOrders?: () => void;
+  onGoToMyOrders?: (customerId?: number) => void;
   /** callback מיד עם שמירת הזמנת אורח (לשמירת סשן אורח במכשיר) */
   onGuestOrderCreated?: (info: {
     customerId: number;
@@ -411,14 +411,17 @@ export function UnifiedOrderFlow({
   const isStrictAdmin =
     normalizedRole === 'admin' && (currentUser?.role === 'admin' || realUser?.role === 'admin' && normalizedRole === 'admin');
   const effectiveIsAdmin = normalizedRole === 'admin' && currentUser?.role === 'admin';
+  // במצב אורח (קישור לקוחות embedded או ללא משתמש לקוח מחובר) מתעלמים מ-currentUser אם הוא admin/staff באותו דפדפן
+  const isGuestCustomerFlow =
+    normalizedRole === 'customer' && (embedded || !currentUser || currentUser.role !== 'customer');
   const isRegisteredCustomer =
     normalizedRole === 'customer' &&
     Boolean(
-      (currentUser && (currentUser.id > 0 || currentUser.name?.trim())) ||
+      (!isGuestCustomerFlow && currentUser && (currentUser.id > 0 || currentUser.name?.trim())) ||
         (initialCustomer && initialCustomer.id > 0 && initialCustomer.name?.trim())
     );
 
-  // שלבים גלויים בסרגל העליון: ללקוחה רשומה שלב 1 (פרטים) מדולג אוטומטית
+  // שלבים גלויים בסרגל העליון: ללקוחה רשומה שלב 1 (פרטים) מדולג אוטומטית; שלב 5 הוא סטטוס "הושלם" לא-לחיץ
   const visibleSteps = useMemo<
     Array<{ id: UnifiedOrderStep; label: string; Icon: React.ComponentType<{ className?: string }> }>
   >(() => {
@@ -431,7 +434,7 @@ export function UnifiedOrderFlow({
       { id: 2, label: normalizedRole === 'supplier' ? 'מחירון' : 'תפריט', Icon: UtensilsCrossed },
       { id: 3, label: 'תשלום', Icon: ListChecks },
       { id: 4, label: 'שליחה', Icon: Send },
-      { id: 5, label: 'אישור', Icon: CheckCircle2 },
+      { id: 5, label: 'הושלם', Icon: CheckCircle2 },
     ];
     if (isRegisteredCustomer) {
       return all.filter((s) => s.id !== 1);
@@ -544,6 +547,7 @@ export function UnifiedOrderFlow({
   // שלב 4 & 5: שליחה ואישור + ביטול עצמי עד חמישי 23:59:59 IST
   const [completedReceipt, setCompletedReceipt] = useState<{
     orderId: number;
+    customerId?: number;
     customerName: string;
     fridayDate: string;
     totalUnits: number;
@@ -673,9 +677,15 @@ export function UnifiedOrderFlow({
       setSelectedFlavors({});
 
       if (normalizedRole === 'customer' || normalizedRole === 'supplier') {
-        setCustomerName(initialCustomer?.name || currentUser?.name || '');
-        setPhoneInput(initialCustomer?.phone || currentUser?.phone || '');
-        setSelectedUser(initialCustomer || currentUser || null);
+        if (isGuestCustomerFlow) {
+          setCustomerName(initialCustomer?.name || '');
+          setPhoneInput(initialCustomer?.phone || '');
+          setSelectedUser(initialCustomer || null);
+        } else {
+          setCustomerName(initialCustomer?.name || currentUser?.name || '');
+          setPhoneInput(initialCustomer?.phone || currentUser?.phone || '');
+          setSelectedUser(initialCustomer || currentUser || null);
+        }
       } else if (initialCustomer) {
         setCustomerName(initialCustomer.name || '');
         setPhoneInput(initialCustomer.phone || '');
@@ -1492,9 +1502,12 @@ export function UnifiedOrderFlow({
 
       let savedOrderId = initialOrder?.id || 0;
       let savedGuestCustomerId =
-        initialCustomer?.id || initialOrder?.user_id || (!currentUser ? loadGuestSession()?.customerId || 0 : 0);
+        selectedUser?.id ||
+        initialCustomer?.id ||
+        initialOrder?.user_id ||
+        (isGuestCustomerFlow ? loadGuestSession()?.customerId || 0 : 0);
 
-      if (mode === 'edit' && initialOrder && !currentUser && normalizedRole === 'customer') {
+      if (mode === 'edit' && initialOrder && isGuestCustomerFlow) {
         const payPrefVal = payAtStall
           ? 'cash_pickup'
           : prepayMethod === 'bit'
@@ -1574,7 +1587,7 @@ export function UnifiedOrderFlow({
           }),
         });
         savedOrderId = Number(res.id) || 0;
-      } else if (!currentUser && normalizedRole === 'customer') {
+      } else if (isGuestCustomerFlow) {
         const payPrefVal = payAtStall
           ? 'cash_pickup'
           : prepayMethod === 'bit'
@@ -1652,7 +1665,7 @@ export function UnifiedOrderFlow({
       if (normalizedRole === 'customer' && !payAtStall && savedOrderId) {
         const declaredAmount =
           prepayMethod === 'bit' && bitPayNow > 0 ? bitPayNow : totals.amount;
-        if (currentUser) {
+        if (!isGuestCustomerFlow && currentUser) {
           await apiFetch(`/api/orders/${savedOrderId}/payment-proof`, {
             method: 'POST',
             body: JSON.stringify({
@@ -1740,7 +1753,7 @@ export function UnifiedOrderFlow({
         } else {
           // שמירה סינכרונית של whatsapp_sent_at לפני פתיחת וואטסאפ כדי שלא יאבד במעבר אפליקציה במובייל
           if (savedOrderId) {
-            if (currentUser) {
+            if (!isGuestCustomerFlow && currentUser) {
               await apiFetch(`/api/orders/${savedOrderId}/whatsapp-sent`, {
                 method: 'POST',
               }).catch(() => {});
@@ -1757,6 +1770,7 @@ export function UnifiedOrderFlow({
 
       setCompletedReceipt({
         orderId: savedOrderId,
+        customerId: savedGuestCustomerId || undefined,
         customerName: cleanName,
         fridayDate: resolvedAccountingFriday,
         totalUnits: totals.units,
@@ -1919,8 +1933,15 @@ export function UnifiedOrderFlow({
       onClose();
       return;
     }
-    if (onGoToMyOrders && (hasExistingCustomerSession || step === 5)) {
-      onGoToMyOrders();
+    if (onGoToMyOrders && (hasExistingCustomerSession || step === 5 || Boolean(completedReceipt?.customerId || selectedUser?.id || loadGuestSession()?.customerId))) {
+      const targetCid =
+        completedReceipt?.customerId ||
+        selectedUser?.id ||
+        initialCustomer?.id ||
+        loadGuestSession()?.customerId ||
+        undefined;
+      startFreshNewOrder(true);
+      onGoToMyOrders(targetCid);
       return;
     }
     startFreshNewOrder();
@@ -2050,36 +2071,51 @@ export function UnifiedOrderFlow({
             {visibleSteps.map((s, idx) => {
               const isActive = s.id === step;
               const isCompleted = idx < currentIdx;
-              const enabled = canJumpToStep(s.id);
+              const isFinalStatusStep = s.id === 5;
+              const enabled = !isFinalStatusStep && canJumpToStep(s.id);
               const Icon = s.Icon;
               return (
                 <React.Fragment key={s.id}>
-                  <button
-                    type="button"
-                    disabled={!enabled && !isActive}
-                    onClick={() => {
-                      if (enabled) {
-                        setError('');
-                        setStep(s.id);
-                      }
-                    }}
-                    className={`flex-1 min-w-0 min-h-[46px] px-1 rounded-xl text-[11px] font-extrabold inline-flex items-center justify-center gap-0.5 whitespace-nowrap transition-colors ${
-                      isActive
-                        ? 'bg-[#C85A17] text-white shadow-sm ring-1 ring-amber-300/50'
-                        : isCompleted && enabled
-                        ? 'bg-blue-900/80 hover:bg-blue-800/80 text-emerald-200 border border-emerald-400/25'
-                        : enabled
-                        ? 'bg-white/10 hover:bg-white/20 text-blue-100'
-                        : 'bg-white/5 text-blue-300/50 cursor-not-allowed'
-                    }`}
-                  >
-                    {isCompleted ? (
-                      <Check className="w-3 h-3 text-emerald-300 shrink-0" />
-                    ) : (
-                      <Icon className="w-3 h-3 shrink-0" />
-                    )}
-                    <span className="truncate">{s.label}</span>
-                  </button>
+                  {isFinalStatusStep ? (
+                    <div
+                      aria-current={isActive ? 'step' : undefined}
+                      className={`flex-1 min-w-0 min-h-[46px] px-1 rounded-xl text-[11px] font-extrabold inline-flex items-center justify-center gap-0.5 whitespace-nowrap select-none cursor-default ${
+                        isActive
+                          ? 'bg-emerald-600 text-white shadow-sm ring-1 ring-emerald-300/60'
+                          : 'bg-white/5 text-blue-300/50'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{s.label}</span>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!enabled && !isActive}
+                      onClick={() => {
+                        if (enabled) {
+                          setError('');
+                          setStep(s.id);
+                        }
+                      }}
+                      className={`flex-1 min-w-0 min-h-[46px] px-1 rounded-xl text-[11px] font-extrabold inline-flex items-center justify-center gap-0.5 whitespace-nowrap transition-colors ${
+                        isActive
+                          ? 'bg-[#C85A17] text-white shadow-sm ring-1 ring-amber-300/50'
+                          : isCompleted && enabled
+                          ? 'bg-blue-900/80 hover:bg-blue-800/80 text-emerald-200 border border-emerald-400/25'
+                          : enabled
+                          ? 'bg-white/10 hover:bg-white/20 text-blue-100'
+                          : 'bg-white/5 text-blue-300/50 cursor-not-allowed'
+                      }`}
+                    >
+                      {isCompleted ? (
+                        <Check className="w-3 h-3 text-emerald-300 shrink-0" />
+                      ) : (
+                        <Icon className="w-3 h-3 shrink-0" />
+                      )}
+                      <span className="truncate">{s.label}</span>
+                    </button>
+                  )}
                   {idx < visibleSteps.length - 1 && (
                     <ChevronLeft
                       aria-hidden="true"
@@ -2207,7 +2243,7 @@ export function UnifiedOrderFlow({
                                     setError('');
                                     setNameConflictError('');
                                     if (onGoToMyOrders) {
-                                      onGoToMyOrders();
+                                      onGoToMyOrders(m.id);
                                     } else {
                                       setSelectedUser({
                                         id: m.id,
@@ -4016,13 +4052,20 @@ export function UnifiedOrderFlow({
                     <button
                       type="button"
                       onClick={() => {
+                        const targetCid =
+                          completedReceipt?.customerId ||
+                          selectedUser?.id ||
+                          initialCustomer?.id ||
+                          loadGuestSession()?.customerId ||
+                          undefined;
                         if (onGoToMyOrders) {
-                          onGoToMyOrders();
+                          startFreshNewOrder(true);
+                          onGoToMyOrders(targetCid);
                         } else {
                           onClose();
                         }
                       }}
-                      className="h-11 rounded-2xl bg-[#172554] hover:bg-[#1E3A8A] text-white text-xs font-black inline-flex items-center justify-center gap-1 shadow-sm"
+                      className="h-12 rounded-2xl bg-[#172554] hover:bg-[#1E3A8A] text-white text-sm font-black inline-flex items-center justify-center gap-1.5 shadow-md"
                     >
                       <ListChecks className="w-4 h-4 shrink-0" />
                       <span>להזמנות שלי</span>
@@ -4030,7 +4073,7 @@ export function UnifiedOrderFlow({
                     <button
                       type="button"
                       onClick={() => startFreshNewOrder(true)}
-                      className="h-11 rounded-2xl bg-[#FFF7ED] hover:bg-amber-100 border border-[#C85A17] text-[#9A3412] text-xs font-black inline-flex items-center justify-center gap-1"
+                      className="h-12 rounded-2xl bg-[#FFF7ED] hover:bg-amber-100 border border-[#C85A17] text-[#9A3412] text-xs font-black inline-flex items-center justify-center gap-1"
                     >
                       <Plus className="w-4 h-4 shrink-0" />
                       <span>הזמנה נוספת</span>

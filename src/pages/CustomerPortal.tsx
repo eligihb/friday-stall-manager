@@ -114,7 +114,8 @@ export function CustomerPortal({
   initialTab,
 }: CustomerPortalProps = {}) {
   const { user, impersonatedUser, refreshUser, logout } = useAuth();
-  const isGuestMode = Boolean(!user && guestSession && guestSession.customerId > 0);
+  // כשמועבר guestSession (קישור הלקוחות #/menu), הפורטל פועל תמיד כאורח לפי guestSession.customerId — גם אם המנהל מחובר באותו דפדפן!
+  const isGuestMode = Boolean(guestSession && guestSession.customerId > 0);
   const [directoryCustomer, setDirectoryCustomer] = useState<{
     id: number;
     customerNumber?: number;
@@ -123,8 +124,7 @@ export function CustomerPortal({
     notes?: string;
   } | null>(null);
   const effectiveUser = useMemo<User | null>(() => {
-    if (user) return user;
-    if (guestSession && guestSession.customerId > 0) {
+    if (isGuestMode && guestSession && guestSession.customerId > 0) {
       return {
         id: guestSession.customerId,
         customerNumber: directoryCustomer?.customerNumber,
@@ -136,8 +136,9 @@ export function CustomerPortal({
         notes: directoryCustomer?.notes || '',
       };
     }
+    if (user) return user;
     return null;
-  }, [user, guestSession, directoryCustomer]);
+  }, [isGuestMode, user, guestSession, directoryCustomer]);
   const upcomingFriday = useMemo(() => getNextFridayISO(), []);
   const fridayOptions = useMemo(() => getUpcomingFridays(5), []);
   const storefrontCfg = useMemo(() => loadStorefrontConfig(), []);
@@ -933,36 +934,36 @@ export function CustomerPortal({
 
   return (
     <div dir="rtl" className="min-h-screen bg-[#FAF6F0] pb-32">
-      {/* סרגל עליון נקי: שלום למשתמש + עריכת פרטים + החלפת משתמש */}
+      {/* סרגל עליון נקי: שלום למשתמש בשורה מלאה (ללא חיתוך ב-360px) + עריכת פרטים והחלפת משתמש */}
       <header
         className={`sticky ${
-          impersonatedUser ? 'top-[41px]' : 'top-0'
+          !isGuestMode && impersonatedUser ? 'top-[41px]' : 'top-0'
         } z-30 bg-[#172554] text-white shadow-sm`}
         style={{ paddingTop: 'max(0.45rem, env(safe-area-inset-top))' }}
       >
-        <div className="max-w-3xl mx-auto px-3 pt-1.5 pb-2.5 flex items-center justify-between gap-2">
+        <div className="max-w-3xl mx-auto px-3 pt-1.5 pb-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <span className="relative inline-flex items-center justify-center w-8 h-8 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 shrink-0">
               <UserCheck className="w-4 h-4" />
               <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-[#172554]" />
             </span>
-            <div className="min-w-0">
-              <div className="font-black text-sm text-white truncate">
+            <div className="min-w-0 flex items-baseline gap-2 flex-wrap">
+              <span className="font-black text-sm text-white">
                 שלום, {effectiveUser?.name || 'אורח'}
-              </div>
+              </span>
               {effectiveUser?.customerNumber && (
-                <div className="text-[10.5px] font-bold text-blue-200/80 tabular-nums leading-tight">
-                  לקוח #{effectiveUser.customerNumber}
-                </div>
+                <span className="text-[11px] font-bold text-blue-200/85 tabular-nums">
+                  #{effectiveUser.customerNumber}
+                </span>
               )}
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="grid grid-cols-2 sm:flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => setActiveTab((prev) => (prev === 'profile' ? 'my_orders' : 'profile'))}
-              className={`px-2 py-1.5 rounded-xl text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap shrink-0 border transition-colors ${
+              className={`h-8 px-2.5 rounded-xl text-[11px] font-extrabold inline-flex items-center justify-center gap-1 whitespace-nowrap border transition-colors ${
                 activeTab === 'profile'
                   ? 'bg-white text-[#172554] border-white'
                   : 'bg-white/15 hover:bg-white/25 text-white border-white/20'
@@ -974,7 +975,7 @@ export function CustomerPortal({
             <button
               type="button"
               onClick={handlePortalLogout}
-              className="px-2 py-1.5 rounded-xl bg-white/10 hover:bg-red-500/25 border border-white/20 text-white text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+              className="h-8 px-2.5 rounded-xl bg-white/10 hover:bg-red-500/25 border border-white/20 text-white text-[11px] font-extrabold inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors"
             >
               <LogOut className="w-3.5 h-3.5 shrink-0" />
               <span>החלפת משתמש</span>
