@@ -81,7 +81,7 @@ import {
   type CustomerProductVariant,
 } from '../lib/productArtwork';
 import { pushLocalStateToCloud } from '../lib/supabaseSync';
-import { saveGuestSession } from '../lib/guestSession';
+import { loadGuestSession, saveGuestSession } from '../lib/guestSession';
 import { appendActivityLog } from '../lib/activityLog';
 import { filterUsersByNameOrPhone, getPhoneLast4 } from '../lib/whatsappParser';
 import { useAuth } from '../context/AuthContext';
@@ -1442,7 +1442,8 @@ export function UnifiedOrderFlow({
         : {};
 
       let savedOrderId = initialOrder?.id || 0;
-      let savedGuestCustomerId = initialCustomer?.id || initialOrder?.user_id || 0;
+      let savedGuestCustomerId =
+        initialCustomer?.id || initialOrder?.user_id || (!currentUser ? loadGuestSession()?.customerId || 0 : 0);
 
       if (mode === 'edit' && initialOrder && !currentUser && normalizedRole === 'customer') {
         const payPrefVal = payAtStall
@@ -1749,46 +1750,54 @@ export function UnifiedOrderFlow({
     void executeSubmit(openWhatsAppNow, undefined, channelOverride);
   };
 
-  const startFreshNewOrder = useCallback(() => {
-    setCompletedReceipt(null);
-    setError('');
-    setQuantities({});
-    setSelectedFlavors({});
-    setFrozenPrices({});
-    setItemPriceOverrides({});
-    setNotes('');
-    setInternalNotes('');
-    setPayAtStall(true);
-    setPrepayMethod('bit');
-    setPaymentReference('');
-    setPaymentProofImage(null);
-    setManagerPaidMode('unpaid');
-    setManagerPaidAmount('');
-    setAdminPaymentAmountInput('');
-    setIsEditingExistingPayment(false);
-    setPaymentMethodSelected(false);
-    setBitAmountEditing(false);
-    setCustomerBitAmountInput('');
-    setDiscountPercent('0');
-    setFixedDiscount('0');
-    setDeliveryFee('0');
-    setIncludeVat(false);
-    setSearchOpen(false);
-    setSearchQuery('');
-    setActiveCategory('pastries');
-    setCartSummaryExpanded(false);
-    setNoWhatsappOpen(false);
-    setPhoneExistsNotice(false);
-    setOrderFridayDate(getNextFridayISO());
-    if (normalizedRole === 'admin' || !isRegisteredCustomer) {
-      setCustomerName('');
-      setPhoneInput('');
-      setSelectedUser(null);
-      setStep(1);
-    } else {
-      setStep(2);
-    }
-  }, [normalizedRole, isRegisteredCustomer]);
+  const startFreshNewOrder = useCallback(
+    (keepGuestIdentity = false) => {
+      setCompletedReceipt(null);
+      setError('');
+      setQuantities({});
+      setSelectedFlavors({});
+      setFrozenPrices({});
+      setItemPriceOverrides({});
+      setNotes('');
+      setInternalNotes('');
+      setPayAtStall(true);
+      setPrepayMethod('bit');
+      setPaymentReference('');
+      setPaymentProofImage(null);
+      setManagerPaidMode('unpaid');
+      setManagerPaidAmount('');
+      setAdminPaymentAmountInput('');
+      setIsEditingExistingPayment(false);
+      setPaymentMethodSelected(false);
+      setBitAmountEditing(false);
+      setCustomerBitAmountInput('');
+      setDiscountPercent('0');
+      setFixedDiscount('0');
+      setDeliveryFee('0');
+      setIncludeVat(false);
+      setSearchOpen(false);
+      setSearchQuery('');
+      setActiveCategory('pastries');
+      setCartSummaryExpanded(false);
+      setNoWhatsappOpen(false);
+      setPhoneExistsNotice(false);
+      setOrderFridayDate(getNextFridayISO());
+      if (normalizedRole === 'admin') {
+        setCustomerName('');
+        setPhoneInput('');
+        setSelectedUser(null);
+        setStep(1);
+      } else if (isRegisteredCustomer || keepGuestIdentity) {
+        setStep(2);
+      } else {
+        setCustomerName('');
+        setPhoneInput('');
+        setSelectedUser(null);
+        setStep(1);
+      }
+    },
+    [normalizedRole, isRegisteredCustomer]
+  );
 
   const handleSelfCancelReceiptOrder = async () => {
     if (!completedReceipt || completedReceipt.orderId <= 0) return;
@@ -3826,7 +3835,7 @@ export function UnifiedOrderFlow({
                     </button>
                     <button
                       type="button"
-                      onClick={startFreshNewOrder}
+                      onClick={() => startFreshNewOrder(true)}
                       className="h-11 rounded-2xl bg-[#FFF7ED] hover:bg-amber-100 border border-[#C85A17] text-[#9A3412] text-xs font-black inline-flex items-center justify-center gap-1"
                     >
                       <Plus className="w-4 h-4 shrink-0" />
@@ -3837,7 +3846,7 @@ export function UnifiedOrderFlow({
                   <>
                     <button
                       type="button"
-                      onClick={startFreshNewOrder}
+                      onClick={() => startFreshNewOrder(normalizedRole === 'customer')}
                       className="h-11 rounded-2xl bg-[#FFF7ED] hover:bg-amber-100 border border-[#C85A17] text-[#9A3412] text-xs font-black inline-flex items-center justify-center gap-1"
                     >
                       <Plus className="w-4 h-4" />
@@ -3845,7 +3854,7 @@ export function UnifiedOrderFlow({
                     </button>
                     <button
                       type="button"
-                      onClick={embedded ? startFreshNewOrder : onClose}
+                      onClick={() => (embedded ? startFreshNewOrder(false) : onClose())}
                       className="h-11 rounded-2xl bg-[#231A14] hover:bg-slate-800 text-white text-xs font-black inline-flex items-center justify-center gap-1"
                     >
                       {normalizedRole === 'admin' ? (
