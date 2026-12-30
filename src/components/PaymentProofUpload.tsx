@@ -73,7 +73,7 @@ export function PaymentProofUpload({
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <span className="text-[11px] font-extrabold text-sky-900 inline-flex items-center gap-1">
           <span>🧾</span>
-          <span>צילום מסך אסמכתא (דחוס)</span>
+          <span>צילום מסך אסמכתא</span>
         </span>
         <div className="flex items-center gap-1.5">
           <input
@@ -90,7 +90,7 @@ export function PaymentProofUpload({
             className="px-2.5 py-1 rounded-lg bg-white hover:bg-sky-100 border border-sky-300 text-sky-900 text-[11px] font-extrabold inline-flex items-center gap-1"
           >
             <Camera className="w-3.5 h-3.5" />
-            <span>{busy ? 'דוחס...' : proofImage ? 'החלף צילום' : 'העלה צילום'}</span>
+            <span>{busy ? 'מעלה...' : proofImage ? 'החלף צילום' : 'העלה צילום'}</span>
           </button>
           {proofImage && (
             <>

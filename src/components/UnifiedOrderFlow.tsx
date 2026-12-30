@@ -7,10 +7,14 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Copy,
   Edit3,
   ExternalLink,
+  Files,
+  FileText,
   ListChecks,
   Lock,
   MapPin,
@@ -22,6 +26,7 @@ import {
   Pencil,
   Phone,
   Plus,
+  Pointer,
   Search,
   Send,
   Settings,
@@ -32,6 +37,7 @@ import {
   Trash2,
   Undo2,
   User as UserIcon,
+  UserCheck,
   UserPlus,
   UtensilsCrossed,
   Wallet,
@@ -483,6 +489,9 @@ export function UnifiedOrderFlow({
     prevQty: Record<number, number>;
   } | null>(null);
   const undoTimerRef = useRef<number | null>(null);
+  const [dateChangeToast, setDateChangeToast] = useState<string | null>(null);
+  const dateToastTimerRef = useRef<number | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<{ src: string; title: string } | null>(null);
 
   // שלב 3: תשלום (תשלום בדוכן מנטרל השאר; אחרת ביט/פייבוקס/העברה/אחר + אסמכתא; במנהל: נעילה + סכום + תקרה)
   const [payAtStall, setPayAtStall] = useState(true);
@@ -819,13 +828,19 @@ export function UnifiedOrderFlow({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !modalGroupKey && !confirmPastEditOpen && !adminDrawerOpen) {
-        onClose();
+      if (e.key === 'Escape') {
+        if (lightboxImage) {
+          setLightboxImage(null);
+          return;
+        }
+        if (!modalGroupKey && !confirmPastEditOpen && !adminDrawerOpen) {
+          onClose();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose, modalGroupKey, confirmPastEditOpen, adminDrawerOpen]);
+  }, [open, onClose, lightboxImage, modalGroupKey, confirmPastEditOpen, adminDrawerOpen]);
 
   // בדיקת טלפון קיים מאובטחת פרטיות (לשלב 1 בלבד)
   useEffect(() => {
@@ -1689,24 +1704,41 @@ export function UnifiedOrderFlow({
             : 'max-w-2xl rounded-none sm:rounded-3xl border-0 sm:border sm:border-[#E8D5BE] h-[100dvh] sm:h-[92dvh] shadow-2xl overflow-hidden'
         }`}
       >
-        {/* ================= בר עליון נגיש: שורה 1 (% + ⚙ + × יציאה), שורה 2 (גריד שלבים מלא ללא חיתוך ב-360px) ================= */}
+        {/* ================= בר עליון נגיש: שורה 1 (ברכה/התקדמות + ⚙ + כניסה/יציאה), שורה 2 (סרגל שלבים עם חיצים) ================= */}
         <header
-          className={`shrink-0 bg-[#231A14] text-white ${embedded ? 'sticky top-0 z-30' : ''}`}
+          className={`shrink-0 bg-[#172554] text-white ${embedded ? 'sticky top-0 z-30' : ''}`}
           style={{ paddingTop: 'max(0.4rem, env(safe-area-inset-top))' }}
         >
-          {/* שורה 1: פס התקדמות באחוזים (%) + כפתורי עזר (⚙ מנהל בלבד + × יציאה) */}
-          <div className="px-2.5 pt-1 pb-1.5 flex items-center gap-2">
-            <div className="flex items-center gap-2 flex-1 min-w-0">
-              <div className="h-1.5 flex-1 rounded-full bg-white/15 overflow-hidden">
-                <div
-                  className="h-full rounded-full bg-[#C85A17] transition-all duration-200"
-                  style={{ width: `${progressPct}%` }}
-                />
+          {/* שורה 1: ברכת שלום עם אייקון מחובר (אחרי שלב פרטים) או פס התקדמות + כפתורי עזר */}
+          <div className="px-2.5 pt-1 pb-1.5 flex items-center justify-between gap-2">
+            {step !== 1 ? (
+              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                <span className="relative inline-flex items-center justify-center w-6 h-6 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 shrink-0">
+                  <UserCheck className="w-3.5 h-3.5" />
+                  <span className="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-400 ring-1 ring-[#172554]" />
+                </span>
+                <span className="text-xs font-extrabold text-white truncate">
+                  {(selectedUser?.name || customerName).trim()
+                    ? `שלום, ${(selectedUser?.name || customerName).trim()}`
+                    : 'שלום!'}
+                </span>
+                <span className="text-[10px] font-black text-blue-200/80 tabular-nums shrink-0 mr-auto">
+                  {progressPct}%
+                </span>
               </div>
-              <span className="text-[11px] font-black text-amber-200 tabular-nums shrink-0">
-                {progressPct}%
-              </span>
-            </div>
+            ) : (
+              <div className="flex items-center gap-2 flex-1 min-w-0">
+                <div className="h-1.5 flex-1 rounded-full bg-white/15 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-blue-400 transition-all duration-200"
+                    style={{ width: `${progressPct}%` }}
+                  />
+                </div>
+                <span className="text-[11px] font-black text-blue-200 tabular-nums shrink-0">
+                  {progressPct}%
+                </span>
+              </div>
+            )}
 
             <div className="flex items-center gap-1 shrink-0">
               {effectiveIsAdmin && step !== 5 && (
@@ -1724,7 +1756,7 @@ export function UnifiedOrderFlow({
                 <button
                   type="button"
                   onClick={onOpenStaffLogin}
-                  className="h-8 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                  className="h-8 px-2 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                 >
                   <UserIcon className="w-3.5 h-3.5 shrink-0" />
                   <span>כניסת ספקים / ניהול</span>
@@ -1742,42 +1774,50 @@ export function UnifiedOrderFlow({
             </div>
           </div>
 
-          {/* שורה 2: כפתורי שלבים בלבד בגריד שווה — כל השמות המלאים כולל "אישור" נכנסים ב-360px ללא חיתוך */}
-          <nav
-            className={`px-2 pb-2 grid gap-1.5 ${
-              visibleSteps.length === 5
-                ? 'grid-cols-5'
-                : visibleSteps.length === 3
-                ? 'grid-cols-3'
-                : 'grid-cols-4'
-            }`}
-          >
-            {visibleSteps.map((s) => {
+          {/* שורה 2: סרגל שלבים אחיד לכל הרוחב עם חיצים דקיקים (RTL) ללא חיתוך ב-360px */}
+          <nav className="w-full px-1.5 pb-2 flex items-center gap-0.5">
+            {visibleSteps.map((s, idx) => {
               const isActive = s.id === step;
+              const isCompleted = idx < currentIdx;
               const enabled = canJumpToStep(s.id);
               const Icon = s.Icon;
               return (
-                <button
-                  key={s.id}
-                  type="button"
-                  disabled={!enabled && !isActive}
-                  onClick={() => {
-                    if (enabled) {
-                      setError('');
-                      setStep(s.id);
-                    }
-                  }}
-                  className={`min-h-[42px] min-w-0 px-1 rounded-xl text-[12px] font-extrabold inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
-                    isActive
-                      ? 'bg-[#C85A17] text-white shadow-sm'
-                      : enabled
-                      ? 'bg-white/10 hover:bg-white/20 text-stone-100'
-                      : 'bg-white/5 text-stone-400 cursor-not-allowed'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span>{s.label}</span>
-                </button>
+                <React.Fragment key={s.id}>
+                  <button
+                    type="button"
+                    disabled={!enabled && !isActive}
+                    onClick={() => {
+                      if (enabled) {
+                        setError('');
+                        setStep(s.id);
+                      }
+                    }}
+                    className={`flex-1 min-w-0 min-h-[46px] px-1 rounded-xl text-[11px] font-extrabold inline-flex items-center justify-center gap-0.5 whitespace-nowrap transition-colors ${
+                      isActive
+                        ? 'bg-[#C85A17] text-white shadow-sm ring-1 ring-amber-300/50'
+                        : isCompleted && enabled
+                        ? 'bg-blue-900/80 hover:bg-blue-800/80 text-emerald-200 border border-emerald-400/25'
+                        : enabled
+                        ? 'bg-white/10 hover:bg-white/20 text-blue-100'
+                        : 'bg-white/5 text-blue-300/50 cursor-not-allowed'
+                    }`}
+                  >
+                    {isCompleted ? (
+                      <Check className="w-3 h-3 text-emerald-300 shrink-0" />
+                    ) : (
+                      <Icon className="w-3 h-3 shrink-0" />
+                    )}
+                    <span className="truncate">{s.label}</span>
+                  </button>
+                  {idx < visibleSteps.length - 1 && (
+                    <ChevronLeft
+                      aria-hidden="true"
+                      className={`w-3 h-3 shrink-0 ${
+                        idx < currentIdx ? 'text-emerald-300/80' : 'text-blue-300/45'
+                      }`}
+                    />
+                  )}
+                </React.Fragment>
               );
             })}
           </nav>
@@ -1800,6 +1840,18 @@ export function UnifiedOrderFlow({
           {/* ============== שלב 1: פרטים (קומפקטי לאורחת חדשה; מדולג ללקוחה רשומה) ============== */}
           {step === 1 && (
             <div className="space-y-3">
+              {normalizedRole === 'customer' && (
+                <div className="rounded-2xl bg-gradient-to-l from-[#1E3A8A] via-[#1D4ED8] to-[#2563EB] text-white p-4 shadow-sm space-y-1">
+                  <div className="flex items-center gap-1.5 text-base font-black leading-snug">
+                    <Sparkles className="w-4 h-4 text-amber-300 shrink-0" />
+                    <span>ברוכים הבאים! הזמינו כעת</span>
+                  </div>
+                  <p className="text-xs font-semibold text-blue-100 leading-relaxed">
+                    טרי, חם ומוכן לכבוד שבת · בוחרים מהתפריט ומזמינים בקלות
+                  </p>
+                </div>
+              )}
+
               {normalizedRole !== 'customer' && (
                 <div className="bg-white rounded-2xl border border-[#E8D5BE] p-3">
                   <FridaySelector
@@ -1882,7 +1934,7 @@ export function UnifiedOrderFlow({
 
                 <div>
                   <label htmlFor="uof-phone" className="block text-xs font-extrabold text-slate-700 mb-1">
-                    טלפון
+                    טלפון <span className="text-slate-400 font-semibold">(לא חובה)</span>
                   </label>
                   <div className="relative">
                     <Phone className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1911,14 +1963,6 @@ export function UnifiedOrderFlow({
                       setError('יש להזין שם');
                       return;
                     }
-                    if (
-                      normalizedRole === 'customer' &&
-                      !isRegisteredCustomer &&
-                      phoneInput.replace(/\D/g, '').length < 9
-                    ) {
-                      setError('יש להזין טלפון תקין');
-                      return;
-                    }
                     setError('');
                     setStep(2);
                   }}
@@ -1934,52 +1978,87 @@ export function UnifiedOrderFlow({
           {/* ============== שלב 2: תפריט / מחירון (טאביט — עמודה אחת + קטגוריה אחת 2א) ============== */}
           {step === 2 && (
             <div className="space-y-2.5">
-              {/* פס מועד + חיווי מכירה מוקדמת (במצב לקוח / מנהל ללקוח) */}
-              {normalizedRole !== 'supplier' && (
-                <div className="bg-white rounded-2xl border border-[#E8D5BE] p-2.5 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="inline-flex items-center gap-1.5 text-xs font-black text-slate-900">
-                      <Calendar className="w-3.5 h-3.5 text-[#C85A17]" />
-                      <span>שישי {formatDDMM(orderFridayDate)}</span>
-                    </div>
-                    <div className="flex items-center gap-1 overflow-x-auto" style={{ scrollbarWidth: 'none' }}>
-                      {fridayOptions.slice(0, 3).map((iso, idx) => (
-                        <button
-                          key={iso}
-                          type="button"
-                          onClick={() => setOrderFridayDate(iso)}
-                          className={`px-2 py-1 rounded-lg text-[11px] font-extrabold whitespace-nowrap border transition-colors ${
-                            orderFridayDate === iso
-                              ? 'bg-[#231A14] text-white border-[#231A14]'
-                              : 'bg-[#FAF6F0] text-slate-700 border-[#E8D5BE]'
-                          }`}
-                        >
-                          {idx === 0 ? 'הקרוב' : formatDDMM(iso)}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div
-                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold flex items-center gap-1.5 ${
-                      isPreorderWindow
-                        ? 'bg-emerald-50 border border-emerald-200 text-emerald-900'
-                        : 'bg-amber-50 border border-amber-200 text-amber-950'
-                    }`}
-                  >
-                    <Clock className="w-3.5 h-3.5 shrink-0" />
-                    <span>
-                      {isPreorderWindow
-                        ? `מחיר מוקדם מוזל עד ${bizConfig.earlyBirdCutoffLabel}`
-                        : 'מחירון רגיל (חלון מכירה מוקדמת נסגר)'}
-                    </span>
-                  </div>
-                </div>
-              )}
+              {/* פס מועד עם בורר חיצים קומפקטי + חיווי מכירה מוקדמת (במצב לקוח / מנהל ללקוח) */}
+              {normalizedRole !== 'supplier' && (() => {
+                const currentFriIdx = Math.max(0, fridayOptions.indexOf(orderFridayDate));
+                const canPrevFri = currentFriIdx > 0;
+                const canNextFri = currentFriIdx < fridayOptions.length - 1;
+                const handleShiftFriday = (delta: -1 | 1) => {
+                  const nextIdx = currentFriIdx + delta;
+                  if (nextIdx < 0 || nextIdx >= fridayOptions.length) return;
+                  const nextIso = fridayOptions[nextIdx];
+                  setOrderFridayDate(nextIso);
+                  if (dateToastTimerRef.current !== null) {
+                    window.clearTimeout(dateToastTimerRef.current);
+                  }
+                  setDateChangeToast(`התאריך שונה ליום שישי, ${formatDDMM(nextIso)}`);
+                  dateToastTimerRef.current = window.setTimeout(() => {
+                    setDateChangeToast(null);
+                    dateToastTimerRef.current = null;
+                  }, 2800);
+                };
 
-              {/* פס סל חי למעלה (sticky בתוך main — ללא חפיפה עם הבר העליון) + טאבי קטגוריות + חיפוש 🔍 */}
-              <div className="sticky top-0 z-10 bg-[#FAF6F0] pb-1.5 space-y-1.5 -mx-3 -mt-2 px-3 pt-2 border-b border-[#EFE3D2]/70">
-                {/* בר סל חי עם אייקון סל כחול גדול (והסכום בתוכו) + חץ פתיחה בולט */}
-                <div className="bg-white rounded-2xl border border-[#E8D5BE] px-2.5 py-1.5 flex items-center justify-between gap-2 shadow-sm">
+                return (
+                  <div className="bg-white rounded-2xl border border-[#E8D5BE] p-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        disabled={!canPrevFri}
+                        onClick={() => handleShiftFriday(-1)}
+                        aria-label="שישי קודם"
+                        className="w-9 h-9 rounded-xl bg-[#FAF6F0] hover:bg-amber-50 border border-[#E8D5BE] text-slate-800 inline-flex items-center justify-center shrink-0 disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+
+                      <div className="inline-flex items-center justify-center gap-1.5 text-xs font-black text-slate-900 min-w-0">
+                        <Calendar className="w-3.5 h-3.5 text-[#C85A17] shrink-0" />
+                        <span className="truncate">שישי, {formatDDMM(orderFridayDate)}</span>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={!canNextFri}
+                        onClick={() => handleShiftFriday(1)}
+                        aria-label="שישי הבא"
+                        className="w-9 h-9 rounded-xl bg-[#FAF6F0] hover:bg-amber-50 border border-[#E8D5BE] text-slate-800 inline-flex items-center justify-center shrink-0 disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    {dateChangeToast && (
+                      <div className="px-2.5 py-1.5 rounded-xl bg-[#172554] text-white text-[11px] font-extrabold text-center shadow-sm">
+                        {dateChangeToast}
+                      </div>
+                    )}
+
+                    <div
+                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold flex items-center gap-1.5 ${
+                        isPreorderWindow
+                          ? 'bg-emerald-50 border border-emerald-200 text-emerald-900'
+                          : 'bg-amber-50 border border-amber-200 text-amber-950'
+                      }`}
+                    >
+                      <Clock className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {isPreorderWindow
+                          ? `מחיר מוקדם מוזל עד ${bizConfig.earlyBirdCutoffLabel}`
+                          : 'מחירון רגיל (חלון מכירה מוקדמת נסגר)'}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* פס סל חי למעלה (sticky מתחת לבר השלבים) + טאבי קטגוריות + חיפוש 🔍 */}
+              <div
+                className={`sticky z-20 bg-[#FAF6F0] pb-1.5 space-y-1.5 -mx-3 -mt-2 px-3 pt-2 border-b border-[#EFE3D2]/70 ${
+                  embedded ? 'top-[94px]' : 'top-0'
+                }`}
+              >
+                {/* בר סל חי עם אייקון סל כחול גדול (והסכום בתוכו) + חץ פתיחה בולט + המשך לתשלום בירוק */}
+                <div className="bg-white rounded-2xl border border-[#E8D5BE] px-2 py-1.5 flex items-center justify-between gap-1.5 shadow-sm">
                   <div
                     role="button"
                     tabIndex={0}
@@ -1991,12 +2070,12 @@ export function UnifiedOrderFlow({
                         setCartSummaryExpanded((v) => !v);
                       }
                     }}
-                    className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer select-none"
+                    className="flex items-center gap-1.5 min-w-0 flex-1 cursor-pointer select-none"
                   >
                     {/* אייקון סל קניות כחול גדול ובולט עם הסכום הכספי בתוכו */}
                     <div
                       ref={cartIconRef}
-                      className={`relative w-[56px] h-[44px] shrink-0 flex items-center justify-center transition-transform duration-200 ${
+                      className={`relative w-[54px] h-[42px] shrink-0 flex items-center justify-center transition-transform duration-200 ${
                         cartPulse ? 'scale-110' : 'scale-100'
                       }`}
                     >
@@ -2026,8 +2105,8 @@ export function UnifiedOrderFlow({
                       </span>
                     </div>
 
-                    <div className="min-w-0 flex items-center gap-1.5 flex-1">
-                      <span className="text-xs font-black text-slate-900 truncate tabular-nums">
+                    <div className="min-w-0 flex items-center gap-1 flex-1">
+                      <span className="text-[11px] font-black text-slate-900 truncate tabular-nums">
                         {totals.units > 0
                           ? formatCartUnitCounts(cartBreakdownCounts, false)
                           : 'הסל ריק'}
@@ -2035,10 +2114,10 @@ export function UnifiedOrderFlow({
                       {totals.units > 0 && (
                         <span
                           aria-label={cartSummaryExpanded ? 'סגור פירוט סל' : 'פתח פירוט סל'}
-                          className="min-w-[34px] min-h-[34px] rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-800 inline-flex items-center justify-center shrink-0 transition-colors"
+                          className="min-w-[30px] min-h-[30px] rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-800 inline-flex items-center justify-center shrink-0 transition-colors"
                         >
                           <ChevronDown
-                            className={`w-5 h-5 stroke-[2.5] transition-transform duration-200 ${
+                            className={`w-4 h-4 stroke-[2.5] transition-transform duration-200 ${
                               cartSummaryExpanded ? 'rotate-180' : ''
                             }`}
                           />
@@ -2055,10 +2134,10 @@ export function UnifiedOrderFlow({
                       setCartSummaryExpanded(false);
                       setStep(3);
                     }}
-                    className="h-9 px-3 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-40 text-white text-xs font-extrabold inline-flex items-center gap-1 shrink-0 shadow-xs"
+                    className="h-9 px-2.5 sm:px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-[12px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap shrink-0 shadow-xs transition-colors"
                   >
-                    <Check className="w-3.5 h-3.5" />
-                    <span>המשך</span>
+                    <Check className="w-3.5 h-3.5 shrink-0" />
+                    <span>המשך לתשלום</span>
                   </button>
                 </div>
 
@@ -2224,13 +2303,21 @@ export function UnifiedOrderFlow({
                           }`}
                         >
                           <div className="flex items-center gap-3">
-                            <div className="relative w-16 h-16 rounded-xl overflow-hidden bg-[#FFF7ED] shrink-0 border border-[#F1E6D8]">
+                            <button
+                              type="button"
+                              aria-label={`הגדל תמונה של ${packTitle}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setLightboxImage({ src: g.imageUrl, title: packTitle });
+                              }}
+                              className="relative w-16 h-16 rounded-xl overflow-hidden bg-[#FFF7ED] shrink-0 border border-[#F1E6D8] focus:outline-none focus:ring-2 focus:ring-blue-500 active:scale-95 transition-transform"
+                            >
                               <img
                                 src={g.imageUrl}
                                 alt={packTitle}
                                 className="w-full h-full object-cover pointer-events-none"
                               />
-                            </div>
+                            </button>
 
                             <div className="flex-1 min-w-0 space-y-1">
                               <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
@@ -2299,6 +2386,12 @@ export function UnifiedOrderFlow({
                 </div>
               ) : (
                 <div className="space-y-2.5">
+                  {/* רמז לחיצה חד-פעמי בראש התפריט */}
+                  <div className="flex items-center gap-1.5 px-1 text-[11px] font-bold text-slate-500">
+                    <Pointer className="w-3.5 h-3.5 text-[#C85A17] shrink-0" />
+                    <span>לחצו להוספה מהירה לסל</span>
+                  </div>
+
                   {visibleGroups.map((g) => {
                     const packVariantEntries = g.variants
                       .map((v, idx) => ({ v, idx }))
@@ -2311,10 +2404,16 @@ export function UnifiedOrderFlow({
                     const primaryPackEntry = packVariantEntries[0] || null;
                     const baseVar = unitVariantEntry.v;
                     const unitPrice = getProductUnitPrice(baseVar.product);
-                    const totalGroupQty = g.variants.reduce(
-                      (s, v) => s + (quantities[v.product.id] || 0),
-                      0
-                    );
+                    const grpCounts = { packs: 0, trays: 0, units: 0 };
+                    for (const gv of g.variants) {
+                      const qv = quantities[gv.product.id] || 0;
+                      if (qv <= 0) continue;
+                      const k = getProductUnitKind(gv.product);
+                      if (k === 'pack') grpCounts.packs += qv;
+                      else if (k === 'tray') grpCounts.trays += qv;
+                      else grpCounts.units += qv;
+                    }
+                    const totalGroupQty = grpCounts.units + grpCounts.packs + grpCounts.trays;
                     const hasPreorderDiscount =
                       isPreorderWindow &&
                       normalizedRole !== 'supplier' &&
@@ -2323,20 +2422,6 @@ export function UnifiedOrderFlow({
                           Number(v.product.customer_price) > Number(v.product.preorder_price) &&
                           Number(v.product.preorder_price) > 0
                       );
-                    const packBadgeText = primaryPackEntry
-                      ? (() => {
-                          const pv = primaryPackEntry.v;
-                          const pkPrice = getProductUnitPrice(pv.product);
-                          const isTray = Boolean(pv.isTray || pv.product.sale_format === 'tray' || /מגש/.test(pv.product.name));
-                          const qtyLabel =
-                            pv.unitsPerPack > 1
-                              ? `${isTray ? 'במגש' : 'במארז'} ${pv.unitsPerPack} יח'`
-                              : isTray
-                              ? 'במגש'
-                              : 'במארז';
-                          return `זמין ${qtyLabel} · ${formatCompactILS(pkPrice)}`;
-                        })()
-                      : null;
                     const cardSavingsPct = (() => {
                       let best = computeDynamicSavingsPct({
                         displayedPrice: unitPrice,
@@ -2360,20 +2445,7 @@ export function UnifiedOrderFlow({
                     return (
                       <div
                         key={g.key}
-                        onPointerDown={(e) => {
-                          pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
-                        }}
-                        onClick={(e) => {
-                          const start = pointerDownPosRef.current;
-                          if (
-                            start &&
-                            (Math.abs(e.clientX - start.x) > 10 || Math.abs(e.clientY - start.y) > 10)
-                          ) {
-                            return;
-                          }
-                          openProductModal(g, 0);
-                        }}
-                        className={`rounded-2xl border p-2.5 space-y-2 cursor-pointer transition-all active:scale-[0.99] ${
+                        className={`rounded-2xl border p-2.5 space-y-2 transition-all ${
                           totalGroupQty > 0
                             ? 'border-[#C85A17] ring-1 ring-[#C85A17]/25 bg-gradient-to-l from-[#FFF7ED]/70 to-white shadow-sm'
                             : hasPackOption
@@ -2382,39 +2454,31 @@ export function UnifiedOrderFlow({
                         }`}
                       >
                         <div className="flex items-start gap-2.5">
-                          <div className="relative w-16 h-16 rounded-xl overflow-hidden bg-[#FFF7ED] shrink-0 border border-[#F1E6D8]">
+                          <button
+                            type="button"
+                            aria-label={`הגדל תמונה של ${g.title}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setLightboxImage({ src: g.imageUrl, title: g.title });
+                            }}
+                            className="relative w-16 h-16 rounded-xl overflow-hidden bg-[#FFF7ED] shrink-0 border border-[#F1E6D8] focus:outline-none focus:ring-2 focus:ring-blue-500 active:scale-95 transition-transform"
+                          >
                             <img
                               src={g.imageUrl}
                               alt={g.title}
                               className="w-full h-full object-cover pointer-events-none"
                             />
-                          </div>
+                          </button>
 
                           <div className="flex-1 min-w-0 flex items-start justify-between gap-2">
                             <div className="min-w-0 space-y-1">
-                              <div className="flex items-center gap-1 min-w-0 flex-wrap">
+                              <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                                 <span className="text-sm font-black text-slate-900 truncate">{g.title}</span>
                                 {baseVar.product.is_active && (
                                   <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold shrink-0">
                                     במלאי
                                   </span>
                                 )}
-                                {totalGroupQty > 0 && (() => {
-                                  const grpCounts = { packs: 0, trays: 0, units: 0 };
-                                  for (const gv of g.variants) {
-                                    const qv = quantities[gv.product.id] || 0;
-                                    if (qv <= 0) continue;
-                                    const k = getProductUnitKind(gv.product);
-                                    if (k === 'pack') grpCounts.packs += qv;
-                                    else if (k === 'tray') grpCounts.trays += qv;
-                                    else grpCounts.units += qv;
-                                  }
-                                  return (
-                                    <span className="px-1.5 py-0.5 rounded-full bg-[#C85A17] text-white text-[10px] font-black shrink-0 tabular-nums">
-                                      {formatCartUnitCounts(grpCounts, true)}
-                                    </span>
-                                  );
-                                })()}
                               </div>
                               {!hasPackOption && (
                                 <div className="text-[11px] font-semibold text-slate-500 truncate">
@@ -2429,6 +2493,31 @@ export function UnifiedOrderFlow({
                                   <span className="text-[10px] font-bold text-slate-500 mr-1">ליחידה</span>
                                 )}
                               </div>
+
+                              {/* בלוק נבחרו קומפקטי עם וי ירוק — רק לסוגים שנבחרו בפועל */}
+                              {totalGroupQty > 0 && (
+                                <div className="mt-1 px-2 py-1 rounded-xl bg-emerald-50/90 border border-emerald-200/80 space-y-0.5">
+                                  <div className="text-[10px] font-extrabold text-emerald-900">נבחרו</div>
+                                  {grpCounts.units > 0 && (
+                                    <div className="flex items-center gap-1 text-[11px] font-extrabold text-emerald-800 tabular-nums">
+                                      <Check className="w-3 h-3 text-emerald-600 shrink-0" />
+                                      <span>{formatUnitQtyLabel('unit', grpCounts.units)}</span>
+                                    </div>
+                                  )}
+                                  {grpCounts.packs > 0 && (
+                                    <div className="flex items-center gap-1 text-[11px] font-extrabold text-emerald-800 tabular-nums">
+                                      <Check className="w-3 h-3 text-emerald-600 shrink-0" />
+                                      <span>{formatUnitQtyLabel('pack', grpCounts.packs)}</span>
+                                    </div>
+                                  )}
+                                  {grpCounts.trays > 0 && (
+                                    <div className="flex items-center gap-1 text-[11px] font-extrabold text-emerald-800 tabular-nums">
+                                      <Check className="w-3 h-3 text-emerald-600 shrink-0" />
+                                      <span>{formatUnitQtyLabel('tray', grpCounts.trays)}</span>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
                             </div>
 
                             {(hasPreorderDiscount || cardSavingsPct > 0) && (
@@ -2454,17 +2543,15 @@ export function UnifiedOrderFlow({
                           const isTray = Boolean(
                             pv && (pv.isTray || pv.product.sale_format === 'tray' || /מגש/.test(pv.product.name))
                           );
-                          const availLine = pv
+                          const packSubLine = pv
                             ? pv.unitsPerPack > 1
-                              ? `זמין ${isTray ? 'במגש' : 'במארז'} ${pv.unitsPerPack} יח'`
-                              : isTray
-                              ? 'זמין במגש'
-                              : 'זמין במארז'
+                              ? `${pv.unitsPerPack} יח' · ${formatCompactILS(pkPrice)}`
+                              : formatCompactILS(pkPrice)
                             : '';
 
                           return (
-                            <div className="flex items-center justify-between gap-1.5 pt-1.5 border-t border-[#F3E9DC]/70">
-                              {/* ימין: + יחידה קומפקטי */}
+                            <div className="flex items-stretch justify-between gap-1.5 pt-1.5 border-t border-[#F3E9DC]/70">
+                              {/* ימין: בחר יחידה */}
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -2472,31 +2559,37 @@ export function UnifiedOrderFlow({
                                   e.preventDefault();
                                   triggerQuickAddVariant(g, baseVar, e.currentTarget);
                                 }}
-                                aria-label={`הוסף יחידה ${g.title}`}
-                                className="shrink-0 min-h-[44px] px-2.5 rounded-xl bg-white hover:bg-[#FFF7ED] border border-[#E8D5BE] text-[#9A3412] font-extrabold text-xs inline-flex items-center justify-center gap-1 whitespace-nowrap active:scale-95 shadow-2xs"
+                                aria-label={`בחר יחידה ${g.title}`}
+                                className="flex-1 min-w-0 min-h-[48px] px-2 py-1 rounded-xl bg-white hover:bg-[#FFF7ED] border border-[#E8D5BE] text-slate-900 flex flex-col items-center justify-center leading-tight active:scale-[0.98] shadow-2xs transition-transform"
                               >
-                                <Plus className="w-3.5 h-3.5 shrink-0" />
-                                <span>יחידה</span>
+                                <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-[#9A3412] whitespace-nowrap">
+                                  <FileText className="w-3.5 h-3.5 shrink-0" />
+                                  <span>בחר יחידה</span>
+                                </span>
+                                <span className="text-xs font-black text-slate-900 tabular-nums">
+                                  {formatCompactILS(unitPrice)}
+                                </span>
                               </button>
 
-                              {/* אמצע: כפתור כתום ישיר להוספת מארז/מגש (או ריק למוצר ללא מארז) */}
+                              {/* אמצע: בחר מארז/מגש (או ריק למוצר ללא מארז) */}
                               <div className="flex-1 min-w-0">
                                 {pv && (
                                   <button
                                     type="button"
-                                    aria-label={isTray ? 'הוסף מגש לסל' : 'הוסף מארז לסל'}
+                                    aria-label={isTray ? `בחר מגש ${g.title}` : `בחר מארז ${g.title}`}
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       e.preventDefault();
                                       triggerQuickAddVariant(g, pv, e.currentTarget);
                                     }}
-                                    className="w-full min-h-[44px] px-2 py-1 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white flex flex-col items-center justify-center leading-tight shadow-sm active:scale-[0.98] transition-transform"
+                                    className="w-full h-full min-h-[48px] px-2 py-1 rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white flex flex-col items-center justify-center leading-tight shadow-sm active:scale-[0.98] transition-transform"
                                   >
-                                    <span className="text-[11px] font-extrabold truncate max-w-full">
-                                      {availLine}
+                                    <span className="inline-flex items-center gap-1 text-[11px] font-extrabold whitespace-nowrap">
+                                      <Files className="w-3.5 h-3.5 shrink-0" />
+                                      <span>{isTray ? 'בחר מגש' : 'בחר מארז'}</span>
                                     </span>
-                                    <span className="text-xs font-black tabular-nums">
-                                      {formatCompactILS(pkPrice)}
+                                    <span className="text-[11px] font-black tabular-nums truncate max-w-full">
+                                      {packSubLine}
                                     </span>
                                   </button>
                                 )}
@@ -2511,7 +2604,7 @@ export function UnifiedOrderFlow({
                                   e.preventDefault();
                                   openProductModal(g, primaryPackEntry ? primaryPackEntry.idx : 0, e.currentTarget);
                                 }}
-                                className="shrink-0 min-h-[44px] px-2 rounded-xl bg-[#FAF6F0] hover:bg-stone-200/70 border border-[#E8D5BE] text-slate-800 font-extrabold text-[11px] inline-flex items-center justify-center gap-1 active:scale-95"
+                                className="shrink-0 min-h-[48px] px-2 rounded-xl bg-[#FAF6F0] hover:bg-stone-200/70 border border-[#E8D5BE] text-slate-800 font-extrabold text-[11px] inline-flex items-center justify-center gap-1 active:scale-95"
                               >
                                 <Pencil className="w-3.5 h-3.5 text-slate-600 shrink-0" />
                                 <span className="leading-tight text-center">
@@ -2786,12 +2879,12 @@ export function UnifiedOrderFlow({
                         })}
                       </div>
 
-                      {/* שורת סכום לתשלום אוטומטית בביט (נעולה כברירת מחדל + כפתור עיפרון + אזהרת תשלום חלקי) */}
+                      {/* שורת סכום לתשלום אוטומטית בביט (נעולה כברירת מחדל + כפתור קטן "תשלום חלקי" + אזהרת תשלום חלקי) */}
                       {paymentMethodSelected && prepayMethod === 'bit' && orderType !== 'charity' && (
                         <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] space-y-2">
                           <div className="flex items-center justify-between gap-2">
                             <label className="text-xs font-extrabold text-slate-700">
-                              סכום לתשלום (₪):
+                              סכום לתשלום:
                             </label>
                             {!isAdminPaymentLocked && (
                               <div className="flex items-center gap-1.5">
@@ -2807,15 +2900,15 @@ export function UnifiedOrderFlow({
                                       setBitAmountEditing(false);
                                       setError('');
                                     }}
-                                    className="px-2 py-0.5 rounded-lg bg-white border border-slate-300 text-slate-700 text-[11px] font-extrabold hover:bg-slate-50"
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] leading-tight whitespace-nowrap rounded-md border bg-white border-slate-300 text-slate-700 font-extrabold hover:bg-slate-50"
                                   >
                                     סכום מלא
                                   </button>
                                 ) : (
                                   <button
                                     type="button"
-                                    aria-label="ערוך סכום לתשלום"
-                                    title="ערוך סכום לתשלום"
+                                    aria-label="תשלום חלקי"
+                                    title="תשלום חלקי"
                                     onClick={() => {
                                       setBitAmountEditing(true);
                                       window.setTimeout(() => {
@@ -2823,35 +2916,46 @@ export function UnifiedOrderFlow({
                                         adminAmountInputRef.current?.select();
                                       }, 20);
                                     }}
-                                    className="w-8 h-8 rounded-lg bg-white hover:bg-[#FFF7ED] border border-[#C85A17]/50 text-[#9A3412] inline-flex items-center justify-center shadow-xs"
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] leading-tight whitespace-nowrap rounded-md border bg-white hover:bg-[#FFF7ED] border-[#C85A17]/50 text-[#9A3412] font-extrabold shadow-2xs"
                                   >
-                                    <Pencil className="w-3.5 h-3.5" />
+                                    <Pencil className="w-3 h-3 shrink-0" />
+                                    <span>תשלום חלקי</span>
                                   </button>
                                 )}
                               </div>
                             )}
                           </div>
-                          <input
-                            ref={adminAmountInputRef}
-                            type="number"
-                            inputMode="decimal"
-                            step="0.5"
-                            min="0"
-                            max={totals.amount}
+                          <div
                             dir="ltr"
-                            readOnly={!bitAmountEditing || isAdminPaymentLocked}
-                            disabled={!bitAmountEditing || isAdminPaymentLocked}
-                            value={activeBitAmountStr}
-                            onChange={(e) => {
-                              if (effectiveIsAdmin) {
-                                setAdminPaymentAmountInput(e.target.value);
-                              } else {
-                                setCustomerBitAmountInput(e.target.value);
-                              }
-                              setError('');
-                            }}
-                            className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-white disabled:bg-slate-100 disabled:text-slate-700 text-left tabular-nums font-black text-sm"
-                          />
+                            className={`flex items-center rounded-xl border border-[#E8D5BE] px-3 py-2 ${
+                              !bitAmountEditing || isAdminPaymentLocked
+                                ? 'bg-slate-100 text-slate-700'
+                                : 'bg-white text-slate-900 focus-within:border-[#C85A17]'
+                            }`}
+                          >
+                            <span className="font-black text-sm select-none mr-1">₪</span>
+                            <input
+                              ref={adminAmountInputRef}
+                              type="number"
+                              inputMode="decimal"
+                              step="0.5"
+                              min="0"
+                              max={totals.amount}
+                              dir="ltr"
+                              readOnly={!bitAmountEditing || isAdminPaymentLocked}
+                              disabled={!bitAmountEditing || isAdminPaymentLocked}
+                              value={activeBitAmountStr}
+                              onChange={(e) => {
+                                if (effectiveIsAdmin) {
+                                  setAdminPaymentAmountInput(e.target.value);
+                                } else {
+                                  setCustomerBitAmountInput(e.target.value);
+                                }
+                                setError('');
+                              }}
+                              className="w-full bg-transparent text-left tabular-nums font-black text-sm focus:outline-none disabled:text-slate-700"
+                            />
+                          </div>
                           {bitAmountError && (
                             <div className="p-2 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-extrabold flex items-center gap-1.5">
                               <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -2872,12 +2976,12 @@ export function UnifiedOrderFlow({
                         </div>
                       )}
 
-                      {/* שדה סכום ששולם (₪) למנהל בשיטות שאינן ביט */}
+                      {/* שדה סכום ששולם למנהל בשיטות שאינן ביט */}
                       {effectiveIsAdmin && orderType !== 'charity' && prepayMethod !== 'bit' && (
                         <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] space-y-2">
                           <div className="flex items-center justify-between gap-2">
                             <label className="text-xs font-extrabold text-slate-700">
-                              סכום ששולם (₪) — מקסימום {formatILS(totals.amount)}:
+                              סכום ששולם — מקסימום {formatILS(totals.amount)}:
                             </label>
                             {!isAdminPaymentLocked && (
                               <button
@@ -2886,29 +2990,40 @@ export function UnifiedOrderFlow({
                                   adminAmountInputRef.current?.focus();
                                   adminAmountInputRef.current?.select();
                                 }}
-                                className="px-2 py-0.5 rounded-lg bg-white border border-[#C85A17]/50 text-[#9A3412] text-[11px] font-extrabold hover:bg-[#FFF7ED]"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] leading-tight whitespace-nowrap rounded-md border bg-white hover:bg-[#FFF7ED] border-[#C85A17]/50 text-[#9A3412] font-extrabold"
                               >
-                                סכום חלקי
+                                <Pencil className="w-3 h-3 shrink-0" />
+                                <span>תשלום חלקי</span>
                               </button>
                             )}
                           </div>
-                          <input
-                            ref={adminAmountInputRef}
-                            type="number"
-                            inputMode="decimal"
-                            step="0.5"
-                            min="0"
-                            max={totals.amount}
+                          <div
                             dir="ltr"
-                            disabled={isAdminPaymentLocked}
-                            value={adminPaymentAmountInput}
-                            onChange={(e) => {
-                              setAdminPaymentAmountInput(e.target.value);
-                              setError('');
-                            }}
-                            placeholder={String(totals.amount)}
-                            className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-white disabled:bg-slate-100 disabled:text-slate-500 text-left tabular-nums font-extrabold text-sm"
-                          />
+                            className={`flex items-center rounded-xl border border-[#E8D5BE] px-3 py-2 ${
+                              isAdminPaymentLocked
+                                ? 'bg-slate-100 text-slate-500'
+                                : 'bg-white text-slate-900 focus-within:border-[#C85A17]'
+                            }`}
+                          >
+                            <span className="font-black text-sm select-none mr-1">₪</span>
+                            <input
+                              ref={adminAmountInputRef}
+                              type="number"
+                              inputMode="decimal"
+                              step="0.5"
+                              min="0"
+                              max={totals.amount}
+                              dir="ltr"
+                              disabled={isAdminPaymentLocked}
+                              value={adminPaymentAmountInput}
+                              onChange={(e) => {
+                                setAdminPaymentAmountInput(e.target.value);
+                                setError('');
+                              }}
+                              placeholder={String(totals.amount)}
+                              className="w-full bg-transparent text-left tabular-nums font-extrabold text-sm focus:outline-none disabled:text-slate-500"
+                            />
+                          </div>
                           {adminPaymentError && (
                             <div className="p-2 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-extrabold flex items-center gap-1.5">
                               <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -3793,6 +3908,41 @@ export function UnifiedOrderFlow({
           await executeSubmit(false, reason);
         }}
       />
+
+      {/* ============== Lightbox להגדלת תמונת מוצר בלחיצה ============== */}
+      {lightboxImage && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightboxImage.title}
+          onClick={() => setLightboxImage(null)}
+          className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-[2px] flex items-center justify-center p-4 animate-fade-in"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-md w-full bg-white rounded-3xl overflow-hidden shadow-2xl border border-white/20"
+          >
+            <button
+              type="button"
+              aria-label="סגור תמונה"
+              onClick={() => setLightboxImage(null)}
+              className="absolute top-3 left-3 z-10 min-w-[40px] min-h-[40px] rounded-full bg-black/70 hover:bg-black text-white inline-flex items-center justify-center shadow-lg transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <div className="bg-[#FAF6F0] flex items-center justify-center max-h-[70dvh] overflow-hidden">
+              <img
+                src={lightboxImage.src}
+                alt={lightboxImage.title}
+                className="w-full h-full max-h-[70dvh] object-contain"
+              />
+            </div>
+            <div className="px-4 py-3 bg-white text-center">
+              <div className="text-sm font-black text-slate-900">{lightboxImage.title}</div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
