@@ -949,8 +949,23 @@ export function UnifiedOrderFlow({
       if (stepRef.current === 5 || catalogLoadInFlightRef.current) return;
       void loadCatalog(true);
     };
+    const onVisRecover = () => {
+      if (document.visibilityState === 'visible') {
+        // שחרור מיידי של דגלי טעינה/שמירה ונעילות DOM בחזרה מביט / וואטסאפ
+        setSaving(false);
+        setCancellingOrder(false);
+        if (typeof document !== 'undefined' && document.body) {
+          document.body.style.overflow = '';
+          document.body.style.pointerEvents = '';
+        }
+      }
+    };
     window.addEventListener('fsm-cloud-data-updated', onCloudUpdated);
-    return () => window.removeEventListener('fsm-cloud-data-updated', onCloudUpdated);
+    document.addEventListener('visibilitychange', onVisRecover);
+    return () => {
+      window.removeEventListener('fsm-cloud-data-updated', onCloudUpdated);
+      document.removeEventListener('visibilitychange', onVisRecover);
+    };
   }, [open, loadCatalog]);
 
   useEffect(() => {
@@ -1830,6 +1845,20 @@ export function UnifiedOrderFlow({
       let waPopupBlocked = false;
       if (shouldOpenWa) {
         if (!waUrl) {
+          try {
+            window.sessionStorage.setItem(
+              'fsm_uof_checkpoint_v1',
+              JSON.stringify({
+                step: 5,
+                customerId: savedGuestCustomerId || currentUser?.id || 0,
+                orderId: savedOrderId,
+                whatsappMarkedSentAt: new Date().toISOString(),
+                savedAt: Date.now(),
+              })
+            );
+          } catch {
+            // ignore
+          }
           if (waWin && !waWin.closed) {
             try {
               waWin.close();
@@ -1851,6 +1880,20 @@ export function UnifiedOrderFlow({
                 body: JSON.stringify({ customer_id: savedGuestCustomerId || undefined }),
               }).catch(() => {});
             }
+          }
+          try {
+            window.sessionStorage.setItem(
+              'fsm_uof_checkpoint_v1',
+              JSON.stringify({
+                step: 5,
+                customerId: savedGuestCustomerId || currentUser?.id || 0,
+                orderId: savedOrderId,
+                whatsappMarkedSentAt: new Date().toISOString(),
+                savedAt: Date.now(),
+              })
+            );
+          } catch {
+            // ignore
           }
           if (waWin && !waWin.closed) {
             try {
@@ -3851,17 +3894,35 @@ export function UnifiedOrderFlow({
                               )}
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              if (paymentChannels.paymentPhoneClean) {
-                                await copyTextSafe(paymentChannels.paymentPhoneClean);
+                          <a
+                            href={
+                              prepayMethod === 'bit'
+                                ? paymentChannels.bitLink
+                                : paymentChannels.payboxLink
+                            }
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={() => {
+                              if (prepayMethod === 'bit') {
+                                setBitClickedAt((prev) => prev || new Date().toISOString());
                               }
-                              window.open(
-                                prepayMethod === 'bit' ? paymentChannels.bitLink : paymentChannels.payboxLink,
-                                '_blank',
-                                'noopener,noreferrer'
-                              );
+                              try {
+                                window.sessionStorage.setItem(
+                                  'fsm_uof_checkpoint_v1',
+                                  JSON.stringify({
+                                    step,
+                                    customerId: selectedUser?.id || initialCustomer?.id || 0,
+                                    orderId: initialOrder?.id || 0,
+                                    bitClickedAt: new Date().toISOString(),
+                                    savedAt: Date.now(),
+                                  })
+                                );
+                              } catch {
+                                // ignore
+                              }
+                              if (paymentChannels.paymentPhoneClean) {
+                                void copyTextSafe(paymentChannels.paymentPhoneClean);
+                              }
                             }}
                             className={`w-full h-9 rounded-xl text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 ${
                               prepayMethod === 'bit' ? 'bg-[#0099A8]' : 'bg-[#4338CA]'
@@ -3869,7 +3930,7 @@ export function UnifiedOrderFlow({
                           >
                             <ExternalLink className="w-3.5 h-3.5" />
                             <span>{prepayMethod === 'bit' ? 'פתח Bit' : 'פתח PayBox'}</span>
-                          </button>
+                          </a>
                           <PaymentProofUpload
                             proofImage={paymentProofImage}
                             onChangeProofImage={setPaymentProofImage}

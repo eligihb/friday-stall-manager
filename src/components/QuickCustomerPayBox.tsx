@@ -126,13 +126,12 @@ export function QuickCustomerPayBox({
   const bitHref = cfg.bitLink.trim() || 'https://www.bitpay.co.il/app';
   const payboxHref = cfg.payboxLink.trim() || 'https://payboxapp.page.link';
 
-  const handleOpenApp = async (method: 'bit' | 'paybox', href: string) => {
+  const handleOpenApp = (method: 'bit' | 'paybox') => {
     setPrepay(method);
     if (displayPhone) {
-      await copyTextSafe(cleanPhone || displayPhone);
+      void copyTextSafe(cleanPhone || displayPhone);
       triggerCopyToast(`המספר ${displayPhone} הועתק! בחרו 'העברה לפי מספר נייד' והדביקו`);
     }
-    window.open(href, '_blank', 'noopener,noreferrer');
   };
 
   const handleToggleBankTransfer = () => {
@@ -230,9 +229,11 @@ export function QuickCustomerPayBox({
 
         {/* 2. שורה אמצעית: 2 קוביות קטנות זו לצד זו (bit | PayBox) */}
         <div className="grid grid-cols-2 gap-2.5">
-          <button
-            type="button"
-            onClick={() => handleOpenApp('bit', bitHref)}
+          <a
+            href={bitHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={() => handleOpenApp('bit')}
             className={`py-2.5 px-3 rounded-xl bg-[#0099A8] hover:bg-[#00828F] active:scale-[0.98] text-white flex flex-col items-center justify-center gap-1 transition-colors ${
               activePrepayMethod === 'bit' ? 'ring-2 ring-offset-1 ring-emerald-600' : ''
             }`}
@@ -246,11 +247,13 @@ export function QuickCustomerPayBox({
             <span className="text-xs font-extrabold tracking-wide flex items-center gap-1" dir="ltr">
               bit {activePrepayMethod === 'bit' ? '✓' : ''}
             </span>
-          </button>
+          </a>
 
-          <button
-            type="button"
-            onClick={() => handleOpenApp('paybox', payboxHref)}
+          <a
+            href={payboxHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={() => handleOpenApp('paybox')}
             className={`py-2.5 px-3 rounded-xl bg-[#4338CA] hover:bg-[#3730A3] active:scale-[0.98] text-white flex flex-col items-center justify-center gap-1 transition-colors ${
               activePrepayMethod === 'paybox' ? 'ring-2 ring-offset-1 ring-emerald-600' : ''
             }`}
@@ -264,7 +267,7 @@ export function QuickCustomerPayBox({
             <span className="text-xs font-extrabold tracking-wide flex items-center gap-1" dir="ltr">
               PayBox {activePrepayMethod === 'paybox' ? '✓' : ''}
             </span>
-          </button>
+          </a>
         </div>
 
         {/* Toast אישור העתקה */}

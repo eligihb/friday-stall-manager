@@ -400,12 +400,35 @@ export function CustomerPortal({
     window.setTimeout(() => setCopiedPhone(false), 2500);
   };
 
-  const handleOpenPayApp = async (method: 'bit' | 'paybox') => {
-    await copyTextSafe(paymentPhoneClean || paymentPhoneDisplay);
+  useEffect(() => {
+    const onVisRecover = () => {
+      if (document.visibilityState === 'visible') {
+        setSubmitting(false);
+        setProofUploading(false);
+        setCancellingOrderId(null);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisRecover);
+    return () => document.removeEventListener('visibilitychange', onVisRecover);
+  }, []);
+
+  const handleOpenPayApp = (method: 'bit' | 'paybox') => {
+    void copyTextSafe(paymentPhoneClean || paymentPhoneDisplay);
     setCopiedPhone(true);
     showToast(`המספר ${paymentPhoneDisplay} הועתק! בחרו "העברה לפי נייד" והדביקו`);
     window.setTimeout(() => setCopiedPhone(false), 2500);
-    window.open(method === 'bit' ? bitHref : payboxHref, '_blank', 'noopener,noreferrer');
+    try {
+      window.sessionStorage.setItem(
+        'fsm_portal_checkpoint_v1',
+        JSON.stringify({
+          customerId: effectiveUser?.id || 0,
+          method,
+          savedAt: Date.now(),
+        })
+      );
+    } catch {
+      // ignore
+    }
   };
 
   // שחזור הזמנה אחרונה
@@ -909,9 +932,11 @@ export function CustomerPortal({
               <span>{copiedPhone ? 'הועתק ✓' : 'העתק מספר'}</span>
             </button>
           </div>
-          <button
-            type="button"
-            onClick={() => void handleOpenPayApp(opts.method as 'bit' | 'paybox')}
+          <a
+            href={opts.method === 'bit' ? bitHref : payboxHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={() => handleOpenPayApp(opts.method as 'bit' | 'paybox')}
             className={`w-full py-2.5 px-3 rounded-xl text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-sm ${
               opts.method === 'bit' ? 'bg-[#0099A8] hover:bg-[#00828F]' : 'bg-[#4338CA] hover:bg-[#3730A3]'
             }`}
@@ -920,7 +945,7 @@ export function CustomerPortal({
             <span>
               {opts.method === 'bit' ? 'פתח אפליקציית Bit (ומעתיק מספר)' : 'פתח אפליקציית PayBox (ומעתיק מספר)'}
             </span>
-          </button>
+          </a>
         </div>
       )}
 

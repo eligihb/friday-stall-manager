@@ -173,7 +173,7 @@ async function fetchRemoteStallSyncRow(): Promise<{
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timeoutId =
     controller !== null
-      ? globalThis.setTimeout(() => controller.abort(), 5000)
+      ? globalThis.setTimeout(() => controller.abort(), 8000)
       : null;
 
   let res: Response;
@@ -217,16 +217,28 @@ async function upsertRemoteStallSyncRow(
   const { url, key } = getActiveSupabaseCredentials();
   const endpoint = `${url}/rest/v1/stall_sync`;
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    cache: 'no-store',
-    headers: getSupabaseHeaders(key),
-    body: JSON.stringify({
-      id: STALL_SYNC_ROW_ID,
-      data: allAppData,
-      updated_at: nowIso,
-    }),
-  });
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId =
+    controller !== null
+      ? globalThis.setTimeout(() => controller.abort(), 8000)
+      : null;
+
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      cache: 'no-store',
+      ...(controller ? { signal: controller.signal } : {}),
+      headers: getSupabaseHeaders(key),
+      body: JSON.stringify({
+        id: STALL_SYNC_ROW_ID,
+        data: allAppData,
+        updated_at: nowIso,
+      }),
+    });
+  } finally {
+    if (timeoutId !== null) globalThis.clearTimeout(timeoutId);
+  }
 
   if (!res.ok) {
     const errBody = await res.json().catch(() => null);
@@ -992,14 +1004,12 @@ export async function pushLocalStateToCloud(options?: {
       // ignore
     }
     setSyncStatus({ state: 'synced', lastSyncedAt: nowIso, lastError: null });
-    isSyncInProgress = false;
     if (pendingPushAfterSync) {
       pendingPushAfterSync = false;
       scheduleCloudPush(true);
     }
     return true;
   } catch (err) {
-    isSyncInProgress = false;
     circuitBreakerTripped = true;
     circuitBreakerFailures += 1;
     setSyncStatus({
@@ -1008,6 +1018,8 @@ export async function pushLocalStateToCloud(options?: {
     });
     scheduleCircuitBreakerRecovery();
     return false;
+  } finally {
+    isSyncInProgress = false;
   }
 }
 
@@ -1223,7 +1235,7 @@ export async function pullLatestCloudStateSilently(): Promise<boolean> {
 }
 
 /**
- * טריגר יחיד מבוקר (debounce/throttle של 2.5 שניות + הגנת inFlight) לרענון שקט מהענן.
+ * טריגר יחיד מבוקר (throttle של 3 שניות + השהיית 1500ms להתעוררות הדפדפן + הגנת inFlight) לרענון שקט מהענן.
  */
 export function requestSilentCloudPull(): void {
   if (typeof window === 'undefined') return;
@@ -1231,7 +1243,7 @@ export function requestSilentCloudPull(): void {
     return;
   }
   const now = Date.now();
-  if (now - lastVisibilityFocusTriggerAt < 2500) return;
+  if (now - lastVisibilityFocusTriggerAt < 3000) return;
   lastVisibilityFocusTriggerAt = now;
 
   if (silentPullDebounceTimer !== null) {
@@ -1242,7 +1254,7 @@ export function requestSilentCloudPull(): void {
     if (document.visibilityState === 'visible') {
       void pullLatestCloudStateSilently();
     }
-  }, 350);
+  }, 1500);
 }
 
 /**

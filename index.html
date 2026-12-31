@@ -148,6 +148,41 @@
         } catch (_) {}
       })();
     </script>
+    <script>
+      (function () {
+        try {
+          var clearDomLocks = function () {
+            if (document.body) {
+              document.body.style.overflow = '';
+              document.body.style.pointerEvents = '';
+            }
+            if (document.documentElement) {
+              document.documentElement.style.overflow = '';
+            }
+          };
+          window.addEventListener('pageshow', function (e) {
+            if (e && e.persisted) {
+              clearDomLocks();
+              try {
+                var now = Date.now();
+                var last = Number(window.sessionStorage.getItem('fsm_bfcache_reload_at') || '0');
+                if (now - last > 3000) {
+                  window.sessionStorage.setItem('fsm_bfcache_reload_at', String(now));
+                  window.location.reload();
+                }
+              } catch (_) {
+                window.location.reload();
+              }
+            }
+          });
+          document.addEventListener('visibilitychange', function () {
+            if (document.visibilityState === 'visible') {
+              clearDomLocks();
+            }
+          });
+        } catch (_) {}
+      })();
+    </script>
     <script type="module" src="./src/main.tsx"></script>
   </body>
 </html>
