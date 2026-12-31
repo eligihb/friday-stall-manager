@@ -145,6 +145,38 @@ export interface SpecialSaleHistorySuggestion {
   similarity_score: number;
 }
 
+export type OrderVisibility = 'visible_to_customer' | 'hidden_system_deleted';
+export type CancellationKind = 'customer_request' | 'system_delete' | 'permanent_delete';
+export type CustomerPaymentChoice = 'bit' | 'cash' | 'bank_transfer' | 'pay_at_stall';
+
+export interface PaymentSubmission {
+  id: string;
+  orderId: number;
+  customerId: string;
+  method: CustomerPaymentChoice;
+  declaredAmount: number;
+  approvedAmount?: number;
+  receiptUrlOrData?: string;
+  status: 'pending_approval' | 'approved' | 'deleted';
+  createdAt: string;
+  reviewedAt?: string;
+  reviewedBy?: string;
+  note?: string;
+}
+
+export interface OrderAuditEntry {
+  id: string;
+  orderId: number;
+  at: string;
+  actor: 'customer' | 'admin';
+  actorName?: string;
+  addedItems: Array<{ label: string; qty: number }>;
+  removedItems: Array<{ label: string; qty: number }>;
+  priceBefore: number;
+  priceAfter: number;
+  summary: string;
+}
+
 export interface Order {
   id: number;
   /** מזהה UUID ייחודי קבוע (ord_<uuid>) */
@@ -193,6 +225,18 @@ export interface Order {
   notes: string;
   created_at: string;
   items: OrderItem[];
+  /** שדות אופציונליים לתאימות לאחור — חוזה אחיד (orderState.ts) */
+  bitClickedAt?: string | null;
+  selectedPaymentMethod?: CustomerPaymentChoice | null;
+  whatsappMarkedSentAt?: string | null;
+  visibility?: OrderVisibility;
+  deletedAt?: string | null;
+  cancelKind?: CancellationKind | null;
+  cancelReason?: string | null;
+  stockDeducted?: boolean;
+  paymentSubmissions?: PaymentSubmission[];
+  auditLog?: OrderAuditEntry[];
+  priceOverrides?: Record<number, number>;
   estimated_cost?: number;
   /** מי ביטל את ההזמנה (המוכר או הלקוח) */
   cancelled_by?: 'vendor' | 'customer' | null;

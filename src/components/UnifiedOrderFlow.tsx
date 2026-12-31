@@ -586,6 +586,14 @@ export function UnifiedOrderFlow({
   const [error, setError] = useState('');
   const [catalogError, setCatalogError] = useState('');
   const [confirmPastEditOpen, setConfirmPastEditOpen] = useState(false);
+  const [showWelcomeIntro, setShowWelcomeIntro] = useState<boolean>(() =>
+    Boolean(embedded && normalizedRole === 'customer' && !hasExistingCustomerSession && !initialCustomer && !initialOrder)
+  );
+  const [bitClickedAt, setBitClickedAt] = useState<string | null>(initialOrder?.bitClickedAt || null);
+  const [pendingPaymentSwitch, setPendingPaymentSwitch] = useState<{
+    apply: () => void;
+  } | null>(null);
+  const [frenaFlavorCounts, setFrenaFlavorCounts] = useState<Record<number, Record<string, number>>>({});
 
   const wasOpenRef = useRef(false);
   const catalogReqIdRef = useRef(0);
@@ -1497,7 +1505,16 @@ export function UnifiedOrderFlow({
       const flavorNoteParts = selectedItems
         .filter((it) => it.flavor)
         .map((it) => `${it.name}: ${it.flavor}`);
+      const frenaBreakdownParts = Object.entries(frenaFlavorCounts)
+        .map(([pidStr, flMap]) => {
+          const prod = productById.get(Number(pidStr));
+          const entries = Object.entries(flMap).filter(([, c]) => c > 0);
+          if (!prod || entries.length === 0) return '';
+          return `${prod.name}: ${entries.map(([fl, c]) => `${fl} ×${c}`).join(', ')}`;
+        })
+        .filter(Boolean);
       const combinedNotes = [
+        ...frenaBreakdownParts,
         flavorNoteParts.length > 0 ? `סוגים/טעמים: ${flavorNoteParts.join(', ')}` : '',
         effectiveChannel === 'direct' ? 'נשלח מהאתר ללא וואטסאפ' : '',
         notes.trim(),
@@ -1575,6 +1592,14 @@ export function UnifiedOrderFlow({
               recipient_name: cleanName,
               phone: phoneInput.trim(),
               payment_preference: payPrefVal,
+              bitClickedAt: bitClickedAt || undefined,
+              selectedPaymentMethod: payAtStall
+                ? 'pay_at_stall'
+                : prepayMethod === 'bit'
+                ? 'bit'
+                : prepayMethod === 'transfer'
+                ? 'bank_transfer'
+                : 'cash',
               sent_channel: effectiveChannel,
               notes: combinedNotes,
               items: itemsPayload,
@@ -1701,6 +1726,14 @@ export function UnifiedOrderFlow({
               : {}),
             ...(paymentReference.trim() ? { payment_reference: paymentReference.trim() } : {}),
             ...(paymentProofImage ? { payment_proof_image: paymentProofImage } : {}),
+            ...(bitClickedAt ? { bitClickedAt } : {}),
+            selectedPaymentMethod: payAtStall
+              ? 'pay_at_stall'
+              : prepayMethod === 'bit'
+              ? 'bit'
+              : prepayMethod === 'transfer'
+              ? 'bank_transfer'
+              : 'cash',
             sent_channel: effectiveChannel,
             notes: combinedNotes,
             items: itemsPayload,
@@ -2106,6 +2139,7 @@ export function UnifiedOrderFlow({
           style={{ paddingTop: 'max(0.4rem, env(safe-area-inset-top))' }}
         >
           {/* שורה 1: ברכת שלום עם אייקון מחובר (אחרי שלב פרטים) או פס התקדמות + כפתורי עזר */}
+          {!(step === 1 && showWelcomeIntro) && (
           <div className="px-2.5 pt-1 pb-1.5 flex items-center justify-between gap-2">
             {step !== 1 ? (
               <div className="flex items-center gap-1.5 min-w-0 flex-1">
@@ -2170,8 +2204,10 @@ export function UnifiedOrderFlow({
               )}
             </div>
           </div>
+          )}
 
-          {/* שורה 2: סרגל שלבים אחיד לכל הרוחב עם חיצים דקיקים (RTL) ללא חיתוך ב-360px */}
+          {/* שורה 2: סרגל שלבים אחיד לכל הרוחב עם חיצים דקיקים (RTL) ללא חיתוך ב-360px — מוסתר במסך ברוך הבא */}
+          {!(step === 1 && showWelcomeIntro) && (
           <nav className="w-full px-1.5 pb-2 flex items-center gap-0.5">
             {visibleSteps.map((s, idx) => {
               const isActive = s.id === step;
@@ -2233,6 +2269,7 @@ export function UnifiedOrderFlow({
               );
             })}
           </nav>
+          )}
         </header>
         <div className="shrink-0 bg-[#FAF6F0] border-b border-[#EFE4D6] px-3 py-1 text-center text-[11px] font-bold text-stone-500 select-none pointer-events-none">
           {APP_BRAND_NAME} · {APP_VERSION}
@@ -2257,8 +2294,34 @@ export function UnifiedOrderFlow({
             </div>
           )}
 
+          {/* ============== שלב 0: מסך ברוך הבא נקי (ללא סרגל התקדמות) ============== */}
+          {step === 1 && showWelcomeIntro && (
+            <div className="py-6 px-2 space-y-4 text-center">
+              <div className="rounded-3xl bg-gradient-to-l from-[#1E3A8A] via-[#1D4ED8] to-[#2563EB] text-white p-6 shadow-lg space-y-3">
+                <div className="w-12 h-12 mx-auto rounded-2xl bg-white/15 border border-white/25 flex items-center justify-center">
+                  <Sparkles className="w-6 h-6 text-amber-300" />
+                </div>
+                <h2 className="text-2xl font-black tracking-tight">ברוך הבא</h2>
+                <p className="text-sm font-semibold text-blue-100 leading-relaxed">
+                  מאפים תימניים טריים, חילבה וסחוג ביתי לכבוד שבת.
+                </p>
+                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/15 border border-white/20 text-xs font-extrabold text-amber-100">
+                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                  <span>הזמנה מוקדמת מוזלת עד יום חמישי 23:59 (שעון ישראל)</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowWelcomeIntro(false)}
+                className="w-full h-13 py-3.5 rounded-2xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-base font-black shadow-md active:scale-[0.99] transition-transform"
+              >
+                בוא נתחיל
+              </button>
+            </div>
+          )}
+
           {/* ============== שלב 1: פרטים (קומפקטי לאורחת חדשה; מדולג ללקוחה רשומה) ============== */}
-          {step === 1 && (
+          {step === 1 && !showWelcomeIntro && (
             <div className="space-y-3">
               {normalizedRole === 'customer' && (
                 <div className="rounded-2xl bg-gradient-to-l from-[#1E3A8A] via-[#1D4ED8] to-[#2563EB] text-white p-4 shadow-sm space-y-1">
@@ -3106,6 +3169,78 @@ export function UnifiedOrderFlow({
                           </div>
                         </div>
 
+                        {/* 4 טעמים נפרדים עם + / - לפרנה קטנה ולפרנה גדולה */}
+                        {/פרנה\s*(קטנה|גדולה)/.test(g.title) && (
+                          <div className="pt-1.5 border-t border-[#F3E9DC]/70 space-y-1.5">
+                            <div className="text-[10.5px] font-extrabold text-slate-600">
+                              בחירת טעמים (רגיל / זעתר / שומשום / שום):
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {(['רגיל', 'זעתר', 'שומשום', 'שום'] as const).map((fl) => {
+                                const flQty = frenaFlavorCounts[baseVar.product.id]?.[fl] || 0;
+                                const updateFlavor = (delta: number) => {
+                                  const currMap = frenaFlavorCounts[baseVar.product.id] || {};
+                                  const nextVal = Math.max(0, (currMap[fl] || 0) + delta);
+                                  const nextMap = { ...currMap, [fl]: nextVal };
+                                  const totalFrenaQty = Object.values(nextMap).reduce(
+                                    (s, v) => s + (Number(v) || 0),
+                                    0
+                                  );
+                                  setFrenaFlavorCounts((prev) => ({
+                                    ...prev,
+                                    [baseVar.product.id]: nextMap,
+                                  }));
+                                  setQuantities((prev) => {
+                                    const next = { ...prev };
+                                    if (totalFrenaQty <= 0) delete next[baseVar.product.id];
+                                    else next[baseVar.product.id] = totalFrenaQty;
+                                    return next;
+                                  });
+                                };
+                                return (
+                                  <div
+                                    key={fl}
+                                    onClick={(e) => e.stopPropagation()}
+                                    className={`px-2 py-1 rounded-xl border flex items-center justify-between gap-1 text-xs ${
+                                      flQty > 0
+                                        ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                                        : 'bg-[#FAF6F0] border-[#E8D5BE] text-slate-800'
+                                    }`}
+                                  >
+                                    <span className="font-extrabold truncate">{fl}</span>
+                                    <div className="inline-flex items-center gap-1 shrink-0">
+                                      <button
+                                        type="button"
+                                        aria-label={`הפחת ${g.title} ${fl}`}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          updateFlavor(-1);
+                                        }}
+                                        disabled={flQty <= 0}
+                                        className="w-6 h-6 rounded-lg bg-white border border-[#E8D5BE] disabled:opacity-35 inline-flex items-center justify-center font-black"
+                                      >
+                                        <Minus className="w-3 h-3" />
+                                      </button>
+                                      <span className="w-4 text-center font-black tabular-nums">{flQty}</span>
+                                      <button
+                                        type="button"
+                                        aria-label={`הוסף ${g.title} ${fl}`}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          updateFlavor(1);
+                                        }}
+                                        className="w-6 h-6 rounded-lg bg-[#C85A17] text-white inline-flex items-center justify-center font-black"
+                                      >
+                                        <Plus className="w-3 h-3" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
                         {(() => {
                           const pv = hasPackOption && primaryPackEntry ? primaryPackEntry.v : null;
                           const altSizeVar =
@@ -3394,15 +3529,29 @@ export function UnifiedOrderFlow({
                     </>
                   )}
 
-                  {/* כותרת בחירת אמצעי תשלום + כפתור קטן "שנה אמצעי תשלום" כששיטה נבחרה */}
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-extrabold text-slate-700">אמצעי תשלום</span>
+                  {/* כותרת בחירת אמצעי תשלום + תגית סומן ביט ✓ + כפתור קטן "שנה אמצעי תשלום" */}
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-extrabold text-slate-700">אמצעי תשלום</span>
+                      {bitClickedAt && (
+                        <span className="px-2 py-0.5 rounded-full bg-sky-100 border border-sky-300 text-sky-900 text-[10.5px] font-black">
+                          סומן ביט ✓
+                        </span>
+                      )}
+                    </div>
                     {isMethodLockedByChoice && (
                       <button
                         type="button"
                         onClick={() => {
-                          setPaymentMethodSelected(false);
-                          setBitAmountEditing(false);
+                          const doUnlock = () => {
+                            setPaymentMethodSelected(false);
+                            setBitAmountEditing(false);
+                          };
+                          if (bitClickedAt || paymentProofImage || paymentMethodSelected) {
+                            setPendingPaymentSwitch({ apply: doUnlock });
+                          } else {
+                            doUnlock();
+                          }
                         }}
                         className="px-2.5 py-1 rounded-lg bg-[#FAF6F0] hover:bg-amber-50 border border-[#E8D5BE] text-[#9A3412] text-[11px] font-extrabold"
                       >
@@ -3418,8 +3567,15 @@ export function UnifiedOrderFlow({
                       aria-pressed={!payAtStall}
                       disabled={isAdminPaymentLocked}
                       onClick={() => {
-                        setPayAtStall(false);
-                        setBitAmountEditing(false);
+                        const doSwitch = () => {
+                          setPayAtStall(false);
+                          setBitAmountEditing(false);
+                        };
+                        if (payAtStall && paymentMethodSelected) {
+                          setPendingPaymentSwitch({ apply: doSwitch });
+                        } else {
+                          doSwitch();
+                        }
                       }}
                       className={`h-11 px-2 rounded-xl border-2 text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all focus:outline-none focus:ring-2 focus:ring-[#C85A17]/40 disabled:opacity-40 disabled:cursor-not-allowed ${
                         !payAtStall
@@ -3435,9 +3591,16 @@ export function UnifiedOrderFlow({
                       aria-pressed={payAtStall}
                       disabled={isAdminPaymentLocked}
                       onClick={() => {
-                        setPayAtStall(true);
-                        setPaymentMethodSelected(true);
-                        setBitAmountEditing(false);
+                        const doSwitch = () => {
+                          setPayAtStall(true);
+                          setPaymentMethodSelected(true);
+                          setBitAmountEditing(false);
+                        };
+                        if (!payAtStall && (bitClickedAt || paymentProofImage || paymentMethodSelected)) {
+                          setPendingPaymentSwitch({ apply: doSwitch });
+                        } else {
+                          doSwitch();
+                        }
                       }}
                       className={`h-11 px-2 rounded-xl border-2 text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all focus:outline-none focus:ring-2 focus:ring-[#C85A17]/40 disabled:opacity-40 disabled:cursor-not-allowed ${
                         payAtStall
@@ -3472,15 +3635,29 @@ export function UnifiedOrderFlow({
                               type="button"
                               disabled={lockedThisOpt}
                               onClick={() => {
-                                setPrepayMethod(opt.key);
-                                setPaymentMethodSelected(true);
-                                setBitAmountEditing(false);
-                                if (opt.key === 'bit' && totals.amount > 0) {
-                                  if (effectiveIsAdmin) {
-                                    setAdminPaymentAmountInput(String(totals.amount));
-                                  } else {
-                                    setCustomerBitAmountInput(String(totals.amount));
+                                const doSelect = () => {
+                                  setPrepayMethod(opt.key);
+                                  setPaymentMethodSelected(true);
+                                  setBitAmountEditing(false);
+                                  if (opt.key === 'bit') {
+                                    setBitClickedAt((prev) => prev || new Date().toISOString());
+                                    if (totals.amount > 0) {
+                                      if (effectiveIsAdmin) {
+                                        setAdminPaymentAmountInput(String(totals.amount));
+                                      } else {
+                                        setCustomerBitAmountInput(String(totals.amount));
+                                      }
+                                    }
                                   }
+                                };
+                                if (
+                                  paymentMethodSelected &&
+                                  prepayMethod !== opt.key &&
+                                  (bitClickedAt || paymentProofImage)
+                                ) {
+                                  setPendingPaymentSwitch({ apply: doSelect });
+                                } else {
+                                  doSelect();
                                 }
                               }}
                               className={`py-2 px-1 rounded-xl border text-[11px] font-extrabold flex flex-col items-center gap-1 transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
@@ -4690,6 +4867,46 @@ export function UnifiedOrderFlow({
           await executeSubmit(false, reason);
         }}
       />
+
+      {/* ============== אישור החלפת אמצעי תשלום ============== */}
+      {pendingPaymentSwitch && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="החלפת אמצעי תשלום"
+          onClick={() => setPendingPaymentSwitch(null)}
+          className="fixed inset-0 z-[9999] bg-black/65 backdrop-blur-[2px] flex items-center justify-center p-4 animate-fade-in"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xs bg-white rounded-3xl border border-[#E8D5BE] p-4 shadow-2xl space-y-3 text-center"
+          >
+            <h3 className="text-sm font-black text-slate-900">
+              האם אתה בטוח שברצונך להחליף אמצעי תשלום?
+            </h3>
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = pendingPaymentSwitch.apply;
+                  setPendingPaymentSwitch(null);
+                  fn();
+                }}
+                className="min-h-[42px] rounded-xl bg-[#C85A17] hover:bg-[#A9440F] text-white text-xs font-black"
+              >
+                כן, החלף
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingPaymentSwitch(null)}
+                className="min-h-[42px] rounded-xl bg-[#FAF6F0] hover:bg-stone-200/70 border border-[#E8D5BE] text-slate-800 text-xs font-extrabold"
+              >
+                ביטול
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ============== חלונית אזהרה באמצע הזמנה: שמור וצא / חזור להזמנה ============== */}
       {exitConfirmOpen && (

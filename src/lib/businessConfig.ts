@@ -1,4 +1,5 @@
 import type { BusinessSettings, Order, PaymentMethod } from '../types';
+import { isOrderVisibleToCustomer } from './orderState';
 
 export const SELLER_WHATSAPP_MISSING_ERROR =
   'לא הוגדר מספר וואטסאפ תקין למוכר בהגדרות העסק';
@@ -166,7 +167,5 @@ export function formatCustomerCancellationLabel(order: Partial<Order>): {
  * האם ההזמנה מוסתרת מצפייה כלקוח (מחיקת מנהל / deleted_by_vendor).
  */
 export function isOrderHiddenFromCustomer(order: Partial<Order>): boolean {
-  if (order.status === 'deleted_by_vendor') return true;
-  if (order.cancellationVisibility === 'hidden') return true;
-  return false;
+  return !isOrderVisibleToCustomer(order as Order);
 }

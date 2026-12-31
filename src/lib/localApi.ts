@@ -6,6 +6,7 @@ import { CANCELLATION_REASON_LABELS } from './businessConfig';
 import { toLocalISODate } from './format';
 import { ORDERS_WHATSAPP_LOCAL_PHONE } from './constants';
 import { isBakeryOrderProduct, isFalafelPitaPack } from './productUtils';
+import { buildOrderAuditEntry } from './orderState';
 import type {
   AdminProduct,
   BusinessSettings,
@@ -2977,6 +2978,24 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       existingToReplace.status = 'pending';
       existingToReplace.updated_at = new Date().toISOString();
       existingToReplace.order_type = existingToReplace.order_type || 'customer';
+      if (body.bitClickedAt !== undefined) {
+        existingToReplace.bitClickedAt = body.bitClickedAt ? String(body.bitClickedAt) : null;
+      }
+      if (body.selectedPaymentMethod !== undefined) {
+        existingToReplace.selectedPaymentMethod = body.selectedPaymentMethod || null;
+      }
+      if (!Array.isArray(existingToReplace.auditLog)) existingToReplace.auditLog = [];
+      existingToReplace.auditLog.push(
+        buildOrderAuditEntry({
+          orderId: existingToReplace.id,
+          actor: 'customer',
+          actorName: matchedCustomer.name || recipient_name,
+          prevItems: prevItemsSnapshot.map((i) => ({ product_name: i.product_name, quantity: i.quantity })),
+          nextItems: resultItems.map((i) => ({ product_name: i.product_name, quantity: i.quantity })),
+          priceBefore: oldTotal,
+          priceAfter: nextTotal,
+        })
+      );
       existingToReplace.notes = [phone ? `טלפון: ${phone}` : '', payPrefNote, notesRaw]
         .filter(Boolean)
         .join(' | ');
@@ -3164,6 +3183,15 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       .filter(Boolean)
       .join(' | ');
     const nowIsoOrder = new Date().toISOString();
+    const resolvedSelectedPm =
+      body.selectedPaymentMethod ||
+      (body.payment_preference === 'bit'
+        ? 'bit'
+        : body.payment_preference === 'bank_transfer'
+        ? 'bank_transfer'
+        : body.payment_preference === 'cash_pickup'
+        ? 'pay_at_stall'
+        : null);
     db.orders.push({
       id: orderId,
       user_id: matchedCustomer.id,
@@ -3174,6 +3202,10 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       ...(specialEventLabel ? { special_event_label: specialEventLabel } : {}),
       source: 'auto',
       sentChannel: sentChannelVal,
+      bitClickedAt: body.bitClickedAt ? String(body.bitClickedAt) : null,
+      selectedPaymentMethod: resolvedSelectedPm,
+      visibility: 'visible_to_customer',
+      stockDeducted: true,
       delivery_fee: 0,
       credit_discount: 0,
       total_amount,
@@ -4586,6 +4618,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         }
       }
       let sub = 0;
+      const prevItemsBeforeEdit = db.order_items
+        .filter((i) => i.order_id === oid)
+        .map((i) => ({
+          product_name: prodMap.get(i.product_id)?.name || `מוצר #${i.product_id}`,
+          quantity: i.quantity,
+        }));
       if (Array.isArray(body.items)) {
         const prevItemSnapshots = new Map<number, { unit_price_snapshot: number; list_price_snapshot?: number }>();
         for (const existingItem of db.order_items) {
@@ -4692,7 +4730,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         const u = userMap.get(ord.user_id);
         if (u) u.balance = round2(u.balance - diff);
       }
-      // תיעוד עריכת הזמנה (סכום קודם -> סכום חדש) תוך שימור התשלום הקיים בכרטסת
+      // תיעוד עריכת הזמנה (סכום קודם -> סכום חדש + פירוט פריטים ב-auditLog) תוך שימור התשלום הקיים בכרטסת
       if (Math.abs(diff) > 0.005 || Array.isArray(body.items)) {
         const { date: ilDate, time: ilTime } = getIsraelNowDateAndTime();
         const ilDateDisp = ilDate.length >= 10 ? `${ilDate.slice(8, 10)}/${ilDate.slice(5, 7)}/${ilDate.slice(0, 4)}` : ilDate;
@@ -4708,6 +4746,29 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
           note: `${actorRoleLabel} · ${ilDateDisp} ${ilTime}`,
         });
         ord.lastEditSummary = editSummary;
+        const nextItemsForAudit = db.order_items
+          .filter((oi) => oi.order_id === oid)
+          .map((oi) => ({
+            product_name: prodMap.get(oi.product_id)?.name || `מוצר #${oi.product_id}`,
+            quantity: oi.quantity,
+          }));
+        const auditEntry = buildOrderAuditEntry({
+          orderId: oid,
+          actor: me.role === 'customer' ? 'customer' : 'admin',
+          actorName: me.name || actorRoleLabel,
+          prevItems: prevItemsBeforeEdit,
+          nextItems: nextItemsForAudit,
+          priceBefore: oldTotal,
+          priceAfter: ord.total_amount,
+        });
+        if (!Array.isArray(ord.auditLog)) ord.auditLog = [];
+        ord.auditLog.push(auditEntry);
+      }
+      if (body.bitClickedAt !== undefined) {
+        ord.bitClickedAt = body.bitClickedAt ? String(body.bitClickedAt) : null;
+      }
+      if (body.selectedPaymentMethod !== undefined) {
+        ord.selectedPaymentMethod = body.selectedPaymentMethod || null;
       }
       if (isOperator && body.paid_amount !== undefined && ord.order_type !== 'charity') {
         const rawPaid = Number(body.paid_amount);
@@ -5743,19 +5804,57 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       db.transactions = db.transactions.filter((t) => !rejectIds.has(Number(t.id)));
     }
 
+    const deleteApprovedPayment = Boolean(body.delete_approved_payment);
+    const explicitCancelKind =
+      body.cancel_kind === 'system_delete' || cancelMode === 'admin_delete' || requestedVisibility === 'hidden'
+        ? ('system_delete' as const)
+        : ('customer_request' as const);
+
+    if (deleteApprovedPayment && approvedTxs.length > 0) {
+      if (!Array.isArray(db.deleted_transaction_ids)) db.deleted_transaction_ids = [];
+      if (!Array.isArray(db.deleted_uids)) db.deleted_uids = [];
+      const delIds = new Set<number>();
+      for (const at of approvedTxs) {
+        delIds.add(Number(at.id));
+        if (!db.deleted_transaction_ids.includes(Number(at.id))) {
+          db.deleted_transaction_ids.push(Number(at.id));
+        }
+        if (at.uid && !db.deleted_uids.includes(at.uid)) {
+          db.deleted_uids.push(at.uid);
+        }
+      }
+      db.transactions = db.transactions.filter((t) => !delIds.has(Number(t.id)));
+      ord.paid_amount = 0;
+    }
+
+    if (Array.isArray(ord.paymentSubmissions)) {
+      ord.paymentSubmissions = ord.paymentSubmissions.map((s) =>
+        s.status === 'pending_approval' ? { ...s, status: 'deleted' as const, reviewedAt: nowIso, reviewedBy: me.name } : s
+      );
+    }
+
     let resolution: 'credit_kept' | 'refund_manual' | 'pending_rejected' | 'unpaid' = 'unpaid';
-    if (approvedTxs.length > 0 || Number(ord.paid_amount || 0) > 0) {
+    if (!deleteApprovedPayment && (approvedTxs.length > 0 || Number(ord.paid_amount || 0) > 0)) {
       resolution = paidResRaw === 'refund_manual' ? 'refund_manual' : 'credit_kept';
     } else if (pendingTxs.length > 0 && rejectPending) {
       resolution = 'pending_rejected';
     }
 
-    ord.status = 'cancelled';
+    ord.status = explicitCancelKind === 'system_delete' ? 'deleted_by_vendor' : 'cancelled';
+    ord.cancelKind = explicitCancelKind;
+    ord.cancelReason = reasonText;
+    ord.visibility = explicitCancelKind === 'system_delete' ? 'hidden_system_deleted' : 'visible_to_customer';
+    if (explicitCancelKind === 'system_delete') {
+      ord.deletedAt = nowIso;
+    }
+    if (ord.stockDeducted) {
+      ord.stockDeducted = false;
+    }
     ord.cancelled_by = reasonCode === 'customer_request' ? 'customer' : 'vendor';
     ord.cancelled_at = nowIso;
     ord.cancellation_reason = reasonText;
     ord.cancellationReason = reasonCode;
-    ord.cancellationVisibility = requestedVisibility;
+    ord.cancellationVisibility = explicitCancelKind === 'system_delete' ? 'hidden' : requestedVisibility;
     ord.cancellationResolvedAt = nowIso;
     ord.cancellationResolvedBy = me.name;
     ord.cancellationNote = String(body.cancellationNote || '').trim() || null;
@@ -5786,7 +5885,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       details: `${reasonText}${resolution === 'credit_kept' ? ' (התשלום נשמר לזכות הלקוח)' : resolution === 'refund_manual' ? ' (החזר בטיפול)' : ''}`,
     }, false);
     saveDb(db, false);
-    await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+    void pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
     return { ok: true, order: ord } as T;
   }
 
@@ -5801,6 +5900,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     }
     const nowIso = new Date().toISOString();
     ord.whatsapp_sent_at = ord.whatsapp_sent_at || nowIso;
+    ord.whatsappMarkedSentAt = ord.whatsappMarkedSentAt || nowIso;
     if (ord.status === 'awaiting_approval') {
       ord.status = 'pending';
     }
@@ -5962,12 +6062,29 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     const linkedOid = extractLinkedOrderIdFromTx(tx);
 
     if (txAct === 'approve') {
+      if (body.approved_amount !== undefined && Number(body.approved_amount) > 0) {
+        tx.amount = round2(Number(body.approved_amount));
+      }
       tx.status = 'paid';
       tx.is_paid = true;
       tx.paid_at = new Date().toISOString();
       tx.included_in_stall_closing = false;
       tx.stall_closing_date = null;
       if (linkedOid) {
+        const linkedOrd = db.orders.find((o) => Number(o.id) === Number(linkedOid));
+        if (linkedOrd && Array.isArray(linkedOrd.paymentSubmissions)) {
+          linkedOrd.paymentSubmissions = linkedOrd.paymentSubmissions.map((s) =>
+            s.status === 'pending_approval'
+              ? {
+                  ...s,
+                  status: 'approved' as const,
+                  approvedAmount: tx.amount,
+                  reviewedAt: tx.paid_at || new Date().toISOString(),
+                  reviewedBy: me.name,
+                }
+              : s
+          );
+        }
         recalculateOrderPaymentFromTransactions(db, linkedOid);
       }
       if (tx.user_id != null) {
@@ -5982,7 +6099,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         details: `₪${Number(tx.amount || 0).toFixed(2)}`,
       }, false);
       saveDb(db, false);
-      await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+      void pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
       return { ok: true, transaction: tx } as T;
     } else {
       if (!Array.isArray(db.deleted_transaction_ids)) db.deleted_transaction_ids = [];
@@ -5996,6 +6113,19 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       }
       db.transactions = db.transactions.filter((t) => String(t.id) !== txIdRaw);
       if (linkedOid) {
+        const linkedOrd = db.orders.find((o) => Number(o.id) === Number(linkedOid));
+        if (linkedOrd && Array.isArray(linkedOrd.paymentSubmissions)) {
+          linkedOrd.paymentSubmissions = linkedOrd.paymentSubmissions.map((s) =>
+            s.status === 'pending_approval'
+              ? {
+                  ...s,
+                  status: 'deleted' as const,
+                  reviewedAt: new Date().toISOString(),
+                  reviewedBy: me.name,
+                }
+              : s
+          );
+        }
         recalculateOrderPaymentFromTransactions(db, linkedOid);
       }
       if (tx.user_id != null) {
@@ -6010,7 +6140,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         details: `₪${Number(tx.amount || 0).toFixed(2)}`,
       }, false);
       saveDb(db, false);
-      await pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+      void pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
       return { ok: true, rejectedId: tx.id } as T;
     }
   }

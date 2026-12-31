@@ -1002,7 +1002,7 @@ export function CustomerPortal({
               className="h-8 px-2.5 rounded-xl bg-white/10 hover:bg-red-500/25 border border-white/20 text-white text-[11px] font-extrabold inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors"
             >
               <LogOut className="w-3.5 h-3.5 shrink-0" />
-              <span>החלפת משתמש</span>
+              <span>התנתקות</span>
             </button>
           </div>
         </div>
@@ -1685,16 +1685,6 @@ export function CustomerPortal({
           </section>
         )}
 
-        {/* כפתור קטן ושקט בתחתית הפורטל ליציאה / החלפת לקוח (מנקה רק סשן אורח במכשיר, לא מוחק הזמנות מה-DB) */}
-        <div className="pt-4 pb-2 text-center">
-          <button
-            type="button"
-            onClick={handlePortalLogout}
-            className="text-[11px] font-semibold text-stone-400 hover:text-stone-600 underline underline-offset-2 py-1"
-          >
-            התנתק / החלף לקוח
-          </button>
-        </div>
       </main>
 
       {/* ================= סרגל סל צף בתחתית המסך ================= */}

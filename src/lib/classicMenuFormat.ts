@@ -27,6 +27,13 @@ export interface ClassicMenuRow {
   whatsappSummary: string;
 }
 
+function decorateProductMenuLabel(rawName: string): string {
+  const nm = rawName.trim();
+  if (nm === 'פרנה קטנה') return 'פרנה קטנה (רגיל / זעתר / שומשום / שום)';
+  if (nm === 'פרנה גדולה') return 'פרנה גדולה (רגיל / זעתר / שומשום / שום)';
+  return nm;
+}
+
 function fmtNum(n: number): string {
   const r = Math.round((Number(n) || 0) * 100) / 100;
   return Number.isInteger(r) ? String(r) : r.toFixed(2);
@@ -150,7 +157,7 @@ export function buildClassicMenuRows(products: ClassicMenuProductInput[]): Class
       const preTxt = `${fmtNum(p.preorder_price)} / ${fmtNum(primaryPack.preorder_price)} ₪`;
       rows.push({
         key: `prod-${p.id}`,
-        label: `${p.name} (${packKind} ${primaryPack.units_per_pack || 3})`,
+        label: `${decorateProductMenuLabel(p.name)} (${packKind} ${primaryPack.units_per_pack || 3})`,
         unitPrice: unitTxt,
         packPrice: packTxt,
         preorderPrice: preTxt,
@@ -161,7 +168,7 @@ export function buildClassicMenuRows(products: ClassicMenuProductInput[]): Class
       const preTxt = `${fmtNum(p.preorder_price)} ₪`;
       rows.push({
         key: `prod-${p.id}`,
-        label: p.name,
+        label: decorateProductMenuLabel(p.name),
         unitPrice: unitTxt,
         packPrice: '—',
         preorderPrice: preTxt,

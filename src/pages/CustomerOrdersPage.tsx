@@ -141,6 +141,8 @@ export function CustomerOrdersPage() {
   const [cancelRejectPending, setCancelRejectPending] = useState<boolean>(true);
   const [cancelPaidResolution, setCancelPaidResolution] = useState<'credit_kept' | 'refund_manual'>('credit_kept');
   const [showDangerDeleteZone, setShowDangerDeleteZone] = useState<boolean>(false);
+  const [cancelDeleteApprovedPayment, setCancelDeleteApprovedPayment] = useState<boolean>(false);
+  const [auditModalOrder, setAuditModalOrder] = useState<Order | null>(null);
   const [searchFocused, setSearchFocused] = useState(false);
   const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
   const [allTypesWeekOrders, setAllTypesWeekOrders] = useState<Order[]>([]);
@@ -1778,11 +1780,48 @@ export function CustomerOrdersPage() {
                             {formatDeliveryDayBadge(o.delivery_date)}
                           </span>
                         )}
-                        {o.whatsapp_sent_at && (
+                        {(o.whatsappMarkedSentAt || o.whatsapp_sent_at) && (
                           <span className="px-1.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-extrabold whitespace-nowrap shrink-0">
-                            וואטסאפ ✓
+                            סומן כנשלח בוואטסאפ ✓
                           </span>
                         )}
+                        {o.bitClickedAt && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-sky-50 border border-sky-300 text-sky-900 text-[10px] font-extrabold whitespace-nowrap shrink-0">
+                            סומן ביט ✓
+                            {(() => {
+                              const d = new Date(o.bitClickedAt);
+                              return Number.isNaN(d.getTime())
+                                ? ''
+                                : ` ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+                            })()}
+                          </span>
+                        )}
+                        {((o.auditLog && o.auditLog.length > 0) ||
+                          (o.editHistory && o.editHistory.length > 0)) && (() => {
+                          const lastIso =
+                            (o.auditLog && o.auditLog.length > 0
+                              ? o.auditLog[o.auditLog.length - 1].at
+                              : o.editHistory && o.editHistory.length > 0
+                              ? o.editHistory[o.editHistory.length - 1].editedAt
+                              : '') || '';
+                          const d = new Date(lastIso);
+                          const tsLbl = Number.isNaN(d.getTime())
+                            ? ''
+                            : ` ${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+                          return (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setAuditModalOrder(o);
+                              }}
+                              title="לחץ לצפייה ביומן העריכות המלא"
+                              className="px-1.5 py-0.5 rounded-full bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-extrabold whitespace-nowrap shrink-0 transition-colors"
+                            >
+                              ✏️ נערכה{tsLbl}
+                            </button>
+                          );
+                        })()}
                       </div>
 
                       <div
@@ -3061,86 +3100,128 @@ export function CustomerOrdersPage() {
                       </label>
                     )}
 
-                    {/* תנועה מאושרת מקושרת — דורשת בחירה מפורשת */}
+                    {/* תנועה מאושרת מקושרת — ברירת מחדל להשאיר כזכות לקוח; צ'קבוקס לא מסומן למחיקת תשלום */}
                     {approvedSum > 0 && (
                       <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 space-y-2 text-xs text-amber-950">
                         <div className="font-extrabold">
-                          ⚠️ להזמנה זו קיים תשלום מאושר בסך {formatILS(approvedSum)} — בחר טיפול:
+                          ⚠️ להזמנה זו קיים תשלום מאושר בסך {formatILS(approvedSum)} (ברירת מחדל: יישמר כיתרת זכות ללקוח בכרטסת).
                         </div>
-                        <label className="flex items-center gap-2 cursor-pointer font-bold">
+                        <label className="flex items-start gap-2 cursor-pointer font-bold">
                           <input
-                            type="radio"
-                            name="cancelPaidRes"
-                            checked={cancelPaidResolution === 'credit_kept'}
-                            onChange={() => setCancelPaidResolution('credit_kept')}
+                            type="checkbox"
+                            checked={cancelDeleteApprovedPayment}
+                            onChange={(e) => setCancelDeleteApprovedPayment(e.target.checked)}
+                            className="mt-0.5 accent-red-600"
                           />
-                          <span>השארת יתרת זכות ללקוחה בכרטסת</span>
-                        </label>
-                        <label className="flex items-center gap-2 cursor-pointer font-bold">
-                          <input
-                            type="radio"
-                            name="cancelPaidRes"
-                            checked={cancelPaidResolution === 'refund_manual'}
-                            onChange={() => setCancelPaidResolution('refund_manual')}
-                          />
-                          <span>ביצוע החזר או טיפול ידני בכרטסת</span>
+                          <span>מחק גם את התשלום המאושר מהכרטסת (אל תשאיר כיתרת זכות)</span>
                         </label>
                       </div>
                     )}
 
+                    {/* פעולה 1: ביטול לבקשת לקוח (הלקוח רואה "מבוטלת") */}
                     <button
                       type="button"
-                      disabled={deletingOrder}
                       onClick={async () => {
+                        if (deletingOrder) return;
                         setDeletingOrder(true);
                         try {
                           await apiFetch(`/api/orders/${confirmTableDeleteOrder.id}/cancel`, {
                             method: 'POST',
                             body: JSON.stringify({
+                              cancel_kind: 'customer_request',
                               reason: effectiveReason,
                               reject_pending_tx: cancelRejectPending,
-                              paid_resolution: cancelPaidResolution,
+                              paid_resolution: cancelDeleteApprovedPayment ? 'refund_manual' : 'credit_kept',
+                              delete_approved_payment: cancelDeleteApprovedPayment,
                             }),
                           });
                           setConfirmTableDeleteOrder(null);
-                          await loadData(true);
+                          setCancelDeleteApprovedPayment(false);
+                          void loadData(true);
                           showToast(`הזמנה #${confirmTableDeleteOrder.id} בוטלה (${effectiveReason})`);
                         } finally {
                           setDeletingOrder(false);
                         }
                       }}
-                      className="w-full py-3 rounded-2xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-black text-sm shadow-sm"
+                      className="w-full py-2.5 rounded-2xl bg-amber-600 hover:bg-amber-700 text-white font-black text-xs shadow-sm"
                     >
-                      {deletingOrder ? 'מבטל הזמנה...' : 'בטל הזמנה'}
+                      1. בטל הזמנה (לבקשת לקוח — נשמר כ&quot;מבוטלת&quot;)
+                    </button>
+
+                    {/* פעולה 2: מחיקת הזמנה מערכת (מוסתרת מהלקוח, עוברת ל"הזמנות שנמחקו") */}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (deletingOrder) return;
+                        if (
+                          !window.confirm(
+                            `למחוק מהמערכת את הזמנה #${confirmTableDeleteOrder.id}? ההזמנה תוסתר מהלקוח ותעבור ל"הזמנות שנמחקו".`
+                          )
+                        ) {
+                          return;
+                        }
+                        setDeletingOrder(true);
+                        try {
+                          await apiFetch(`/api/orders/${confirmTableDeleteOrder.id}/cancel`, {
+                            method: 'POST',
+                            body: JSON.stringify({
+                              cancel_kind: 'system_delete',
+                              mode: 'admin_delete',
+                              cancellationReason: 'admin_delete',
+                              cancellationVisibility: 'hidden',
+                              cancellationNote: effectiveReason,
+                              reject_pending_tx: cancelRejectPending,
+                              paid_resolution: cancelDeleteApprovedPayment ? 'refund_manual' : 'credit_kept',
+                              delete_approved_payment: cancelDeleteApprovedPayment,
+                            }),
+                          });
+                          setConfirmTableDeleteOrder(null);
+                          setCancelDeleteApprovedPayment(false);
+                          void loadData(true);
+                          showToast(`הזמנה #${confirmTableDeleteOrder.id} הועברה ל"הזמנות שנמחקו"`);
+                        } finally {
+                          setDeletingOrder(false);
+                        }
+                      }}
+                      className="w-full py-2.5 rounded-2xl bg-orange-700 hover:bg-orange-800 text-white font-black text-xs shadow-sm"
+                    >
+                      2. מחק הזמנה (מחיקת מערכת — מוסתר מהלקוח)
                     </button>
                   </div>
                 )}
 
-              {/* אזור סכנה משני — מחיקה לצמיתות (לבדיקות וכפילויות בלבד) */}
+              {/* פעולה 3: מחיקת הזמנה מערכת לצמיתות (אזהרה חמורה כפולה — בלתי הפיך) */}
               <div className="pt-2 border-t border-[#F1E6D8] space-y-2">
                 <button
                   type="button"
                   onClick={() => setShowDangerDeleteZone((v) => !v)}
                   className="w-full text-right text-[11px] font-extrabold text-red-700 hover:underline flex items-center justify-between"
                 >
-                  <span>⚠️ פעולות מתקדמות — מחיקה לצמיתות (בדיקות / כפילויות בלבד)</span>
+                  <span>3. ⚠️ מחיקת הזמנה מערכת לצמיתות (פעולה בלתי הפיכה)</span>
                   <span>{showDangerDeleteZone ? '▲' : '▼'}</span>
                 </button>
                 {showDangerDeleteZone && (
                   <div className="p-3 rounded-2xl bg-red-50 border border-red-200 space-y-2 text-xs">
-                    {approvedSum > 0 && (
-                      <div className="p-2 rounded-xl bg-red-100 border border-red-300 text-red-900 font-black">
-                        🚨 אזהרה חמורה: קיים תשלום מאושר ({formatILS(approvedSum)}) המקושר להזמנה זו! מחיקה לצמיתות תסיר את ההזמנה לצמיתות ללא הודעה ללקוחה.
-                      </div>
-                    )}
+                    <div className="p-2 rounded-xl bg-red-100 border border-red-300 text-red-900 font-black">
+                      🚨 אזהרה חמורה: מחיקה לצמיתות מסירה את ההזמנה גם מההיסטוריה וגם מ&quot;הזמנות שנמחקו&quot; ללא יכולת שחזור!
+                      {approvedSum > 0 ? ` (קיים תשלום מאושר בסך ${formatILS(approvedSum)})` : ''}
+                    </div>
                     <button
                       type="button"
-                      disabled={deletingOrder}
                       onClick={async () => {
+                        if (deletingOrder) return;
                         if (
-                          approvedSum > 0 &&
                           !window.confirm(
-                            `קיים תשלום מאושר בסך ${formatILS(approvedSum)}. למחוק לצמיתות בכל זאת?`
+                            `אישור ראשון: למחוק לצמיתות את הזמנה #${confirmTableDeleteOrder.id}? הפעולה בלתי הפיכה.`
+                          )
+                        ) {
+                          return;
+                        }
+                        if (
+                          !window.confirm(
+                            approvedSum > 0
+                              ? `אישור שני (סופי): קיים תשלום מאושר בסך ${formatILS(approvedSum)}! למחוק לצמיתות בכל זאת?`
+                              : `אישור שני (סופי): לא ניתן יהיה לשחזר את הזמנה #${confirmTableDeleteOrder.id}. להמשיך?`
                           )
                         ) {
                           return;
@@ -3149,13 +3230,14 @@ export function CustomerOrdersPage() {
                         try {
                           await handlePermanentDelete(confirmTableDeleteOrder.id, confirmTableDeleteOrder);
                           setConfirmTableDeleteOrder(null);
+                          setCancelDeleteApprovedPayment(false);
                         } finally {
                           setDeletingOrder(false);
                         }
                       }}
-                      className="w-full py-2.5 rounded-xl bg-red-800 hover:bg-red-900 disabled:opacity-60 text-white font-extrabold text-xs"
+                      className="w-full py-2.5 rounded-xl bg-red-800 hover:bg-red-900 text-white font-extrabold text-xs"
                     >
-                      {deletingOrder ? 'מוחק סופית...' : '❌ מחיקה לצמיתות מהמערכת'}
+                      מחק לצמיתות
                     </button>
                   </div>
                 )}
@@ -3164,6 +3246,71 @@ export function CustomerOrdersPage() {
           </div>
         );
       })()}
+
+      {/* חלונית יומן עריכות הזמנה (OrderAuditEntry) */}
+      <BottomSheet
+        open={Boolean(auditModalOrder)}
+        onClose={() => setAuditModalOrder(null)}
+        title={auditModalOrder ? `יומן עריכות — הזמנה #${auditModalOrder.id}` : 'יומן עריכות'}
+        subtitle={auditModalOrder?.recipient_name || ''}
+        maxWidthClass="md:max-w-md"
+      >
+        {auditModalOrder && (
+          <div dir="rtl" className="space-y-2.5 text-xs">
+            {(auditModalOrder.auditLog && auditModalOrder.auditLog.length > 0
+              ? [...auditModalOrder.auditLog].reverse()
+              : []
+            ).map((entry) => {
+              const d = new Date(entry.at);
+              const ts = Number.isNaN(d.getTime())
+                ? entry.at
+                : `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+              return (
+                <div
+                  key={entry.id}
+                  className="p-3 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2 font-extrabold text-slate-800">
+                    <span>
+                      {entry.actor === 'customer' ? '👤 לקוח' : '🛠️ מנהל'}
+                      {entry.actorName ? ` · ${entry.actorName}` : ''}
+                    </span>
+                    <span className="text-[11px] text-slate-500 tabular-nums" dir="ltr">
+                      {ts}
+                    </span>
+                  </div>
+                  {entry.addedItems.length > 0 && (
+                    <div className="text-emerald-800 font-bold">
+                      + נוסף: {entry.addedItems.map((i) => `${i.qty}× ${i.label}`).join(', ')}
+                    </div>
+                  )}
+                  {entry.removedItems.length > 0 && (
+                    <div className="text-red-700 font-bold">
+                      − הופחת: {entry.removedItems.map((i) => `${i.qty}× ${i.label}`).join(', ')}
+                    </div>
+                  )}
+                  <div className="font-black text-slate-900 tabular-nums">
+                    מחיר: {formatILS(entry.priceBefore)} ← {formatILS(entry.priceAfter)}
+                  </div>
+                </div>
+              );
+            })}
+
+            {(!auditModalOrder.auditLog || auditModalOrder.auditLog.length === 0) &&
+              (auditModalOrder.editHistory || []).map((eh, idx) => (
+                <div
+                  key={idx}
+                  className="p-3 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] space-y-1"
+                >
+                  <div className="font-extrabold text-slate-800">{eh.note || eh.editedBy}</div>
+                  <div className="font-black text-slate-900 tabular-nums">
+                    {formatILS(eh.previousTotal)} ← {formatILS(eh.newTotal)}
+                  </div>
+                </div>
+              ))}
+          </div>
+        )}
+      </BottomSheet>
 
       {/* מודאל ניקוי הזמנות תקועות/ריקות */}
       {confirmCleanupOpen && (

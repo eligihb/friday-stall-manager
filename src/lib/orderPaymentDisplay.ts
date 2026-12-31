@@ -1,11 +1,10 @@
+import { resolveOrderLedgerCoverage } from './accountingEngine';
 import {
-  getOrderPaymentSummary,
-  resolveOrderLedgerCoverage,
-} from './accountingEngine';
-import { PAYMENT_METHOD_LABELS } from './format';
+  deriveOrderPaymentSummary,
+  formatPaymentMethodHeb,
+  type DerivedPaymentBadge,
+} from './orderState';
 import type { Order, PaymentMethod, Transaction } from '../types';
-
-type OrderLedgerCoverage = ReturnType<typeof resolveOrderLedgerCoverage>;
 
 export type UnifiedPaymentStatusKind =
   | 'paid'
@@ -18,29 +17,23 @@ export type UnifiedPaymentStatusKind =
 
 export interface UnifiedOrderPaymentDisplay {
   statusKind: UnifiedPaymentStatusKind;
+  derivedBadge: DerivedPaymentBadge;
   label: string;
   fullLabel: string;
   method: PaymentMethod | null;
   methodLabel: string;
   orderTotal: number;
   paidAmount: number;
+  pendingDeclared: number;
   balanceDue: number;
+  bitClickedAt?: string;
+  hasPendingAdditional: boolean;
   dotCls: string;
   badgeCls: string;
   pendingTx: Transaction | null;
 }
 
-function round2(n: number): number {
-  return Math.round((Number(n) || 0) * 100) / 100;
-}
-
-function resolveMethodLabel(method: PaymentMethod | string | null | undefined): string {
-  if (!method) return '';
-  const m = String(method).toLowerCase();
-  if (m === 'cash_pickup') return '';
-  if (m === 'bank_transfer') return PAYMENT_METHOD_LABELS.transfer || 'העברה בנקאית';
-  return PAYMENT_METHOD_LABELS[m as PaymentMethod] || '';
-}
+type OrderLedgerCoverage = ReturnType<typeof resolveOrderLedgerCoverage>;
 
 function findPendingTxForOrder(order: Order, transactions: Transaction[]): Transaction | null {
   const oid = Number(order.id);
@@ -60,9 +53,7 @@ function findPendingTxForOrder(order: Order, transactions: Transaction[]): Trans
 }
 
 /**
- * Helper אחיד להצגת סטטוס תשלום בכל המסכים (הזמנות, מודאל מנהל, פורטל לקוח).
- * קורא מ-accountingEngine.ts ללא שינוי נוסחאותיו, ומבטיח שתשלום בפועל (מלא או חלקי)
- * לעולם לא יידרס על ידי "לתשלום בדוכן".
+ * Helper תצוגה אחיד לכל המסכים — קורא ישירות מ-deriveOrderPaymentSummary ב-orderState.ts.
  */
 export function resolveOrderPaymentDisplay(params: {
   order: Order;
@@ -72,145 +63,155 @@ export function resolveOrderPaymentDisplay(params: {
   pendingTx?: Transaction | null;
 }): UnifiedOrderPaymentDisplay {
   const { order, transactions = [], coverage = null, effectiveTotalOverride } = params;
-  const paySum = getOrderPaymentSummary(order, transactions, {
-    effectiveTotalOverride,
-  });
+  const isNotCharged =
+    Boolean(order.is_test_order) ||
+    order.order_type === 'charity' ||
+    order.status === 'cancelled' ||
+    order.status === 'deleted_by_vendor';
 
-  if (paySum.status === 'not_charged') {
+  if (isNotCharged) {
+    const lbl =
+      order.status === 'cancelled' || order.status === 'deleted_by_vendor' ? 'מבוטל' : 'ללא חיוב';
     return {
       statusKind: 'not_charged',
-      label: order.status === 'cancelled' || order.status === 'deleted_by_vendor' ? 'מבוטל' : 'ללא חיוב',
-      fullLabel: order.status === 'cancelled' || order.status === 'deleted_by_vendor' ? 'מבוטל' : 'ללא חיוב',
+      derivedBadge: 'unpaid',
+      label: lbl,
+      fullLabel: lbl,
       method: null,
       methodLabel: '',
       orderTotal: 0,
       paidAmount: 0,
+      pendingDeclared: 0,
       balanceDue: 0,
+      hasPendingAdditional: false,
       dotCls: 'bg-stone-300',
       badgeCls: 'bg-stone-100 text-stone-600 border-stone-200',
       pendingTx: null,
     };
   }
 
-  const orderTotal = paySum.orderTotal;
-  const covPaid = coverage ? Math.max(0, Number(coverage.effectivePaidAmount) || 0) : 0;
-  const paidAmount = round2(Math.min(orderTotal, Math.max(paySum.paidAmount, covPaid)));
-  const balanceDue = round2(Math.max(0, orderTotal - paidAmount));
+  const derived = deriveOrderPaymentSummary(order, transactions, {
+    effectiveTotalOverride,
+    coverage,
+  });
   const pendingTx =
     params.pendingTx !== undefined ? params.pendingTx : findPendingTxForOrder(order, transactions);
+  const methodLabel = formatPaymentMethodHeb(derived.primaryMethod);
 
-  const rawOrder = order as Order & {
-    payment_method?: PaymentMethod | null;
-    payment_preference?: string | null;
-  };
-  const resolvedMethod: PaymentMethod | null =
-    paySum.latestPayment?.method ||
-    pendingTx?.payment_method ||
-    rawOrder.payment_method ||
-    null;
-  const methodLabel =
-    resolveMethodLabel(resolvedMethod) ||
-    resolveMethodLabel(rawOrder.payment_preference);
-
-  // 1. תשלום מלא בפועל — תמיד גובר על "לתשלום בדוכן"
-  if (orderTotal > 0 && paidAmount >= orderTotal - 0.01) {
-    const label = coverage?.kind === 'covered_by_ledger' ? 'שולם (כרטסת)' : 'שולם';
+  if (derived.badge === 'paid_full') {
     return {
       statusKind: 'paid',
-      label,
-      fullLabel: methodLabel ? `${label} · ${methodLabel}` : label,
-      method: resolvedMethod,
+      derivedBadge: 'paid_full',
+      label: 'שולם במלואו',
+      fullLabel: derived.label,
+      method: (derived.primaryMethod === 'bank_transfer' ? 'transfer' : derived.primaryMethod) as PaymentMethod | null,
       methodLabel,
-      orderTotal,
-      paidAmount: orderTotal,
+      orderTotal: derived.orderTotal,
+      paidAmount: derived.approvedPaid,
+      pendingDeclared: derived.pendingDeclared,
       balanceDue: 0,
+      bitClickedAt: derived.bitClickedAt,
+      hasPendingAdditional: derived.hasPendingAdditional,
       dotCls: 'bg-emerald-500',
       badgeCls: 'bg-emerald-50 text-emerald-800 border-emerald-200',
       pendingTx,
     };
   }
 
-  // 2. דיווח תשלום ממתין לאישור מנהל (למשל ביט מפורטל הלקוח)
-  if (pendingTx) {
-    const label = 'ממתין לאישור';
+  if (derived.badge === 'paid_partial') {
+    return {
+      statusKind: 'partial',
+      derivedBadge: 'paid_partial',
+      label: 'שולם חלקית',
+      fullLabel: derived.label,
+      method: (derived.primaryMethod === 'bank_transfer' ? 'transfer' : derived.primaryMethod) as PaymentMethod | null,
+      methodLabel,
+      orderTotal: derived.orderTotal,
+      paidAmount: derived.approvedPaid,
+      pendingDeclared: derived.pendingDeclared,
+      balanceDue: derived.balanceDue,
+      bitClickedAt: derived.bitClickedAt,
+      hasPendingAdditional: derived.hasPendingAdditional,
+      dotCls: 'bg-amber-500',
+      badgeCls: 'bg-amber-50 text-amber-900 border-amber-300',
+      pendingTx,
+    };
+  }
+
+  if (derived.badge === 'pending_approval') {
     return {
       statusKind: 'pending_approval',
-      label,
-      fullLabel: methodLabel ? `${label} · ${methodLabel}` : label,
-      method: resolvedMethod,
+      derivedBadge: 'pending_approval',
+      label: 'ממתין לאישור מוכר',
+      fullLabel: derived.label,
+      method: (derived.primaryMethod === 'bank_transfer' ? 'transfer' : derived.primaryMethod) as PaymentMethod | null,
       methodLabel,
-      orderTotal,
-      paidAmount,
-      balanceDue,
+      orderTotal: derived.orderTotal,
+      paidAmount: 0,
+      pendingDeclared: derived.pendingDeclared,
+      balanceDue: derived.orderTotal,
+      bitClickedAt: derived.bitClickedAt,
+      hasPendingAdditional: true,
       dotCls: 'bg-sky-500 ring-2 ring-sky-200',
       badgeCls: 'bg-sky-50 text-sky-900 border-sky-300',
       pendingTx,
     };
   }
 
-  // 3. תשלום חלקי בפועל — תמיד גובר על "לתשלום בדוכן"
-  if (paidAmount > 0.01) {
-    const label = 'שולם חלקית';
-    return {
-      statusKind: 'partial',
-      label,
-      fullLabel: methodLabel ? `${label} · ${methodLabel}` : label,
-      method: resolvedMethod,
-      methodLabel,
-      orderTotal,
-      paidAmount,
-      balanceDue,
-      dotCls: 'bg-amber-500',
-      badgeCls: 'bg-amber-50 text-amber-900 border-amber-300',
-      pendingTx: null,
-    };
-  }
-
-  // 4. משלם מרוכז בכרטסת
   if (coverage?.kind === 'in_ledger_payer') {
     const label = `בכרטסת (${coverage.payerLabel || 'משלם מרוכז'})`;
     return {
       statusKind: 'in_ledger',
+      derivedBadge: 'unpaid',
       label,
       fullLabel: label,
       method: null,
       methodLabel: '',
-      orderTotal,
+      orderTotal: derived.orderTotal,
       paidAmount: 0,
+      pendingDeclared: 0,
       balanceDue: 0,
+      bitClickedAt: derived.bitClickedAt,
+      hasPendingAdditional: false,
       dotCls: 'bg-indigo-500',
       badgeCls: 'bg-indigo-50 text-indigo-800 border-indigo-200',
       pendingTx: null,
     };
   }
 
-  // 5. הזמנה עתידית שטרם שולמה — לתשלום בדוכן
-  if (coverage?.kind === 'future_unpaid') {
+  if (derived.badge === 'pay_at_stall') {
     return {
       statusKind: 'pay_at_stall',
+      derivedBadge: 'pay_at_stall',
       label: 'לתשלום בדוכן',
       fullLabel: 'לתשלום בדוכן',
       method: null,
       methodLabel: '',
-      orderTotal,
+      orderTotal: derived.orderTotal,
       paidAmount: 0,
-      balanceDue: orderTotal,
+      pendingDeclared: 0,
+      balanceDue: derived.orderTotal,
+      bitClickedAt: derived.bitClickedAt,
+      hasPendingAdditional: false,
       dotCls: 'bg-slate-400',
       badgeCls: 'bg-slate-100 text-slate-700 border-slate-200',
       pendingTx: null,
     };
   }
 
-  // 6. לא שולם
   return {
     statusKind: 'unpaid',
+    derivedBadge: 'unpaid',
     label: 'לא שולם',
     fullLabel: 'לא שולם',
     method: null,
     methodLabel: '',
-    orderTotal,
+    orderTotal: derived.orderTotal,
     paidAmount: 0,
-    balanceDue: orderTotal,
+    pendingDeclared: 0,
+    balanceDue: derived.orderTotal,
+    bitClickedAt: derived.bitClickedAt,
+    hasPendingAdditional: false,
     dotCls: 'bg-red-500',
     badgeCls: 'bg-red-50 text-red-800 border-red-200',
     pendingTx: null,

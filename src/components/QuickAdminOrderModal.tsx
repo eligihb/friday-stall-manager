@@ -94,6 +94,8 @@ export function QuickAdminOrderModal({
   const [products, setProducts] = useState<AdminProduct[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [editOrderTransactions, setEditOrderTransactions] = useState<Transaction[]>([]);
+  const [pendingApproveAmounts, setPendingApproveAmounts] = useState<Record<number, string>>({});
+  const [pendingActionBusyId, setPendingActionBusyId] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [entryMode, setEntryMode] = useState<'form' | 'whatsapp'>('form');
   const [modalStep, setModalStep] = useState<1 | 2>(1);
@@ -285,6 +287,55 @@ export function QuickAdminOrderModal({
         : null,
     [editOrder, editOrderTransactions]
   );
+
+  const editPendingTxs = useMemo(() => {
+    if (!editOrder) return [];
+    return editOrderTransactions.filter(
+      (t) =>
+        t.type === 'income' &&
+        String(t.status || '').toLowerCase() === 'pending' &&
+        (Number(t.order_id) === Number(editOrder.id) ||
+          (t.order_id == null && String(t.notes || '').includes(`#${editOrder.id}`)))
+    );
+  }, [editOrder, editOrderTransactions]);
+
+  const handleApprovePendingTx = async (tx: Transaction) => {
+    const raw = pendingApproveAmounts[tx.id];
+    const amt = raw !== undefined && raw.trim() !== '' ? Number(raw) : Number(tx.amount);
+    if (!Number.isFinite(amt) || amt <= 0) return;
+    setPendingActionBusyId(tx.id);
+    try {
+      await apiFetch(`/api/transactions/${tx.id}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({ approved_amount: amt }),
+      });
+      const res = await apiFetch<{ transactions: Transaction[] }>('/api/finance/transactions');
+      setEditOrderTransactions(res.transactions || []);
+      triggerRefresh();
+      onOrderSaved?.();
+      setSavedToast(`✓ אושר תשלום ${formatILS(amt)} ונרשם בכרטסת`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה באישור התשלום');
+    } finally {
+      setPendingActionBusyId(null);
+    }
+  };
+
+  const handleRejectPendingTx = async (tx: Transaction) => {
+    setPendingActionBusyId(tx.id);
+    try {
+      await apiFetch(`/api/transactions/${tx.id}/reject`, { method: 'POST' });
+      const res = await apiFetch<{ transactions: Transaction[] }>('/api/finance/transactions');
+      setEditOrderTransactions(res.transactions || []);
+      triggerRefresh();
+      onOrderSaved?.();
+      setSavedToast('✓ דיווח התשלום נמחק ללא נגיעה בכרטסת');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'שגיאה במחיקת הדיווח');
+    } finally {
+      setPendingActionBusyId(null);
+    }
+  };
 
   const roleFilteredUsers = useMemo(() => {
     if (orderType === 'supplier') return users.filter((u) => u.role === 'supplier');
@@ -822,23 +873,88 @@ export function QuickAdminOrderModal({
               </div>
             </div>
 
-            {/* בלוק סטטוס תשלום ברור במצב עריכת הזמנה */}
+            {/* בלוק תשלומים ואישור אסמכתאות (שער לכרטסת) במצב עריכת הזמנה */}
             {editOrder && editPaymentDisplay && editOrder.order_type !== 'charity' && (
-              <div
-                className={`px-3 py-1.5 border-b border-[#E8D5BE] flex items-center justify-between gap-2 text-xs shrink-0 ${editPaymentDisplay.badgeCls}`}
-              >
-                <div className="flex items-center gap-1.5 min-w-0 font-extrabold">
-                  <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${editPaymentDisplay.dotCls}`} />
-                  <span className="truncate">סטטוס תשלום: {editPaymentDisplay.fullLabel}</span>
+              <div className="px-3 py-2 border-b border-[#E8D5BE] bg-[#FDFBF7] space-y-2 text-xs shrink-0">
+                <div
+                  className={`px-2.5 py-1.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${editPaymentDisplay.badgeCls}`}
+                >
+                  <div className="flex items-center gap-1.5 min-w-0 font-extrabold flex-wrap">
+                    <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${editPaymentDisplay.dotCls}`} />
+                    <span>{editPaymentDisplay.fullLabel}</span>
+                    {editOrder.bitClickedAt && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-sky-100 border border-sky-300 text-sky-900 text-[10px] font-black">
+                        סומן ביט ✓
+                      </span>
+                    )}
+                    {(editOrder.whatsappMarkedSentAt || editOrder.whatsapp_sent_at) && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-900 text-[10px] font-black">
+                        סומן כנשלח בוואטסאפ ✓
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0 tabular-nums font-bold text-[11px]">
+                    <span>אושר בכרטסת: {formatILS(editPaymentDisplay.paidAmount)}</span>
+                    {editPaymentDisplay.pendingDeclared > 0.01 && (
+                      <span className="text-sky-800">
+                        ממתין: {formatILS(editPaymentDisplay.pendingDeclared)}
+                      </span>
+                    )}
+                    {editPaymentDisplay.balanceDue > 0.01 && (
+                      <span className="text-red-700 font-black">
+                        יתרה: {formatILS(editPaymentDisplay.balanceDue)}
+                      </span>
+                    )}
+                  </div>
                 </div>
-                <div className="flex items-center gap-2 shrink-0 tabular-nums font-bold text-[11px]">
-                  <span>שולם: {formatILS(editPaymentDisplay.paidAmount)}</span>
-                  {editPaymentDisplay.balanceDue > 0.01 && (
-                    <span className="text-red-700 font-black">
-                      יתרה: {formatILS(editPaymentDisplay.balanceDue)}
-                    </span>
-                  )}
-                </div>
+
+                {editPendingTxs.length > 0 && (
+                  <div className="space-y-1.5">
+                    {editPendingTxs.map((ptx) => (
+                      <div
+                        key={ptx.id}
+                        className="p-2 rounded-xl bg-sky-50 border border-sky-200 flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <div className="text-[11px] font-extrabold text-sky-950">
+                          דיווח לקוח ממתין ({ptx.payment_method === 'bit' ? 'ביט' : ptx.payment_method})
+                          {ptx.payment_reference ? ` · אסמכתא ${ptx.payment_reference}` : ''}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.5"
+                            dir="ltr"
+                            value={pendingApproveAmounts[ptx.id] ?? String(ptx.amount)}
+                            onChange={(e) =>
+                              setPendingApproveAmounts((prev) => ({
+                                ...prev,
+                                [ptx.id]: e.target.value,
+                              }))
+                            }
+                            className="w-20 h-8 px-2 rounded-lg border border-sky-300 bg-white text-xs font-black text-slate-900 tabular-nums"
+                          />
+                          <button
+                            type="button"
+                            disabled={pendingActionBusyId === ptx.id}
+                            onClick={() => void handleApprovePendingTx(ptx)}
+                            className="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-black"
+                          >
+                            אשר סכום
+                          </button>
+                          <button
+                            type="button"
+                            disabled={pendingActionBusyId === ptx.id}
+                            onClick={() => void handleRejectPendingTx(ptx)}
+                            className="h-8 px-2 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-50 text-red-700 text-[11px] font-extrabold"
+                          >
+                            מחק דיווח
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
