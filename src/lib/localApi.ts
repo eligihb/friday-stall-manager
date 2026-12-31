@@ -5179,6 +5179,114 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
   }
 
   const userAction = path.match(/^\/api\/users\/([^/]+)(?:\/(pay|payment|credit|ledger|reset-password|merge))?\/?$/);
+  // --- BATCH DELETE USERS (אטומי ומהיר: מחיקה אחת + סנכרון ענן ברקע) ---
+  if (path === '/api/users/batch-delete' && method === 'POST') {
+    requireSuperAdmin();
+    const rawIds: number[] = Array.isArray(body.ids)
+      ? body.ids.map((x: unknown) => Number(x)).filter((n: number) => Number.isInteger(n) && n > 0)
+      : [];
+    if (!Array.isArray(db.deleted_user_ids)) db.deleted_user_ids = [];
+    if (!Array.isArray(db.deleted_transaction_ids)) db.deleted_transaction_ids = [];
+    if (!Array.isArray(db.deleted_uids)) db.deleted_uids = [];
+
+    let deletedCount = 0;
+    let skippedCount = 0;
+    const toRemoveUserIds = new Set<string>();
+    const toRemoveOrderIds = new Set<string>();
+
+    for (const targetUid of rawIds) {
+      const targetUser = db.users.find((x) => x && Number(x.id) === targetUid);
+      if (
+        !targetUser ||
+        Number(targetUser.id) === 1 ||
+        targetUser.role === 'admin' ||
+        targetUser.role === 'staff' ||
+        targetUser.role === 'supplier' ||
+        String(targetUser.id) === String(me.id)
+      ) {
+        skippedCount += 1;
+        continue;
+      }
+      const idStr = String(targetUser.id);
+      toRemoveUserIds.add(idStr);
+      if (!db.deleted_user_ids.includes(targetUid)) db.deleted_user_ids.push(targetUid);
+      if (targetUser.uid && !db.deleted_uids.includes(targetUser.uid)) db.deleted_uids.push(targetUser.uid);
+      deletedCount += 1;
+    }
+
+    if (toRemoveUserIds.size > 0) {
+      for (const o of db.orders) {
+        if (toRemoveUserIds.has(String(o.user_id))) {
+          toRemoveOrderIds.add(String(o.id));
+          removeImportedOrderBackup(o.id, o.recipient_name, o.friday_date);
+        }
+      }
+      db.order_items = db.order_items.filter((oi) => !toRemoveOrderIds.has(String(oi.order_id)));
+      db.orders = db.orders.filter((o) => !toRemoveUserIds.has(String(o.user_id)));
+      const removedTxs = db.transactions.filter((t) => {
+        if (toRemoveUserIds.has(String(t.user_id))) return true;
+        if (t.order_id != null && toRemoveOrderIds.has(String(t.order_id))) return true;
+        return false;
+      });
+      for (const rt of removedTxs) {
+        const tid = Number(rt.id);
+        if (tid && !db.deleted_transaction_ids.includes(tid)) db.deleted_transaction_ids.push(tid);
+        if (rt.uid && !db.deleted_uids.includes(rt.uid)) db.deleted_uids.push(rt.uid);
+      }
+      const removedTxIds = new Set(removedTxs.map((t) => String(t.id)));
+      db.transactions = db.transactions.filter((t) => !removedTxIds.has(String(t.id)));
+      db.users = db.users.filter((u) => !toRemoveUserIds.has(String(u.id)));
+
+      appendActivityLog({
+        actorId: me.id,
+        actorName: me.name,
+        actorRole: me.role,
+        action: 'מחיקה מרוכזת של לקוחות (Batch)',
+        targetLabel: `${deletedCount} לקוחות`,
+        details: skippedCount > 0 ? `${skippedCount} דולגו` : undefined,
+      }, false);
+      saveDb(db, false);
+      void pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+    }
+
+    return { ok: true, deletedCount, skippedCount } as T;
+  }
+
+  // --- BATCH SYSTEM-DELETE ORDERS (אטומי ומהיר) ---
+  if (path === '/api/orders/batch-cancel' && method === 'POST') {
+    requireAdmin();
+    const rawIds: number[] = Array.isArray(body.ids)
+      ? body.ids.map((x: unknown) => Number(x)).filter((n: number) => Number.isInteger(n) && n > 0)
+      : [];
+    const nowIso = new Date().toISOString();
+    let affected = 0;
+    const touchedUsers = new Set<number>();
+    for (const oid of rawIds) {
+      const ord = db.orders.find((o) => Number(o.id) === oid);
+      if (!ord) continue;
+      ord.status = 'deleted_by_vendor';
+      ord.cancelKind = 'system_delete';
+      ord.visibility = 'hidden_system_deleted';
+      ord.deletedAt = nowIso;
+      ord.stockDeducted = false;
+      ord.cancelled_by = 'vendor';
+      ord.cancelled_at = nowIso;
+      ord.cancellationReason = 'admin_delete';
+      ord.cancellationVisibility = 'hidden';
+      ord.cancellationNote = String(body.note || 'מחיקה מרוכזת ממסך ההזמנות');
+      ord.updated_at = nowIso;
+      if (ord.user_id != null) touchedUsers.add(Number(ord.user_id));
+      if (ord.payer_id != null) touchedUsers.add(Number(ord.payer_id));
+      affected += 1;
+    }
+    for (const uid of touchedUsers) recalculateUserBalance(uid);
+    if (affected > 0) {
+      saveDb(db, false);
+      void pushLocalStateToCloud({ mergeWithRemoteFirst: false, force: true }).catch(() => false);
+    }
+    return { ok: true, affected } as T;
+  }
+
   if (userAction) {
     requireAdmin();
     const uidRaw = decodeURIComponent(userAction[1]);

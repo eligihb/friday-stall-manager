@@ -62,6 +62,7 @@ import {
   ORDER_STATUS_LABELS,
 } from '../lib/format';
 import { getOrderPaymentSummary, resolveAccountingFriday } from '../lib/accountingEngine';
+import { isAtOrAfterFridayMidnightIsrael } from '../lib/israelDate';
 import { formatOrderFridayContext, getIsraelTodayISO } from '../lib/ledgerFormat';
 import {
   canCustomerSelfCancel,
@@ -590,6 +591,7 @@ export function UnifiedOrderFlow({
     Boolean(embedded && normalizedRole === 'customer' && !hasExistingCustomerSession && !initialCustomer && !initialOrder)
   );
   const [bitClickedAt, setBitClickedAt] = useState<string | null>(initialOrder?.bitClickedAt || null);
+  const [bitReceiptScreenOpen, setBitReceiptScreenOpen] = useState(false);
   const [pendingPaymentSwitch, setPendingPaymentSwitch] = useState<{
     apply: () => void;
   } | null>(null);
@@ -3894,6 +3896,45 @@ export function UnifiedOrderFlow({
                               )}
                             </div>
                           </div>
+                          {bitReceiptScreenOpen && prepayMethod === 'bit' && (
+                            <div className="p-3 rounded-2xl bg-sky-50 border-2 border-sky-300 space-y-2.5 text-xs">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-black text-sky-950">
+                                  ✓ התשלום סומן בביט וממתין לאישור מוכר
+                                </span>
+                                <span className="px-2 py-0.5 rounded-full bg-sky-200 text-sky-950 text-[10px] font-black">
+                                  מסך העלאת אסמכתא
+                                </span>
+                              </div>
+                              <p className="text-[11px] font-semibold text-sky-900 leading-relaxed">
+                                חזרת מביט? העלה כאן את צילום מסך האסמכתא (אופציונלי), או לחץ המשך לשליחת ההזמנה.
+                              </p>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setBitAmountEditing(true)}
+                                  className="px-2.5 py-1 rounded-lg bg-white border border-sky-300 text-sky-950 text-[11px] font-extrabold"
+                                >
+                                  שנה סכום
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPendingPaymentSwitch({
+                                      apply: () => {
+                                        setBitReceiptScreenOpen(false);
+                                        setPaymentMethodSelected(false);
+                                        setBitAmountEditing(false);
+                                      },
+                                    })
+                                  }
+                                  className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-amber-900 text-[11px] font-extrabold"
+                                >
+                                  החלף אמצעי תשלום
+                                </button>
+                              </div>
+                            </div>
+                          )}
                           <a
                             href={
                               prepayMethod === 'bit'
@@ -3905,6 +3946,8 @@ export function UnifiedOrderFlow({
                             onClick={() => {
                               if (prepayMethod === 'bit') {
                                 setBitClickedAt((prev) => prev || new Date().toISOString());
+                                setBitReceiptScreenOpen(true);
+                                setPaymentMethodSelected(true);
                               }
                               try {
                                 window.sessionStorage.setItem(

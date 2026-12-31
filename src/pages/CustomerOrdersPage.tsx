@@ -116,6 +116,7 @@ export function CustomerOrdersPage() {
     balance: number | null;
   } | null>(null);
   const [paymentDotInfo, setPaymentDotInfo] = useState<{
+    orderId?: number;
     title: string;
     statusLabel: string;
     dotCls: string;
@@ -141,8 +142,14 @@ export function CustomerOrdersPage() {
   const [cancelRejectPending, setCancelRejectPending] = useState<boolean>(true);
   const [cancelPaidResolution, setCancelPaidResolution] = useState<'credit_kept' | 'refund_manual'>('credit_kept');
   const [showDangerDeleteZone, setShowDangerDeleteZone] = useState<boolean>(false);
+  const [cancelModalStage, setCancelModalStage] = useState<'menu' | 'cancel_reasons' | 'delete_options'>('menu');
   const [cancelDeleteApprovedPayment, setCancelDeleteApprovedPayment] = useState<boolean>(false);
   const [auditModalOrder, setAuditModalOrder] = useState<Order | null>(null);
+  const [unpaidDeliverModalOrder, setUnpaidDeliverModalOrder] = useState<Order | null>(null);
+  const [deliverPayMethod, setDeliverPayMethod] = useState<'cash' | 'bit' | 'transfer'>('cash');
+  const [deliverBusy, setDeliverBusy] = useState(false);
+  const [dotPendingAmounts, setDotPendingAmounts] = useState<Record<number, string>>({});
+  const [dotPendingBusyId, setDotPendingBusyId] = useState<number | null>(null);
   const [searchFocused, setSearchFocused] = useState(false);
   const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
   const [allTypesWeekOrders, setAllTypesWeekOrders] = useState<Order[]>([]);
@@ -566,21 +573,17 @@ export function CustomerOrdersPage() {
     }
     setBulkBusy(true);
     try {
-      for (const ord of targets) {
-        await apiFetch(`/api/orders/${ord.id}/cancel`, {
-          method: 'POST',
-          body: JSON.stringify({
-            mode: 'admin_delete',
-            cancellationReason: 'admin_delete',
-            cancellationVisibility: 'hidden',
-            cancellationNote: 'מחיקה מרוכזת ממסך ההזמנות',
-          }),
-        });
-      }
+      await apiFetch('/api/orders/batch-cancel', {
+        method: 'POST',
+        body: JSON.stringify({
+          ids: targets.map((o) => o.id),
+          note: 'מחיקה מרוכזת ממסך ההזמנות',
+        }),
+      });
       setSelectedOrderIds([]);
       setBulkSelectMode(false);
       setBulkDeleteConfirmOpen(false);
-      await loadData();
+      void loadData();
       setSaveToast(`✓ נמחקו ${targets.length} הזמנות`);
       window.setTimeout(() => setSaveToast(''), 3500);
     } catch (err) {
@@ -689,7 +692,7 @@ export function CustomerOrdersPage() {
     }
   };
 
-  const handleCycleStatus = async (order: Order, nextStatus: OrderStatus) => {
+  const commitCycleStatus = async (order: Order, nextStatus: OrderStatus) => {
     setAllTypesWeekOrders((prev) =>
       prev.map((o) => (o.id === order.id ? { ...o, status: nextStatus } : o))
     );
@@ -708,6 +711,27 @@ export function CustomerOrdersPage() {
     ) {
       await loadData();
     }
+  };
+
+  const handleCycleStatus = async (order: Order, nextStatus: OrderStatus) => {
+    if (
+      nextStatus === 'delivered' &&
+      order.status !== 'delivered' &&
+      order.order_type !== 'charity' &&
+      !order.is_test_order
+    ) {
+      const disp = resolveOrderPaymentDisplay({
+        order,
+        transactions: allTransactions,
+        effectiveTotalOverride: computeEffectiveOrderTotal(order),
+      });
+      if (disp.statusKind !== 'paid' && disp.balanceDue > 0.01) {
+        setDeliverPayMethod(disp.method === 'bit' ? 'bit' : disp.method === 'transfer' ? 'transfer' : 'cash');
+        setUnpaidDeliverModalOrder(order);
+        return;
+      }
+    }
+    await commitCycleStatus(order, nextStatus);
   };
 
   const handleConfirmQuickPay = async (
@@ -1861,6 +1885,7 @@ export function CustomerOrdersPage() {
                                 type="button"
                                 onClick={() =>
                                   setPaymentDotInfo({
+                                    orderId: o.id,
                                     title: `${formatOrderCode(o.id)} · ${o.recipient_name}`,
                                     statusLabel: payDisp.fullLabel,
                                     dotCls: payDisp.dotCls,
@@ -1892,6 +1917,8 @@ export function CustomerOrdersPage() {
                             setCancelRejectPending(true);
                             setCancelPaidResolution('credit_kept');
                             setShowDangerDeleteZone(false);
+                            setCancelModalStage('menu');
+                            setCancelDeleteApprovedPayment(false);
                             setConfirmTableDeleteOrder(o);
                           }}
                         />
@@ -2668,42 +2695,266 @@ export function CustomerOrdersPage() {
         </div>
       )}
 
-      {/* חלונית מידע קצרה לנקודת סטטוס התשלום */}
-      {paymentDotInfo && (
-        <div
-          className="fixed inset-0 z-[105] bg-black/45 flex items-center justify-center p-4"
-          onClick={() => setPaymentDotInfo(null)}
-        >
+      {/* חלונית מידע אחידה לנקודת סטטוס התשלום (כמה מתוך כמה, אמצעי תשלום, תאריך ושעה + אישור/מחיקת דיווחים) */}
+      {paymentDotInfo && (() => {
+        const orderTxs = allTransactions
+          .filter(
+            (t) =>
+              t.type === 'income' &&
+              (Number(t.order_id) === Number(paymentDotInfo.orderId) ||
+                String(t.notes || '').includes(`#${paymentDotInfo.orderId}`))
+          )
+          .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || Number(a.id) - Number(b.id));
+        return (
           <div
-            dir="rtl"
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-2xl border border-[#E8D5BE] shadow-xl max-w-xs w-full p-4 space-y-2.5 text-xs tabular-nums"
+            className="fixed inset-0 z-[105] bg-black/45 flex items-center justify-center p-4"
+            onClick={() => setPaymentDotInfo(null)}
           >
-            <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#F1E6D8]">
-              <div className="font-extrabold text-sm text-slate-900 flex items-center gap-2 min-w-0">
-                <span className={`w-3 h-3 rounded-full shrink-0 ${paymentDotInfo.dotCls}`} />
-                <span className="truncate">{paymentDotInfo.statusLabel}</span>
+            <div
+              dir="rtl"
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white rounded-2xl border border-[#E8D5BE] shadow-xl max-w-sm w-full p-4 space-y-2.5 text-xs tabular-nums max-h-[85vh] overflow-y-auto"
+            >
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#F1E6D8]">
+                <div className="font-extrabold text-sm text-slate-900 flex items-center gap-2 min-w-0">
+                  <span className={`w-3 h-3 rounded-full shrink-0 ${paymentDotInfo.dotCls}`} />
+                  <span className="truncate">{paymentDotInfo.statusLabel}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPaymentDotInfo(null)}
+                  className="p-1 rounded-lg hover:bg-slate-100 text-slate-500"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setPaymentDotInfo(null)}
-                className="p-1 rounded-lg hover:bg-slate-100 text-slate-500"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="font-bold text-slate-800">{paymentDotInfo.title}</div>
-            <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] font-extrabold text-slate-900">
-              שולם {formatILS(paymentDotInfo.paid)} מתוך {formatILS(paymentDotInfo.billed)}
-            </div>
-            {paymentDotInfo.methods.length > 0 && (
-              <div className="text-[11px] text-slate-600 font-semibold">
-                אמצעי תשלום: <strong className="text-slate-900">{paymentDotInfo.methods.join(' · ')}</strong>
+              <div className="font-bold text-slate-800">{paymentDotInfo.title}</div>
+              <div className="p-2.5 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] font-extrabold text-slate-900">
+                שולם {formatILS(paymentDotInfo.paid)} מתוך {formatILS(paymentDotInfo.billed)}
               </div>
-            )}
+              {paymentDotInfo.methods.length > 0 && (
+                <div className="text-[11px] text-slate-600 font-semibold">
+                  אמצעי תשלום: <strong className="text-slate-900">{paymentDotInfo.methods.join(' · ')}</strong>
+                </div>
+              )}
+
+              {orderTxs.length > 0 && (
+                <div className="space-y-1.5 pt-1 border-t border-[#F1E6D8]">
+                  <div className="text-[11px] font-extrabold text-slate-600">פירוט רשומות תשלום:</div>
+                  {orderTxs.map((tx) => {
+                    const isPending = String(tx.status || '').toLowerCase() === 'pending';
+                    const methodLbl = PAYMENT_METHOD_LABELS[tx.payment_method] || tx.payment_method;
+                    const dtStr = String(tx.paid_at || tx.date || '').slice(0, 16).replace('T', ' ');
+                    return (
+                      <div
+                        key={tx.id}
+                        className={`p-2 rounded-xl border space-y-1.5 ${
+                          isPending
+                            ? 'bg-sky-50 border-sky-200 text-sky-950'
+                            : 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 font-extrabold">
+                          <span>
+                            {formatILS(tx.amount)} מתוך {formatILS(paymentDotInfo.billed)} · {methodLbl}
+                          </span>
+                          <span className="text-[10px] font-bold opacity-80" dir="ltr">
+                            {dtStr}
+                          </span>
+                        </div>
+                        {isPending && (
+                          <div className="flex items-center gap-1.5 pt-1">
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.5"
+                              dir="ltr"
+                              value={dotPendingAmounts[tx.id] ?? String(tx.amount)}
+                              onChange={(e) =>
+                                setDotPendingAmounts((prev) => ({ ...prev, [tx.id]: e.target.value }))
+                              }
+                              className="w-20 h-7 px-2 rounded-lg border border-sky-300 bg-white text-xs font-black text-slate-900"
+                            />
+                            <button
+                              type="button"
+                              disabled={dotPendingBusyId === tx.id}
+                              onClick={async () => {
+                                const raw = dotPendingAmounts[tx.id];
+                                const amt = raw !== undefined && raw.trim() !== '' ? Number(raw) : Number(tx.amount);
+                                if (!Number.isFinite(amt) || amt <= 0) return;
+                                setDotPendingBusyId(tx.id);
+                                try {
+                                  await apiFetch(`/api/transactions/${tx.id}/approve`, {
+                                    method: 'POST',
+                                    body: JSON.stringify({ approved_amount: amt }),
+                                  });
+                                  await loadData(true);
+                                  setPaymentDotInfo(null);
+                                  showToast(`✓ אושר תשלום ${formatILS(amt)} ונרשם בכרטסת`);
+                                } finally {
+                                  setDotPendingBusyId(null);
+                                }
+                              }}
+                              className="h-7 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black"
+                            >
+                              אשר סכום
+                            </button>
+                            <button
+                              type="button"
+                              disabled={dotPendingBusyId === tx.id}
+                              onClick={async () => {
+                                setDotPendingBusyId(tx.id);
+                                try {
+                                  await apiFetch(`/api/transactions/${tx.id}/reject`, { method: 'POST' });
+                                  await loadData(true);
+                                  setPaymentDotInfo(null);
+                                  showToast('✓ דיווח התשלום נמחק ללא נגיעה בכרטסת');
+                                } finally {
+                                  setDotPendingBusyId(null);
+                                }
+                              }}
+                              className="h-7 px-2 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-[11px] font-extrabold"
+                            >
+                              מחק דיווח
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
+
+      {/* הגנת "נמסר" כשההזמנה לא שולמה */}
+      {unpaidDeliverModalOrder && (() => {
+        const ord = unpaidDeliverModalOrder;
+        const effTot = computeEffectiveOrderTotal(ord);
+        const disp = resolveOrderPaymentDisplay({
+          order: ord,
+          transactions: allTransactions,
+          effectiveTotalOverride: effTot,
+        });
+        const pendingTx = disp.pendingTx;
+        return (
+          <div
+            className="fixed inset-0 z-[110] bg-black/55 flex items-center justify-center p-4"
+            onClick={() => !deliverBusy && setUnpaidDeliverModalOrder(null)}
+          >
+            <div
+              dir="rtl"
+              onClick={(e) => e.stopPropagation()}
+              className="max-w-sm w-full bg-white rounded-3xl border border-amber-300 shadow-2xl p-5 space-y-3.5 text-right text-xs"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-serif text-base font-black text-amber-950">
+                  ⚠️ שים לב, הזמנה זו לא שולמה
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setUnpaidDeliverModalOrder(null)}
+                  className="p-1 rounded-lg text-slate-400 hover:text-slate-700"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 space-y-1 font-bold text-amber-950">
+                <div>
+                  הזמנה #{ord.id} · {ord.recipient_name}
+                </div>
+                <div className="text-sm font-black tabular-nums">
+                  יתרה פתוחה לתשלום: {formatILS(disp.balanceDue)}
+                </div>
+              </div>
+
+              {!pendingTx && (
+                <div className="space-y-1.5">
+                  <div className="font-extrabold text-slate-700">אמצעי תשלום לסימון &quot;שולם ונמסר&quot;:</div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        ['cash', 'מזומן'],
+                        ['bit', 'ביט'],
+                        ['transfer', 'העברה'],
+                      ] as const
+                    ).map(([mKey, mLbl]) => (
+                      <button
+                        key={mKey}
+                        type="button"
+                        onClick={() => setDeliverPayMethod(mKey)}
+                        className={`py-2 rounded-xl border text-xs font-extrabold ${
+                          deliverPayMethod === mKey
+                            ? 'bg-[#172554] text-white border-[#172554]'
+                            : 'bg-[#FAF6F0] text-slate-700 border-[#E8D5BE]'
+                        }`}
+                      >
+                        {mLbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-col gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={deliverBusy}
+                  onClick={async () => {
+                    setDeliverBusy(true);
+                    try {
+                      if (pendingTx) {
+                        await apiFetch(`/api/transactions/${pendingTx.id}/approve`, {
+                          method: 'POST',
+                          body: JSON.stringify({ approved_amount: effTot }),
+                        });
+                      } else {
+                        await handleConfirmQuickPay(ord.id, effTot, deliverPayMethod);
+                      }
+                      await commitCycleStatus(ord, 'delivered');
+                      setUnpaidDeliverModalOrder(null);
+                      await loadData(true);
+                      showToast(`✓ הזמנה #${ord.id} סומנה כשולם ונמסר`);
+                    } finally {
+                      setDeliverBusy(false);
+                    }
+                  }}
+                  className="w-full py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-black text-xs"
+                >
+                  {pendingTx ? '✓ אשר תשלום ביט וסמן "שולם ונמסר"' : '✓ שולם ונמסר'}
+                </button>
+                <button
+                  type="button"
+                  disabled={deliverBusy}
+                  onClick={async () => {
+                    setDeliverBusy(true);
+                    try {
+                      await commitCycleStatus(ord, 'delivered');
+                      setUnpaidDeliverModalOrder(null);
+                      showToast(`הזמנה #${ord.id} סומנה כנמסר ללא תשלום`);
+                    } finally {
+                      setDeliverBusy(false);
+                    }
+                  }}
+                  className="w-full py-2.5 rounded-2xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-extrabold text-xs"
+                >
+                  נמסר ללא תשלום (נשאר ב&quot;לגבייה&quot;)
+                </button>
+                <button
+                  type="button"
+                  disabled={deliverBusy}
+                  onClick={() => setUnpaidDeliverModalOrder(null)}
+                  className="w-full py-2 rounded-2xl bg-[#FAF6F0] hover:bg-stone-200 border border-[#E8D5BE] text-slate-700 font-bold text-xs"
+                >
+                  ביטול
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       <QuickPaymentSheet
         order={payOrder}
@@ -3039,11 +3290,18 @@ export function CustomerOrdersPage() {
             >
               <div className="flex items-center justify-between gap-2">
                 <h3 className="font-serif text-lg font-extrabold text-slate-900">
-                  ביטול הזמנה #{confirmTableDeleteOrder.id}
+                  {cancelModalStage === 'cancel_reasons'
+                    ? `ביטול הזמנה #${confirmTableDeleteOrder.id}`
+                    : cancelModalStage === 'delete_options'
+                    ? `מחיקת הזמנה #${confirmTableDeleteOrder.id}`
+                    : `הזמנה #${confirmTableDeleteOrder.id}`}
                 </h3>
                 <button
                   type="button"
-                  onClick={() => setConfirmTableDeleteOrder(null)}
+                  onClick={() => {
+                    setConfirmTableDeleteOrder(null);
+                    setCancelModalStage('menu');
+                  }}
                   className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700"
                 >
                   <X className="w-4 h-4" />
@@ -3051,74 +3309,101 @@ export function CustomerOrdersPage() {
               </div>
               <p className="text-xs text-slate-600 leading-relaxed">
                 הזמנה של <strong>{confirmTableDeleteOrder.recipient_name || 'לקוח'}</strong> (
-                {formatILS(computeEffectiveOrderTotal(confirmTableDeleteOrder))}). ביטול מסמן את ההזמנה כ<strong>בוטלה</strong> ומחריג אותה מחוב, הכנסות ומאפייה תוך שמירת תיעוד.
+                {formatILS(computeEffectiveOrderTotal(confirmTableDeleteOrder))}).
               </p>
 
-              {/* בחירת סיבת ביטול */}
-              {confirmTableDeleteOrder.status !== 'cancelled' &&
-                confirmTableDeleteOrder.status !== 'deleted_by_vendor' && (
-                  <div className="space-y-2.5">
-                    <div className="text-xs font-extrabold text-slate-700">סיבת הביטול:</div>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {(['לבקשת הלקוח', 'נגמר המלאי', 'לא התקבל תשלום', 'טקסט חופשי'] as const).map((r) => (
-                        <button
-                          key={r}
-                          type="button"
-                          onClick={() => setCancelReasonChoice(r)}
-                          className={`py-2 px-2 rounded-xl text-xs font-extrabold border transition-colors ${
-                            cancelReasonChoice === r
-                              ? 'bg-[#1E242B] text-white border-[#1E242B]'
-                              : 'bg-[#FAF6F0] text-slate-700 border-[#E8D5BE]'
-                          }`}
-                        >
-                          {r}
-                        </button>
-                      ))}
-                    </div>
-                    {cancelReasonChoice === 'טקסט חופשי' && (
-                      <input
-                        type="text"
-                        value={cancelReasonFree}
-                        onChange={(e) => setCancelReasonFree(e.target.value)}
-                        placeholder="הזן סיבת ביטול קצרה..."
-                        className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FAF6F0] text-xs"
-                      />
+              {/* שלב 1: 2 כפתורים ברורים בלבד — ביטול הזמנה | מחיקת הזמנה */}
+              {cancelModalStage === 'menu' && (
+                <div className="space-y-2.5 pt-1">
+                  {confirmTableDeleteOrder.status !== 'cancelled' &&
+                    confirmTableDeleteOrder.status !== 'deleted_by_vendor' && (
+                      <button
+                        type="button"
+                        onClick={() => setCancelModalStage('cancel_reasons')}
+                        className="w-full py-3 rounded-2xl bg-amber-600 hover:bg-amber-700 text-white font-black text-sm shadow-sm"
+                      >
+                        ביטול הזמנה
+                      </button>
                     )}
+                  <button
+                    type="button"
+                    onClick={() => setCancelModalStage('delete_options')}
+                    className="w-full py-3 rounded-2xl bg-red-600 hover:bg-red-700 text-white font-black text-sm shadow-sm"
+                  >
+                    מחיקת הזמנה
+                  </button>
+                </div>
+              )}
 
-                    {/* תנועת pending מקושרת */}
-                    {pendingTxs.length > 0 && (
-                      <label className="flex items-start gap-2 p-2.5 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-950 cursor-pointer">
+              {/* תת-מסך 1: בחירת סיבת ביטול + אישור (נשמר וגלוי ללקוח כ"מבוטלת") */}
+              {cancelModalStage === 'cancel_reasons' && (
+                <div className="space-y-2.5">
+                  <div className="text-xs font-extrabold text-slate-700">בחר סיבת ביטול:</div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(['לבקשת הלקוח', 'נגמר המלאי', 'לא התקבל תשלום', 'טקסט חופשי'] as const).map((r) => (
+                      <button
+                        key={r}
+                        type="button"
+                        onClick={() => setCancelReasonChoice(r)}
+                        className={`py-2 px-2 rounded-xl text-xs font-extrabold border transition-colors ${
+                          cancelReasonChoice === r
+                            ? 'bg-[#1E242B] text-white border-[#1E242B]'
+                            : 'bg-[#FAF6F0] text-slate-700 border-[#E8D5BE]'
+                        }`}
+                      >
+                        {r}
+                      </button>
+                    ))}
+                  </div>
+                  {cancelReasonChoice === 'טקסט חופשי' && (
+                    <input
+                      type="text"
+                      value={cancelReasonFree}
+                      onChange={(e) => setCancelReasonFree(e.target.value)}
+                      placeholder="הזן סיבת ביטול קצרה..."
+                      className="w-full px-3 py-2 rounded-xl border border-[#E8D5BE] bg-[#FAF6F0] text-xs"
+                    />
+                  )}
+
+                  {pendingTxs.length > 0 && (
+                    <label className="flex items-start gap-2 p-2.5 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-950 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={cancelRejectPending}
+                        onChange={(e) => setCancelRejectPending(e.target.checked)}
+                        className="mt-0.5 accent-sky-600"
+                      />
+                      <span>
+                        <strong>דחה גם את דיווח התשלום הממתין ({formatILS(pendingTxs[0].amount)})</strong>
+                      </span>
+                    </label>
+                  )}
+
+                  {approvedSum > 0 && (
+                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 space-y-2 text-xs text-amber-950">
+                      <div className="font-extrabold">
+                        ⚠️ קיים תשלום מאושר בסך {formatILS(approvedSum)} (ברירת מחדל: יישמר כיתרת זכות ללקוח בכרטסת).
+                      </div>
+                      <label className="flex items-start gap-2 cursor-pointer font-bold">
                         <input
                           type="checkbox"
-                          checked={cancelRejectPending}
-                          onChange={(e) => setCancelRejectPending(e.target.checked)}
-                          className="mt-0.5 accent-sky-600"
+                          checked={cancelDeleteApprovedPayment}
+                          onChange={(e) => setCancelDeleteApprovedPayment(e.target.checked)}
+                          className="mt-0.5 accent-red-600"
                         />
-                        <span>
-                          <strong>דחה גם את דיווח התשלום הממתין ({formatILS(pendingTxs[0].amount)})</strong> עם tombstone
-                        </span>
+                        <span>מחק גם את התשלום המאושר מהכרטסת</span>
                       </label>
-                    )}
+                    </div>
+                  )}
 
-                    {/* תנועה מאושרת מקושרת — ברירת מחדל להשאיר כזכות לקוח; צ'קבוקס לא מסומן למחיקת תשלום */}
-                    {approvedSum > 0 && (
-                      <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 space-y-2 text-xs text-amber-950">
-                        <div className="font-extrabold">
-                          ⚠️ להזמנה זו קיים תשלום מאושר בסך {formatILS(approvedSum)} (ברירת מחדל: יישמר כיתרת זכות ללקוח בכרטסת).
-                        </div>
-                        <label className="flex items-start gap-2 cursor-pointer font-bold">
-                          <input
-                            type="checkbox"
-                            checked={cancelDeleteApprovedPayment}
-                            onChange={(e) => setCancelDeleteApprovedPayment(e.target.checked)}
-                            className="mt-0.5 accent-red-600"
-                          />
-                          <span>מחק גם את התשלום המאושר מהכרטסת (אל תשאיר כיתרת זכות)</span>
-                        </label>
-                      </div>
-                    )}
-
-                    {/* פעולה 1: ביטול לבקשת לקוח (הלקוח רואה "מבוטלת") */}
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setCancelModalStage('menu')}
+                      className="py-2.5 rounded-2xl bg-[#FAF6F0] border border-[#E8D5BE] text-slate-700 font-extrabold text-xs"
+                    >
+                      חזור
+                    </button>
                     <button
                       type="button"
                       onClick={async () => {
@@ -3136,6 +3421,7 @@ export function CustomerOrdersPage() {
                             }),
                           });
                           setConfirmTableDeleteOrder(null);
+                          setCancelModalStage('menu');
                           setCancelDeleteApprovedPayment(false);
                           void loadData(true);
                           showToast(`הזמנה #${confirmTableDeleteOrder.id} בוטלה (${effectiveReason})`);
@@ -3143,23 +3429,44 @@ export function CustomerOrdersPage() {
                           setDeletingOrder(false);
                         }
                       }}
-                      className="w-full py-2.5 rounded-2xl bg-amber-600 hover:bg-amber-700 text-white font-black text-xs shadow-sm"
+                      className="py-2.5 rounded-2xl bg-amber-600 hover:bg-amber-700 text-white font-black text-xs shadow-sm"
                     >
-                      1. בטל הזמנה (לבקשת לקוח — נשמר כ&quot;מבוטלת&quot;)
+                      בטל הזמנה
                     </button>
+                  </div>
+                </div>
+              )}
 
-                    {/* פעולה 2: מחיקת הזמנה מערכת (מוסתרת מהלקוח, עוברת ל"הזמנות שנמחקו") */}
+              {/* תת-מסך 2: בחירה בין מחיקה מהמערכת לבין מחיקה לצמיתות */}
+              {cancelModalStage === 'delete_options' && (
+                <div className="space-y-3">
+                  {approvedSum > 0 && (
+                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 space-y-2 text-xs text-amber-950">
+                      <div className="font-extrabold">
+                        ⚠️ קיים תשלום מאושר בסך {formatILS(approvedSum)} (ברירת מחדל: יישמר כיתרת זכות ללקוח).
+                      </div>
+                      <label className="flex items-start gap-2 cursor-pointer font-bold">
+                        <input
+                          type="checkbox"
+                          checked={cancelDeleteApprovedPayment}
+                          onChange={(e) => setCancelDeleteApprovedPayment(e.target.checked)}
+                          className="mt-0.5 accent-red-600"
+                        />
+                        <span>מחק גם את התשלום המאושר מהכרטסת</span>
+                      </label>
+                    </div>
+                  )}
+
+                  {/* (א) מחיקה מהמערכת */}
+                  <div className="p-3 rounded-2xl bg-orange-50 border border-orange-200 space-y-2 text-xs">
+                    <div className="font-black text-orange-950">מחיקה מהמערכת</div>
+                    <p className="text-[11px] text-orange-900 font-semibold leading-relaxed">
+                      מוסתרת לחלוטין מהלקוח, עוברת ל&quot;הזמנות שנמחקו&quot;, מסירה חיוב ומחזירה מלאי.
+                    </p>
                     <button
                       type="button"
                       onClick={async () => {
                         if (deletingOrder) return;
-                        if (
-                          !window.confirm(
-                            `למחוק מהמערכת את הזמנה #${confirmTableDeleteOrder.id}? ההזמנה תוסתר מהלקוח ותעבור ל"הזמנות שנמחקו".`
-                          )
-                        ) {
-                          return;
-                        }
                         setDeletingOrder(true);
                         try {
                           await apiFetch(`/api/orders/${confirmTableDeleteOrder.id}/cancel`, {
@@ -3176,6 +3483,7 @@ export function CustomerOrdersPage() {
                             }),
                           });
                           setConfirmTableDeleteOrder(null);
+                          setCancelModalStage('menu');
                           setCancelDeleteApprovedPayment(false);
                           void loadData(true);
                           showToast(`הזמנה #${confirmTableDeleteOrder.id} הועברה ל"הזמנות שנמחקו"`);
@@ -3183,45 +3491,33 @@ export function CustomerOrdersPage() {
                           setDeletingOrder(false);
                         }
                       }}
-                      className="w-full py-2.5 rounded-2xl bg-orange-700 hover:bg-orange-800 text-white font-black text-xs shadow-sm"
+                      className="w-full py-2.5 rounded-xl bg-orange-700 hover:bg-orange-800 text-white font-black text-xs"
                     >
-                      2. מחק הזמנה (מחיקת מערכת — מוסתר מהלקוח)
+                      מחק מהמערכת
                     </button>
                   </div>
-                )}
 
-              {/* פעולה 3: מחיקת הזמנה מערכת לצמיתות (אזהרה חמורה כפולה — בלתי הפיך) */}
-              <div className="pt-2 border-t border-[#F1E6D8] space-y-2">
-                <button
-                  type="button"
-                  onClick={() => setShowDangerDeleteZone((v) => !v)}
-                  className="w-full text-right text-[11px] font-extrabold text-red-700 hover:underline flex items-center justify-between"
-                >
-                  <span>3. ⚠️ מחיקת הזמנה מערכת לצמיתות (פעולה בלתי הפיכה)</span>
-                  <span>{showDangerDeleteZone ? '▲' : '▼'}</span>
-                </button>
-                {showDangerDeleteZone && (
-                  <div className="p-3 rounded-2xl bg-red-50 border border-red-200 space-y-2 text-xs">
-                    <div className="p-2 rounded-xl bg-red-100 border border-red-300 text-red-900 font-black">
-                      🚨 אזהרה חמורה: מחיקה לצמיתות מסירה את ההזמנה גם מההיסטוריה וגם מ&quot;הזמנות שנמחקו&quot; ללא יכולת שחזור!
-                      {approvedSum > 0 ? ` (קיים תשלום מאושר בסך ${formatILS(approvedSum)})` : ''}
-                    </div>
+                  {/* (ב) מחיקה לצמיתות */}
+                  <div className="p-3 rounded-2xl bg-red-50 border-2 border-red-300 space-y-2 text-xs">
+                    <div className="font-black text-red-950">🚨 מחיקה לצמיתות (פעולה בלתי הפיכה)</div>
+                    <p className="text-[11px] text-red-900 font-bold leading-relaxed">
+                      נמחקת לגמרי גם מההיסטוריה וגם מ&quot;הזמנות שנמחקו&quot; ללא יכולת שחזור!
+                    </p>
                     <button
                       type="button"
                       onClick={async () => {
                         if (deletingOrder) return;
                         if (
                           !window.confirm(
-                            `אישור ראשון: למחוק לצמיתות את הזמנה #${confirmTableDeleteOrder.id}? הפעולה בלתי הפיכה.`
+                            `אזהרה חמורה: למחוק לצמיתות את הזמנה #${confirmTableDeleteOrder.id}? הפעולה בלתי הפיכה!`
                           )
                         ) {
                           return;
                         }
                         if (
+                          approvedSum > 0 &&
                           !window.confirm(
-                            approvedSum > 0
-                              ? `אישור שני (סופי): קיים תשלום מאושר בסך ${formatILS(approvedSum)}! למחוק לצמיתות בכל זאת?`
-                              : `אישור שני (סופי): לא ניתן יהיה לשחזר את הזמנה #${confirmTableDeleteOrder.id}. להמשיך?`
+                            `אישור שני: קיים תשלום מאושר בסך ${formatILS(approvedSum)}! למחוק לצמיתות בכל זאת?`
                           )
                         ) {
                           return;
@@ -3230,18 +3526,27 @@ export function CustomerOrdersPage() {
                         try {
                           await handlePermanentDelete(confirmTableDeleteOrder.id, confirmTableDeleteOrder);
                           setConfirmTableDeleteOrder(null);
+                          setCancelModalStage('menu');
                           setCancelDeleteApprovedPayment(false);
                         } finally {
                           setDeletingOrder(false);
                         }
                       }}
-                      className="w-full py-2.5 rounded-xl bg-red-800 hover:bg-red-900 text-white font-extrabold text-xs"
+                      className="w-full py-2.5 rounded-xl bg-red-800 hover:bg-red-900 text-white font-black text-xs"
                     >
                       מחק לצמיתות
                     </button>
                   </div>
-                )}
-              </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setCancelModalStage('menu')}
+                    className="w-full py-2 rounded-xl bg-[#FAF6F0] border border-[#E8D5BE] text-slate-700 font-extrabold text-xs"
+                  >
+                    חזור
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         );

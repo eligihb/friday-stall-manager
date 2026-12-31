@@ -178,20 +178,15 @@ export function deriveOrderPaymentSummary(
 
   // 3. ממתין לאישור מוכר (דיווח/אסמכתא ממתינה או לחיצה על ביט)
   if (pendingDeclared > 0.005 || Boolean(bitClickedAt)) {
-    const hasReceipt =
-      pendingSubmissions.some((s) => Boolean(s.receiptUrlOrData)) ||
-      pendingTxs.some((t) => Boolean(t.payment_proof_image)) ||
-      Boolean(order.payment_proof_image);
-    const suffix = bitClickedAt
-      ? 'סומן ביט ✓'
-      : hasReceipt
-      ? 'הועלתה אסמכתא'
+    const isBitMethod = Boolean(bitClickedAt) || primaryMethod === 'bit';
+    const label = isBitMethod
+      ? 'שולם בביט, ממתין לאישור מוכר'
       : methodHeb && primaryMethod !== 'pay_at_stall'
-      ? methodHeb
-      : '';
+      ? `שולם ב${methodHeb}, ממתין לאישור מוכר`
+      : 'ממתין לאישור מוכר';
     return {
       badge: 'pending_approval',
-      label: suffix ? `ממתין לאישור מוכר · ${suffix}` : 'ממתין לאישור מוכר',
+      label,
       orderTotal,
       approvedPaid: 0,
       pendingDeclared,

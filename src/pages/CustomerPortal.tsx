@@ -58,6 +58,7 @@ import {
   type OrderDraft,
 } from '../lib/guestSession';
 import { canCustomerSelfCancel } from '../lib/orderCutoff';
+import { isAtOrAfterFridayMidnightIsrael } from '../lib/israelDate';
 import { buildWhatsAppShareUrl } from '../lib/whatsappFormat';
 import { BottomSheet } from '../components/BottomSheet';
 import { PaymentProofUpload, PaymentProofViewerButton } from '../components/PaymentProofUpload';
@@ -1352,7 +1353,9 @@ export function CustomerPortal({
                             הזמנה {formatOrderCode(o.id)}
                           </span>
                           {!isInactive && o.status !== 'delivered' && !isCancelPending && (() => {
-                            const canSelfCancelNow = canCustomerSelfCancel(o.friday_date);
+                            const canSelfCancelNow =
+                              canCustomerSelfCancel(o.friday_date) &&
+                              !isAtOrAfterFridayMidnightIsrael(o.friday_date);
                             return (
                               <div className="inline-flex items-center gap-1 shrink-0">
                                 <button
@@ -1365,22 +1368,17 @@ export function CustomerPortal({
                                     setUnifiedDuplicateOrder(null);
                                     setUnifiedOrderOpen(true);
                                   }}
-                                  className="min-w-[34px] min-h-[34px] rounded-xl bg-[#FAF6F0] hover:bg-amber-50 border border-[#E8D5BE] text-slate-700 inline-flex items-center justify-center"
+                                  className="w-7 h-7 rounded-lg bg-transparent hover:bg-stone-100 border border-stone-200/80 text-slate-400 hover:text-slate-600 inline-flex items-center justify-center transition-colors"
                                 >
-                                  <Pencil className="w-3.5 h-3.5" />
+                                  <Pencil className="w-3 h-3" />
                                 </button>
+                                {canSelfCancelNow && (
                                 <button
                                   type="button"
                                   aria-label="ביטול / מחיקת הזמנה"
-                                  aria-disabled={!canSelfCancelNow}
-                                  disabled={!canSelfCancelNow || cancellingOrderId === o.id}
-                                  title={
-                                    canSelfCancelNow
-                                      ? 'ביטול / מחיקת הזמנה'
-                                      : 'לא ניתן למחוק לאחר חמישי 23:59'
-                                  }
+                                  disabled={cancellingOrderId === o.id}
+                                  title="ביטול / מחיקת הזמנה"
                                   onClick={async () => {
-                                    if (!canSelfCancelNow) return;
                                     if (!window.confirm(`לבקש ביטול עבור הזמנה ${formatOrderCode(o.id)}?`)) return;
                                     setCancellingOrderId(o.id);
                                     try {
@@ -1413,14 +1411,11 @@ export function CustomerPortal({
                                       setCancellingOrderId(null);
                                     }
                                   }}
-                                  className={`min-w-[34px] min-h-[34px] rounded-xl border inline-flex items-center justify-center transition-colors ${
-                                    canSelfCancelNow
-                                      ? 'bg-red-50 hover:bg-red-100 border-red-200 text-red-700'
-                                      : 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed opacity-70'
-                                  }`}
+                                  className="w-7 h-7 rounded-lg bg-transparent hover:bg-red-50 border border-stone-200/80 text-slate-400 hover:text-red-600 inline-flex items-center justify-center transition-colors"
                                 >
-                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <Trash2 className="w-3 h-3" />
                                 </button>
+                                )}
                               </div>
                             );
                           })()}

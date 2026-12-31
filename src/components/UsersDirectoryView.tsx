@@ -810,24 +810,21 @@ export function UsersDirectoryView({ showHeader = false, defaultTab = 'all' }: U
       return;
     }
     setBulkDeletingUsers(true);
-    let deletedCount = 0;
-    let skippedCount = 0;
     try {
-      for (const u of targets) {
-        try {
-          await apiFetch(`/api/users/${u.id}`, { method: 'DELETE' });
-          deletedCount += 1;
-        } catch {
-          skippedCount += 1;
+      const res = await apiFetch<{ ok: boolean; deletedCount: number; skippedCount: number }>(
+        '/api/users/batch-delete',
+        {
+          method: 'POST',
+          body: JSON.stringify({ ids: targets.map((u) => u.id) }),
         }
-      }
+      );
       setSelectedUserIds([]);
       setBulkDeleteUsersOpen(false);
-      await loadData();
+      void loadData();
       showToast(
-        skippedCount > 0
-          ? `✓ נמחקו ${deletedCount} לקוחות (${skippedCount} דולגו)`
-          : `✓ נמחקו ${deletedCount} לקוחות`
+        res.skippedCount > 0
+          ? `✓ נמחקו ${res.deletedCount} לקוחות (${res.skippedCount} דולגו)`
+          : `✓ נמחקו ${res.deletedCount} לקוחות`
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה במחיקה מרוכזת');
