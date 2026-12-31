@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Banknote,
@@ -126,6 +126,8 @@ export function CustomerPortal({
   const { user, impersonatedUser, refreshUser, logout } = useAuth();
   // כשמועבר guestSession (קישור הלקוחות #/menu), הפורטל פועל תמיד כאורח לפי guestSession.customerId — גם אם המנהל מחובר באותו דפדפן!
   const isGuestMode = Boolean(guestSession && guestSession.customerId > 0);
+  const guestCustomerId = isGuestMode && guestSession ? guestSession.customerId : 0;
+  const authUserId = !isGuestMode && user ? user.id : 0;
   const [directoryCustomer, setDirectoryCustomer] = useState<{
     id: number;
     customerNumber?: number;
@@ -134,9 +136,9 @@ export function CustomerPortal({
     notes?: string;
   } | null>(null);
   const effectiveUser = useMemo<User | null>(() => {
-    if (isGuestMode && guestSession && guestSession.customerId > 0) {
+    if (isGuestMode && guestCustomerId > 0) {
       return {
-        id: guestSession.customerId,
+        id: guestCustomerId,
         customerNumber: directoryCustomer?.customerNumber,
         name: directoryCustomer?.name || '',
         phone: directoryCustomer?.phone || '',
@@ -148,7 +150,7 @@ export function CustomerPortal({
     }
     if (user) return user;
     return null;
-  }, [isGuestMode, user, guestSession, directoryCustomer]);
+  }, [isGuestMode, guestCustomerId, user, directoryCustomer]);
   const upcomingFriday = useMemo(() => getNextFridayISO(), []);
   const fridayOptions = useMemo(() => getUpcomingFridays(5), []);
   const storefrontCfg = useMemo(() => loadStorefrontConfig(), []);
@@ -250,11 +252,16 @@ export function CustomerPortal({
     window.setTimeout(() => setToastMsg((prev) => (prev === msg ? '' : prev)), 3000);
   }, []);
 
+  const loadDataInFlightRef = useRef(false);
+
   const loadData = useCallback(async () => {
-    if (!effectiveUser) return;
+    if (!isGuestMode && authUserId <= 0) return;
+    if (isGuestMode && guestCustomerId <= 0) return;
+    if (loadDataInFlightRef.current) return;
+    loadDataInFlightRef.current = true;
     setLoading(true);
     try {
-      if (isGuestMode && guestSession) {
+      if (isGuestMode && guestCustomerId > 0) {
         const [pubRes, histRes] = await Promise.all([
           apiFetch<{
             products?: Product[];
@@ -270,20 +277,30 @@ export function CustomerPortal({
             } | null;
             orders?: Order[];
             transactions?: Transaction[];
-          }>(`/api/public/customer-history?customer_id=${encodeURIComponent(String(guestSession.customerId))}`),
+          }>(`/api/public/customer-history?customer_id=${encodeURIComponent(String(guestCustomerId))}`),
         ]);
         setProducts(pubRes.products || []);
         setOrders(histRes.orders || []);
         setTransactions(histRes.transactions || []);
         if (pubRes.settings) setBizSettings(pubRes.settings);
         if (histRes.customer) {
-          setDirectoryCustomer(histRes.customer);
-          setProfileName(histRes.customer.name || '');
-          setProfilePhone(histRes.customer.phone || '');
-          setProfileNotes(histRes.customer.notes || '');
+          const nextCust = histRes.customer;
+          setDirectoryCustomer((prev) =>
+            prev &&
+            prev.id === nextCust.id &&
+            prev.customerNumber === nextCust.customerNumber &&
+            prev.name === nextCust.name &&
+            prev.phone === nextCust.phone &&
+            (prev.notes || '') === (nextCust.notes || '')
+              ? prev
+              : nextCust
+          );
+          setProfileName(nextCust.name || '');
+          setProfilePhone(nextCust.phone || '');
+          setProfileNotes(nextCust.notes || '');
         }
-      } else if (user) {
-        const uidQuery = `?user_id=${encodeURIComponent(String(user.id))}`;
+      } else if (authUserId > 0) {
+        const uidQuery = `?user_id=${encodeURIComponent(String(authUserId))}`;
         const [pRes, oRes, txRes, sRes] = await Promise.all([
           apiFetch<{ products: Product[] }>('/api/products'),
           apiFetch<{ orders: Order[] }>(`/api/orders${uidQuery}`),
@@ -300,9 +317,10 @@ export function CustomerPortal({
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'שגיאה בטעינת הנתונים');
     } finally {
+      loadDataInFlightRef.current = false;
       setLoading(false);
     }
-  }, [effectiveUser, isGuestMode, guestSession, user, showToast]);
+  }, [isGuestMode, guestCustomerId, authUserId, showToast]);
 
   useEffect(() => {
     void loadData();

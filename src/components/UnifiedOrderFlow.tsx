@@ -927,6 +927,11 @@ export function UnifiedOrderFlow({
     [currentUser, normalizedRole, mode, initialOrder]
   );
 
+  const hydrateOnOpenRef = useRef(hydrateOnOpen);
+  hydrateOnOpenRef.current = hydrateOnOpen;
+  const loadCatalogRef = useRef(loadCatalog);
+  loadCatalogRef.current = loadCatalog;
+
   useEffect(() => {
     if (!open) {
       wasOpenRef.current = false;
@@ -936,13 +941,13 @@ export function UnifiedOrderFlow({
     const justOpened = !wasOpenRef.current;
     wasOpenRef.current = true;
     if (justOpened) {
-      hydrateOnOpen();
+      hydrateOnOpenRef.current();
       setActiveCategory('pastries');
       setSearchOpen(false);
       setSearchQuery('');
     }
-    void loadCatalog(!justOpened && productsCountRef.current > 0);
-  }, [open, hydrateOnOpen, loadCatalog]);
+    void loadCatalogRef.current(!justOpened && productsCountRef.current > 0);
+  }, [open, mode, initialOrder?.id]);
 
   useEffect(() => {
     if (!open) return;

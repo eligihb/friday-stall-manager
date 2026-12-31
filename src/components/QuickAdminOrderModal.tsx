@@ -18,6 +18,7 @@ import {
   Trash2,
   TrendingUp,
   UserPlus,
+  Users,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatFridayLabel, formatHebrewDate, formatILS, formatShortFriday, getActiveWeekRange } from '../lib/format';
@@ -351,19 +352,74 @@ export function QuickAdminOrderModal({
   const activeTier = tierForOrder(orderType, customerPriceTier);
 
   const [pullingPrev, setPullingPrev] = useState(false);
+  const [directoryPickerOpen, setDirectoryPickerOpen] = useState(false);
+  const [directorySearch, setDirectorySearch] = useState('');
+  const [directoryTab, setDirectoryTab] = useState<'all' | 'customers' | 'suppliers'>('all');
+
+  const directoryPickerList = useMemo(() => {
+    const base = users.filter((u) => {
+      if (u.role === 'admin') return false;
+      if (directoryTab === 'customers') return u.role !== 'supplier';
+      if (directoryTab === 'suppliers') return u.role === 'supplier';
+      return true;
+    });
+    const q = directorySearch.trim();
+    const filtered = q ? filterUsersByNameOrPhone(q, base) : base;
+    return [...filtered].sort((a, b) => a.name.localeCompare(b.name, 'he'));
+  }, [users, directoryTab, directorySearch]);
+
+  const applySelectedDirectoryUser = (u: User) => {
+    setSelectedUser(u);
+    setExplicitNewCustomer(false);
+    if (prevPayerIdRef.current !== u.id) {
+      prevPayerIdRef.current = u.id;
+      if (!pricingTouchedRef.current) {
+        setPricingMode(u.default_pricing_mode || 'regular');
+      }
+    }
+    if (u.role === 'supplier' && orderType === 'customer') {
+      setOrderType('supplier');
+    } else if (u.role !== 'supplier' && orderType === 'supplier') {
+      setOrderType('customer');
+    }
+    setCustomerInput(u.name);
+    setPhoneInput(u.phone || '');
+    setIsPhoneFromSelectedCustomer(Boolean(u.phone));
+    setDiscountPercent(String(u.discount_percent ?? 0));
+    setFixedDiscount(String(u.fixed_discount ?? 0));
+    setShowSuggestions(false);
+    setDirectoryPickerOpen(false);
+  };
+
   /** משיכת פריטי ההזמנה האחרונה (שלא נמחקה/בוטלה) של הלקוח הנבחר */
   const handlePullPreviousOrder = async () => {
     if (!selectedUser) return;
     setPullingPrev(true);
     setError('');
     try {
-      const res = await apiFetch<{ orders: Order[] }>(`/api/orders?user_id=${selectedUser.id}`);
-      const prev = (res.orders || []).find(
-        (o) =>
-          o.status !== 'cancelled' &&
-          o.status !== 'deleted_by_vendor' &&
-          (o.items || []).length > 0
-      );
+      const res = await apiFetch<{ orders: Order[] }>('/api/orders');
+      const normName = selectedUser.name.trim().replace(/\s+/g, ' ').toLowerCase();
+      const matching = (res.orders || [])
+        .filter((o) => {
+          if (
+            o.status === 'cancelled' ||
+            o.status === 'deleted_by_vendor' ||
+            o.visibility === 'hidden_system_deleted'
+          ) {
+            return false;
+          }
+          if (!Array.isArray(o.items) || o.items.length === 0) return false;
+          if (Number(o.user_id) === Number(selectedUser.id)) return true;
+          if (Number(o.payer_id) === Number(selectedUser.id)) return true;
+          const recName = String(o.recipient_name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+          return Boolean(normName && recName === normName);
+        })
+        .sort((a, b) => {
+          const dCmp = String(b.friday_date || '').localeCompare(String(a.friday_date || ''));
+          if (dCmp !== 0) return dCmp;
+          return Number(b.id || 0) - Number(a.id || 0);
+        });
+      const prev = matching[0];
       if (!prev) {
         setError('לא נמצאה הזמנה קודמת ללקוח זה');
         return;
@@ -371,18 +427,36 @@ export function QuickAdminOrderModal({
       const qMap: Record<number, number> = {};
       const ovMap: Record<number, string> = {};
       for (const it of prev.items || []) {
-        if (!products.some((p) => p.id === it.product_id)) continue;
-        qMap[it.product_id] = (qMap[it.product_id] || 0) + it.quantity;
+        const matchedProd =
+          products.find((p) => Number(p.id) === Number(it.product_id)) ||
+          products.find(
+            (p) =>
+              p.name.trim().toLowerCase() === String(it.product_name || '').trim().toLowerCase()
+          );
+        if (!matchedProd) continue;
+        const qty = Number(it.quantity) || 0;
+        if (qty <= 0) continue;
+        qMap[matchedProd.id] = (qMap[matchedProd.id] || 0) + qty;
         if (
           it.list_price_snapshot !== undefined &&
           Math.abs(it.unit_price_snapshot - it.list_price_snapshot) > 0.005
         ) {
-          ovMap[it.product_id] = String(it.unit_price_snapshot);
+          ovMap[matchedProd.id] = String(it.unit_price_snapshot);
         }
+      }
+      const pulledCount = Object.keys(qMap).length;
+      if (pulledCount === 0) {
+        setError('לא נמצאו מוצרים פעילים מתאימים בהזמנה הקודמת');
+        return;
       }
       setQuantities(qMap);
       setItemPriceOverrides(ovMap);
-      setSavedToast(`✓ נמשכו ${Object.keys(qMap).length} פריטים מהזמנה #${prev.id} (${formatFridayLabel(prev.friday_date)})`);
+      const totalPulledUnits = Object.values(qMap).reduce((s, n) => s + n, 0);
+      const msg = `✓ נמשכו ${totalPulledUnits} פריטים מהזמנה #${prev.id} (${formatFridayLabel(prev.friday_date)})`;
+      setSavedToast(msg);
+      window.setTimeout(() => {
+        setSavedToast((cur) => (cur === msg ? '' : cur));
+      }, 4000);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'שגיאה במשיכת ההזמנה הקודמת');
     } finally {
@@ -1351,15 +1425,29 @@ export function QuickAdminOrderModal({
                 <label className="block text-xs font-bold text-slate-700">
                   שם לקוח / חיפוש מהיר *
                 </label>
-                {selectedUser ? (
-                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-900 text-[10px] font-extrabold">
-                    לקוח קיים
-                  </span>
-                ) : explicitNewCustomer && customerInput.trim() ? (
-                  <span className="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-950 text-[10px] font-extrabold">
-                    לקוח חדש
-                  </span>
-                ) : null}
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDirectorySearch('');
+                      setDirectoryTab(orderType === 'supplier' ? 'suppliers' : 'all');
+                      setDirectoryPickerOpen(true);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-[#172554] hover:bg-[#1E3A8A] text-white text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap shadow-xs transition-colors"
+                  >
+                    <Users className="w-3 h-3 shrink-0" />
+                    <span>בחר מאלפון</span>
+                  </button>
+                  {selectedUser ? (
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-900 text-[10px] font-extrabold">
+                      לקוח קיים
+                    </span>
+                  ) : explicitNewCustomer && customerInput.trim() ? (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-950 text-[10px] font-extrabold">
+                      לקוח חדש
+                    </span>
+                  ) : null}
+                </div>
               </div>
               <div className="relative">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1411,8 +1499,13 @@ export function QuickAdminOrderModal({
               </div>
 
               {selectedUser && (
-                <div className="mt-1 flex items-center justify-between px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800">
-                  <span className="truncate">לקוח קיים: {selectedUser.name}</span>
+                <div className="mt-1 flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800">
+                  <span className="truncate">
+                    {selectedUser.role === 'supplier' ? 'ספק' : 'לקוח'} קיים: {selectedUser.name}
+                    {Math.abs(Number(selectedUser.balance || 0)) > 0.005
+                      ? ` · יתרה ${formatCompactILS(Number(selectedUser.balance || 0))}`
+                      : ''}
+                  </span>
                   <button
                     type="button"
                     onClick={() => {
@@ -1433,14 +1526,17 @@ export function QuickAdminOrderModal({
               )}
 
               {selectedUser && !editOrder && (
-                <button
-                  type="button"
-                  disabled={pullingPrev}
-                  onClick={() => void handlePullPreviousOrder()}
-                  className="mt-1 w-full px-2.5 py-1.5 rounded-lg bg-sky-50 border border-sky-200 text-[11px] font-extrabold text-sky-800 hover:bg-sky-100 disabled:opacity-60"
-                >
-                  {pullingPrev ? 'מושך נתונים...' : 'האם למשוך נתונים מההזמנה הקודמת?'}
-                </button>
+                <div className="mt-1.5 flex justify-center">
+                  <button
+                    type="button"
+                    disabled={pullingPrev}
+                    onClick={() => void handlePullPreviousOrder()}
+                    className="mx-auto w-fit px-4 py-1.5 rounded-full bg-sky-50 border border-sky-200 text-xs font-extrabold text-sky-800 hover:bg-sky-100 disabled:opacity-60 inline-flex items-center justify-center gap-1.5 transition-colors shadow-xs"
+                  >
+                    <History className="w-3.5 h-3.5 shrink-0" />
+                    <span>{pullingPrev ? 'מושך נתונים...' : 'האם למשוך נתונים מההזמנה הקודמת?'}</span>
+                  </button>
+                </div>
               )}
 
               {showSuggestions && (customerInput.trim().length > 0 || suggestions.length > 0) && (
@@ -1783,6 +1879,145 @@ export function QuickAdminOrderModal({
           )}
         </div>
       </div>
+
+      {directoryPickerOpen && (
+        <div
+          className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-[1px] flex items-center justify-center p-2 sm:p-4"
+          onClick={() => setDirectoryPickerOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg max-h-[85dvh] bg-[#FAF6F0] rounded-3xl border border-[#E8D5BE] shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 bg-[#172554] text-white flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <Users className="w-4 h-4 text-amber-300 shrink-0" />
+                <h3 className="text-sm font-black truncate">אלפון לקוחות וספקים</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDirectoryPickerOpen(false)}
+                aria-label="סגור אלפון"
+                className="w-8 h-8 rounded-xl bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 bg-white border-b border-[#E8D5BE] space-y-2 shrink-0">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  autoFocus
+                  value={directorySearch}
+                  onChange={(e) => setDirectorySearch(e.target.value)}
+                  placeholder="חיפוש לפי שם או טלפון..."
+                  className="w-full pr-9 pl-8 py-2 rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] focus:bg-white text-sm font-bold focus:border-[#C85A17] focus:outline-none"
+                />
+                {directorySearch && (
+                  <button
+                    type="button"
+                    onClick={() => setDirectorySearch('')}
+                    className="w-6 h-6 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center absolute left-2 top-1/2 -translate-y-1/2"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-3 gap-1.5">
+                {([
+                  ['all', `הכל (${users.filter((u) => u.role !== 'admin').length})`],
+                  ['customers', `לקוחות (${users.filter((u) => u.role !== 'admin' && u.role !== 'supplier').length})`],
+                  ['suppliers', `ספקים (${users.filter((u) => u.role === 'supplier').length})`],
+                ] as const).map(([tabKey, label]) => (
+                  <button
+                    key={tabKey}
+                    type="button"
+                    onClick={() => setDirectoryTab(tabKey)}
+                    className={`py-1.5 px-2 rounded-xl text-xs font-extrabold transition-colors ${
+                      directoryTab === tabKey
+                        ? 'bg-[#C85A17] text-white shadow-xs'
+                        : 'bg-[#FAF6F0] text-slate-700 border border-[#E8D5BE] hover:bg-amber-50'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-1.5">
+              {directoryPickerList.length === 0 ? (
+                <div className="py-10 text-center text-xs font-bold text-slate-400">
+                  לא נמצאו אנשי קשר תואמים באלפון
+                </div>
+              ) : (
+                directoryPickerList.map((u) => {
+                  const bal = Number(u.balance || 0);
+                  const isSelected = selectedUser?.id === u.id;
+                  return (
+                    <button
+                      key={u.id}
+                      type="button"
+                      onClick={() => applySelectedDirectoryUser(u)}
+                      className={`w-full text-right p-2.5 rounded-2xl border transition-colors flex items-center justify-between gap-2 ${
+                        isSelected
+                          ? 'bg-emerald-50 border-emerald-400 ring-1 ring-emerald-300'
+                          : 'bg-white border-[#E8D5BE] hover:border-[#C85A17] hover:bg-[#FFF9F2]'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-sm font-black text-slate-900 truncate">{u.name}</span>
+                          {u.customerNumber ? (
+                            <span className="text-[10px] font-black text-slate-400 tabular-nums">
+                              #{u.customerNumber}
+                            </span>
+                          ) : null}
+                          <span
+                            className={`px-1.5 py-0.5 rounded-md text-[10px] font-extrabold ${
+                              u.role === 'supplier'
+                                ? 'bg-indigo-100 text-indigo-800'
+                                : 'bg-amber-100 text-amber-900'
+                            }`}
+                          >
+                            {u.role === 'supplier' ? 'ספק' : 'לקוח'}
+                          </span>
+                        </div>
+                        <div className="text-[11px] font-semibold text-slate-500 mt-0.5 tabular-nums" dir="ltr">
+                          {u.phone || 'ללא טלפון'}
+                        </div>
+                      </div>
+                      <div className="text-left shrink-0">
+                        <div
+                          className={`text-xs font-black tabular-nums ${
+                            bal > 0.005
+                              ? 'text-red-700'
+                              : bal < -0.005
+                              ? 'text-emerald-700'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          {Math.abs(bal) > 0.005
+                            ? bal > 0
+                              ? `חוב ${formatCompactILS(bal)}`
+                              : `זכות ${formatCompactILS(Math.abs(bal))}`
+                            : 'מאוזן'}
+                        </div>
+                        {isSelected && (
+                          <span className="text-[10px] font-extrabold text-emerald-700">✓ נבחר</span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <SensitiveEditConfirmModal
         open={confirmPastEditOpen}
