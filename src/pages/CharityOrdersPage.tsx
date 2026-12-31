@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
+import { getIsraelTodayISO } from '../lib/israelDate';
 import {
   HeartHandshake,
   Plus,
@@ -197,7 +198,7 @@ export function CharityOrdersPage() {
   // חלונית קליטת תשלום חודשי מגוף מסובסד (מקזז עלות סבסוד)
   const [payEntity, setPayEntity] = useState<SubsidizedEntity | null>(null);
   const [payAmount, setPayAmount] = useState('');
-  const [payDate, setPayDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [payDate, setPayDate] = useState(() => getIsraelTodayISO());
   const [payMethod, setPayMethod] = useState<PaymentMethod>('cash');
   const [payNotes, setPayNotes] = useState('');
   const [savingPay, setSavingPay] = useState(false);
@@ -741,7 +742,7 @@ export function CharityOrdersPage() {
   const openPaymentModal = (ent: SubsidizedEntity) => {
     setPayEntity(ent);
     setPayAmount(ent.net_subsidy_gap > 0 ? String(Math.round(ent.net_subsidy_gap)) : '');
-    setPayDate(new Date().toISOString().slice(0, 10));
+    setPayDate(getIsraelTodayISO());
     setPayMethod('cash');
     setPayNotes('');
   };

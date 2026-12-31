@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
+import { getIsraelTodayISO, toIsraelDateISO } from '../lib/israelDate';
 import {
   Plus,
   Trash2,
@@ -106,7 +107,7 @@ const HEBREW_MONTHS = [
 function shiftDays(isoDate: string, days: number): string {
   const d = new Date(`${isoDate}T12:00:00`);
   d.setDate(d.getDate() + days);
-  return d.toISOString().slice(0, 10);
+  return toIsraelDateISO(d);
 }
 
 function getMonthRange(year: number, month1to12: number): { from: string; to: string; ym: string } {
@@ -159,7 +160,7 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
   const [expenseModalMode, setExpenseModalMode] = useState<'weekly' | 'monthly' | null>(null);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [expForm, setExpForm] = useState({
-    date: new Date().toISOString().slice(0, 10),
+    date: getIsraelTodayISO(),
     friday_date: globalFriday || getNextFridayISO(),
     category: EXPENSE_PRESETS[0].label,
     payment_method: 'cash' as PaymentMethod,
@@ -732,7 +733,7 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
     } else {
       setEditingTx(null);
       setExpForm({
-        date: new Date().toISOString().slice(0, 10),
+        date: getIsraelTodayISO(),
         friday_date: globalFriday || getNextFridayISO(),
         category: mode === 'monthly' ? 'שכירות / דמי דוכן' : EXPENSE_PRESETS[0].label,
         payment_method: mode === 'monthly' ? 'transfer' : 'cash',
@@ -860,7 +861,7 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
 
   const exportTransactionsCsv = () => {
     downloadCsv(
-      `דוח-כספים-${new Date().toISOString().slice(0, 10)}.csv`,
+      `דוח-כספים-${getIsraelTodayISO()}.csv`,
       ['תאריך', 'יום שישי', 'סוג', 'קטגוריה', 'אמצעי תשלום', 'סכום (₪)', 'לקוח/ספק', 'הערות'],
       transactions.map((t) => [
         t.date,

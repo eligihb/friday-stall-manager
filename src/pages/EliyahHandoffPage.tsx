@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { getIsraelTodayISO } from '../lib/israelDate';
 import {
   Send,
   Check,
@@ -371,7 +372,7 @@ export function EliyahHandoffPage({ onNavigate }: EliyahHandoffPageProps) {
               compact
               onExportExcel={() =>
                 downloadCsv(
-                  `העברת-לקוחות-לאליה-${new Date().toISOString().slice(0, 10)}.csv`,
+                  `העברת-לקוחות-לאליה-${getIsraelTodayISO()}.csv`,
                   ['שם לקוח', 'טלפון', 'סטטוס', 'תאריך עדכון'],
                   mergedCustomers.map((c) => [
                     c.name || 'ללא שם',

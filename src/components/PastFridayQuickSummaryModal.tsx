@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { getIsraelTodayISO } from '../lib/israelDate';
 import { Calendar, CheckCircle2, Save } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatFridayLabel, formatILS, getFridaysRange } from '../lib/format';
@@ -20,7 +21,7 @@ function round2(n: number): number {
 
 function getDefaultPreviousFriday(): string {
   const list = getFridaysRange(8, 2);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getIsraelTodayISO();
   const past = list.filter((d) => d < today);
   return past[past.length - 1] || list[0] || today;
 }

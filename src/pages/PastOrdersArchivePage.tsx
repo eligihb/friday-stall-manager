@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { getIsraelTodayISO } from '../lib/israelDate';
 import {
   History,
   Search,
@@ -252,7 +253,7 @@ export function PastOrdersArchivePage() {
           <TableExportActions
             onExportExcel={() =>
               downloadCsv(
-                `ארכיון-הזמנות-${new Date().toISOString().slice(0, 10)}.csv`,
+                `ארכיון-הזמנות-${getIsraelTodayISO()}.csv`,
                 ['מספר הזמנה', 'תאריך שישי', 'שם לקוח', 'סוג', 'סטטוס', 'סה״כ לתשלום', 'שולם', 'פריטים'],
                 filteredOrders.map((o) => [
                   o.id,

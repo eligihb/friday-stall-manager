@@ -360,16 +360,35 @@ function mergeRemoteAndLocalMainDb(
       return Number.isFinite(parsed) ? parsed : 0;
     };
 
-    const permanentlyDeletedIds = new Set<string>();
+    const deletedOrderIdSet = new Set<string>();
+    for (const src of [baseDb.deleted_order_ids, secondaryDb.deleted_order_ids]) {
+      if (Array.isArray(src)) {
+        for (const oid of src) if (oid != null && String(oid).trim() !== '') deletedOrderIdSet.add(String(oid));
+      }
+    }
+    const earlyDeletedUidSet = new Set<string>();
+    for (const src of [baseDb.deleted_uids, secondaryDb.deleted_uids]) {
+      if (Array.isArray(src)) {
+        for (const u of src) if (u != null && String(u).trim() !== '') earlyDeletedUidSet.add(String(u).trim());
+      }
+    }
+    const permanentlyDeletedIds = new Set<string>(deletedOrderIdSet);
     for (const src of [baseDb.deleted_order_notices, secondaryDb.deleted_order_notices]) {
       if (Array.isArray(src)) {
         for (const n of src) if (n && n.id != null) permanentlyDeletedIds.add(String(n.id));
       }
     }
 
-    const baseOrders: Array<Record<string, unknown> & { id: number }> = (
+    const baseOrders: Array<Record<string, unknown> & { id: number; uid?: string }> = (
       Array.isArray(baseDb.orders) ? baseDb.orders : []
-    ).filter((o: { id: number }) => !permanentlyDeletedIds.has(String(o.id)));
+    ).filter((o: { id: number; uid?: string }) => {
+      if (permanentlyDeletedIds.has(String(o.id))) return false;
+      if (o.uid && earlyDeletedUidSet.has(String(o.uid))) {
+        permanentlyDeletedIds.add(String(o.id));
+        return false;
+      }
+      return true;
+    });
     const baseOrderIdxById = new Map<string, number>();
     baseOrders.forEach((o, idx) => baseOrderIdxById.set(String(o.id), idx));
 
@@ -401,6 +420,10 @@ function mergeRemoteAndLocalMainDb(
     for (const ord of secOrders) {
       const idStr = String(ord.id);
       if (permanentlyDeletedIds.has(idStr)) continue;
+      if (typeof ord.uid === 'string' && earlyDeletedUidSet.has(ord.uid)) {
+        permanentlyDeletedIds.add(idStr);
+        continue;
+      }
       const existingIdx = baseOrderIdxById.get(idStr);
       if (existingIdx === undefined) {
         baseOrderIdxById.set(idStr, baseOrders.length);
@@ -789,6 +812,9 @@ function mergeRemoteAndLocalMainDb(
       products: baseProducts,
       fixed_expenses: baseFixedExpenses,
       deleted_order_notices: baseNotices,
+      deleted_order_ids: Array.from(permanentlyDeletedIds)
+        .map((x) => Number(x))
+        .filter((n) => Number.isFinite(n) && n > 0),
       deleted_user_ids: mergedDeletedUserIds,
       deleted_transaction_ids: mergedDeletedTxIds,
       deleted_product_ids: mergedDeletedProdIds,
@@ -804,10 +830,15 @@ function mergeRemoteAndLocalMainDb(
         fixed_expenses: Math.max(1, ...baseFixedExpenses.map((f) => Number(f.id) || 0)) + 1,
         orders:
           Math.max(
-            1,
-            ...baseOrders.map((o) => Number(o.id) || 0),
-            ...baseNotices.map((n) => Number(n.id) || 0)
-          ) + 1,
+            Number(baseDb.nextIds?.orders) || 1,
+            Number(secondaryDb.nextIds?.orders) || 1,
+            Math.max(
+              1,
+              ...baseOrders.map((o) => Number(o.id) || 0),
+              ...baseNotices.map((n) => Number(n.id) || 0),
+              ...Array.from(permanentlyDeletedIds).map((id) => Number(id) || 0)
+            ) + 1
+          ),
         order_items: Math.max(1, ...baseItems.map((i) => Number(i.id) || 0)) + 1,
         transactions: Math.max(1, ...baseTx.map((t) => Number(t.id) || 0)) + 1,
       },
@@ -947,7 +978,12 @@ export async function pushLocalStateToCloud(options?: {
   mergeWithRemoteFirst?: boolean;
   force?: boolean;
 }): Promise<boolean> {
-  if (isSyncInProgress && !options?.force) return false;
+  if (isSyncInProgress) {
+    if (options?.force) {
+      pendingPushAfterSync = true;
+    }
+    return false;
+  }
   if (circuitBreakerTripped && !options?.force) return false;
 
   const currentPayload = buildLocalSyncPayload();

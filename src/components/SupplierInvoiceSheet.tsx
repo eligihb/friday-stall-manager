@@ -2,60 +2,87 @@ import React, { useState } from 'react';
 import { Printer, Share2, Mail, Copy, Check, FileText } from 'lucide-react';
 import { formatFridayLabel, formatHebrewDate, formatILS, ORDER_STATUS_LABELS } from '../lib/format';
 import { buildWhatsAppShareUrl } from '../lib/whatsappFormat';
+import { deriveOrderPaymentSummary } from '../lib/orderState';
 import { BottomSheet } from './BottomSheet';
-import type { BusinessSettings, Order, User } from '../types';
+import type { BusinessSettings, Order, Transaction, User } from '../types';
 
 interface SupplierInvoiceSheetProps {
   order: Order | null;
   supplier?: User | null;
   bizSettings?: BusinessSettings;
+  transactions?: Transaction[];
   onClose: () => void;
 }
 
-export function getPaymentVisualState(order: Order): {
-  status: 'unpaid' | 'partial' | 'paid' | 'subsidized';
+export function getPaymentVisualState(
+  order: Order,
+  transactions: Transaction[] = []
+): {
+  status: 'unpaid' | 'partial' | 'paid' | 'subsidized' | 'pending_approval';
   label: string;
   badgeCls: string;
+  approvedPaid: number;
+  balanceDue: number;
 } {
   if (order.order_type === 'charity') {
     return {
       status: 'subsidized',
       label: 'הזמנה מסובסדת',
       badgeCls: 'bg-purple-100 text-purple-900 border-purple-300',
+      approvedPaid: 0,
+      balanceDue: 0,
     };
   }
-  const total = Number(order.total_amount || 0);
-  const paid = Number(order.paid_amount || 0);
-  if (total <= 0 || paid >= total - 0.009) {
+  const derived = deriveOrderPaymentSummary(order, transactions);
+  if (derived.badge === 'paid_full') {
     return {
       status: 'paid',
-      label: 'שולם הכל ✓',
+      label: derived.label,
       badgeCls: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+      approvedPaid: derived.approvedPaid,
+      balanceDue: 0,
     };
   }
-  if (paid > 0.009) {
+  if (derived.badge === 'paid_partial') {
     return {
       status: 'partial',
-      label: 'שולם חלקי',
+      label: derived.label,
       badgeCls: 'bg-amber-100 text-amber-900 border-amber-300',
+      approvedPaid: derived.approvedPaid,
+      balanceDue: derived.balanceDue,
+    };
+  }
+  if (derived.badge === 'pending_approval') {
+    return {
+      status: 'pending_approval',
+      label: derived.label,
+      badgeCls: 'bg-sky-100 text-sky-900 border-sky-300',
+      approvedPaid: 0,
+      balanceDue: derived.balanceDue,
     };
   }
   return {
     status: 'unpaid',
-    label: 'ממתין לתשלום',
-    badgeCls: 'bg-red-100 text-red-800 border-red-300',
+    label: derived.badge === 'pay_at_stall' ? 'לתשלום בדוכן' : 'ממתין לתשלום',
+    badgeCls:
+      derived.badge === 'pay_at_stall'
+        ? 'bg-slate-100 text-slate-700 border-slate-300'
+        : 'bg-red-100 text-red-800 border-red-300',
+    approvedPaid: 0,
+    balanceDue: derived.balanceDue,
   };
 }
 
 export function buildSupplierInvoiceText(
   order: Order,
   supplier?: User | null,
-  bizSettings?: BusinessSettings
+  bizSettings?: BusinessSettings,
+  transactions: Transaction[] = []
 ): string {
   const bizName = bizSettings?.business_name || 'דוכן שישי תימני';
   const itemsSubtotal = order.items.reduce((s, it) => s + it.quantity * it.unit_price_snapshot, 0);
-  const remaining = Math.max(0, order.total_amount - order.paid_amount);
-  const payState = getPaymentVisualState(order);
+  const payState = getPaymentVisualState(order, transactions);
+  const remaining = payState.balanceDue;
 
   const lines: string[] = [
     `🧾 *${bizName} — פירוט חיוב / תעודת משלוח #${order.id}*`,
@@ -105,6 +132,7 @@ export function SupplierInvoiceSheet({
   order,
   supplier,
   bizSettings,
+  transactions = [],
   onClose,
 }: SupplierInvoiceSheetProps) {
   const [copied, setCopied] = useState(false);
@@ -114,10 +142,10 @@ export function SupplierInvoiceSheet({
   const bizName = bizSettings?.business_name || 'דוכן שישי תימני';
   const itemsSubtotal = order.items.reduce((s, it) => s + it.quantity * it.unit_price_snapshot, 0);
   const totalUnits = order.items.reduce((s, it) => s + it.quantity, 0);
-  const remaining = Math.max(0, order.total_amount - order.paid_amount);
-  const payState = getPaymentVisualState(order);
+  const payState = getPaymentVisualState(order, transactions);
+  const remaining = payState.balanceDue;
 
-  const invoiceText = buildSupplierInvoiceText(order, supplier, bizSettings);
+  const invoiceText = buildSupplierInvoiceText(order, supplier, bizSettings, transactions);
   const waUrl = buildWhatsAppShareUrl(invoiceText, supplier?.phone);
   const emailSubject = `${bizName} — פירוט הזמנה #${order.id} (${formatHebrewDate(order.friday_date)})`;
   const mailtoUrl = `mailto:${encodeURIComponent(supplier?.email || '')}?subject=${encodeURIComponent(

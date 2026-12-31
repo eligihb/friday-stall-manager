@@ -311,17 +311,26 @@ function mergeImportedBackupIntoDb(db: LocalDb): boolean {
   };
   const pMap = new Map(db.products.map((p) => [p.id, p]));
 
+  const deletedOrderIds = new Set((db.deleted_order_ids || []).map((id) => Number(id)));
+  const deletedUserIds = new Set((db.deleted_user_ids || []).map((id) => Number(id)));
+  const deletedUids = new Set((db.deleted_uids || []).map((u) => String(u)));
+  const deletedOrderRecipients = new Set((db.deleted_order_notices || []).map((n) => String(n.recipient_name || '').trim().toLowerCase()));
+
   for (const rec of backups) {
     const pl = rec.payload;
+    if (pl.id && deletedOrderIds.has(Number(pl.id))) continue;
+    const normRecName = String(pl.n || '').trim().toLowerCase();
     const phoneTail = normTail(pl.p);
     let cust =
       (phoneTail.length >= 7
-        ? db.users.find((u) => u.role !== 'admin' && normTail(u.phone || '') === phoneTail)
+        ? db.users.find((u) => u.role !== 'admin' && !deletedUserIds.has(Number(u.id)) && (!u.uid || !deletedUids.has(u.uid)) && normTail(u.phone || '') === phoneTail)
         : null) ||
-      db.users.find((u) => u.role !== 'admin' && u.name.trim().toLowerCase() === pl.n.trim().toLowerCase()) ||
+      db.users.find((u) => u.role !== 'admin' && !deletedUserIds.has(Number(u.id)) && (!u.uid || !deletedUids.has(u.uid)) && u.name.trim().toLowerCase() === normRecName) ||
       null;
 
     if (!cust) {
+      if (deletedOrderRecipients.has(normRecName)) continue;
+      if (deletedUserIds.size > 0 && pl.id && !db.orders.some((o) => Number(o.id) === Number(pl.id))) continue;
       const uid = db.nextIds.users++;
       cust = {
         id: uid,
@@ -753,7 +762,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
   }
   // סנכרון מוני nextIds נוספים למניעת התנגשות מזהים
   db.nextIds.users = Math.max(Number(db.nextIds.users) || 1, db.users.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0) + 1);
-  db.nextIds.orders = Math.max(Number(db.nextIds.orders) || 1, db.orders.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0) + 1);
+  db.nextIds.orders = Math.max(
+    Number(db.nextIds.orders) || 1,
+    db.orders.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0) + 1,
+    (db.deleted_order_ids || []).reduce((m, x) => Math.max(m, Number(x) || 0), 0) + 1,
+    (db.deleted_order_notices || []).reduce((m, x) => Math.max(m, Number(x?.id) || 0), 0) + 1
+  );
   db.nextIds.order_items = Math.max(Number(db.nextIds.order_items) || 1, db.order_items.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0) + 1);
   db.nextIds.transactions = Math.max(Number(db.nextIds.transactions) || 1, db.transactions.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0) + 1);
   db.nextIds.fixed_expenses = Math.max(Number(db.nextIds.fixed_expenses) || 1, db.fixed_expenses.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0) + 1);
@@ -2752,9 +2766,26 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     if (proofRef) ord.payment_reference = proofRef;
     ord.updated_at = nowIso;
 
-    const existingPending = db.transactions.find(
-      (t) => t.order_id === orderId && t.type === 'income' && t.status === 'pending'
-    );
+    const appendAdditional = Boolean(body.append_additional);
+    const existingPending = appendAdditional
+      ? undefined
+      : db.transactions.find(
+          (t) => t.order_id === orderId && t.type === 'income' && t.status === 'pending'
+        );
+    if (appendAdditional || !Array.isArray(ord.paymentSubmissions)) {
+      if (!Array.isArray(ord.paymentSubmissions)) ord.paymentSubmissions = [];
+      ord.paymentSubmissions.push({
+        id: generateUniqueId('sub'),
+        orderId,
+        customerId: String(ord.user_id || cid || ''),
+        method: pm === 'transfer' ? 'bank_transfer' : pm === 'cash' ? 'cash' : 'bit',
+        declaredAmount: amount,
+        receiptUrlOrData: proofImage,
+        status: 'pending_approval',
+        createdAt: nowIso,
+        note: noteText || undefined,
+      });
+    }
     if (existingPending) {
       if (proofImage) existingPending.payment_proof_image = proofImage;
       if (proofRef) existingPending.payment_reference = proofRef;
@@ -2773,7 +2804,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         amount,
         payment_method: pm,
         status: 'pending',
-        date: nowIso.slice(0, 10),
+        date: getIsraelTodayISO(),
         payment_proof_image: proofImage || null,
         payment_reference: proofRef || null,
         notes: noteText || `דיווח תשלום להזמנה #${orderId}`,
@@ -5215,9 +5246,13 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     }
 
     if (toRemoveUserIds.size > 0) {
+      if (!Array.isArray(db.deleted_order_ids)) db.deleted_order_ids = [];
       for (const o of db.orders) {
         if (toRemoveUserIds.has(String(o.user_id))) {
           toRemoveOrderIds.add(String(o.id));
+          const oidNum = Number(o.id);
+          if (oidNum && !db.deleted_order_ids.includes(oidNum)) db.deleted_order_ids.push(oidNum);
+          if (o.uid && !db.deleted_uids.includes(o.uid)) db.deleted_uids.push(o.uid);
           removeImportedOrderBackup(o.id, o.recipient_name, o.friday_date);
         }
       }
@@ -5337,30 +5372,45 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       db.order_items = db.order_items.filter((oi) => !userOrderIds.has(String(oi.order_id)));
       db.orders = db.orders.filter((o) => String(o.user_id) !== targetIdStr);
       if (!Array.isArray(db.deleted_user_ids)) db.deleted_user_ids = [];
+      if (!Array.isArray(db.deleted_order_ids)) db.deleted_order_ids = [];
       if (!Array.isArray(db.deleted_transaction_ids)) db.deleted_transaction_ids = [];
+      if (!Array.isArray(db.deleted_uids)) db.deleted_uids = [];
+      for (const o of userOrders) {
+        const oidNum = Number(o.id);
+        if (oidNum && !db.deleted_order_ids.includes(oidNum)) db.deleted_order_ids.push(oidNum);
+        if (o.uid && !db.deleted_uids.includes(o.uid)) db.deleted_uids.push(o.uid);
+      }
       const numericTargetId = Number(targetUser.id);
       if (numericTargetId && !db.deleted_user_ids.includes(numericTargetId)) {
         db.deleted_user_ids.push(numericTargetId);
       }
-      const removedTxs = db.transactions.filter((t) => {
-        if (String(t.user_id) === targetIdStr) return true;
+      if (targetUser.uid && !db.deleted_uids.includes(targetUser.uid)) {
+        db.deleted_uids.push(targetUser.uid);
+      }
+      const matchesDeletedOrderNote = (notesStr: string): boolean => {
         for (const oidStr of userOrderIds) {
-          if (String(t.notes || '').includes(`#${oidStr}`)) return true;
+          if (new RegExp(`#${oidStr}(?!\\d)`).test(notesStr)) return true;
         }
         return false;
+      };
+      const removedTxs = db.transactions.filter((t) => {
+        if (String(t.user_id) === targetIdStr) return true;
+        if (t.order_id != null && userOrderIds.has(String(t.order_id))) return true;
+        return matchesDeletedOrderNote(String(t.notes || ''));
       });
       for (const rt of removedTxs) {
         const rtid = Number(rt.id);
         if (rtid && !db.deleted_transaction_ids.includes(rtid)) {
           db.deleted_transaction_ids.push(rtid);
         }
+        if (rt.uid && !db.deleted_uids.includes(rt.uid)) {
+          db.deleted_uids.push(rt.uid);
+        }
       }
       db.transactions = db.transactions.filter((t) => {
         if (String(t.user_id) === targetIdStr) return false;
-        for (const oidStr of userOrderIds) {
-          if (String(t.notes || '').includes(`#${oidStr}`)) return false;
-        }
-        return true;
+        if (t.order_id != null && userOrderIds.has(String(t.order_id))) return false;
+        return !matchesDeletedOrderNote(String(t.notes || ''));
       });
       db.users = db.users.filter((x, idx) => x !== targetUser && idx !== targetIdx && String(x?.id) !== targetIdStr);
 
@@ -6056,13 +6106,30 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     const targetUser = targetUid ? userMap.get(targetUid) : null;
     const todayIso = toLocalISODate(new Date());
 
-    // Idempotent in-place upsert of ONE pending transaction for this order
-    const existingPending = db.transactions.find(
-      (t) =>
-        t.type === 'income' &&
-        t.status === 'pending' &&
-        Number(t.order_id) === Number(ord.id)
-    );
+    const appendAdditional = Boolean(body.append_additional);
+    if (appendAdditional || !Array.isArray(ord.paymentSubmissions)) {
+      if (!Array.isArray(ord.paymentSubmissions)) ord.paymentSubmissions = [];
+      ord.paymentSubmissions.push({
+        id: generateUniqueId('sub'),
+        orderId: ord.id,
+        customerId: String(ord.user_id || targetUid || ''),
+        method: methodPm === 'transfer' ? 'bank_transfer' : methodPm === 'cash' ? 'cash' : 'bit',
+        declaredAmount: amount,
+        receiptUrlOrData: proofImg || undefined,
+        status: 'pending_approval',
+        createdAt: new Date().toISOString(),
+        note: noteText || undefined,
+      });
+    }
+    // Idempotent in-place upsert unless append_additional=true (second receipt for order edit delta)
+    const existingPending = appendAdditional
+      ? undefined
+      : db.transactions.find(
+          (t) =>
+            t.type === 'income' &&
+            t.status === 'pending' &&
+            Number(t.order_id) === Number(ord.id)
+        );
     let savedTx: Transaction;
     if (existingPending) {
       existingPending.amount = amount;

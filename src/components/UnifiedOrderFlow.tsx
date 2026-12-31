@@ -62,7 +62,7 @@ import {
   ORDER_STATUS_LABELS,
 } from '../lib/format';
 import { getOrderPaymentSummary, resolveAccountingFriday } from '../lib/accountingEngine';
-import { isAtOrAfterFridayMidnightIsrael } from '../lib/israelDate';
+import { isAtOrAfterThursdayMidnightIsrael } from '../lib/israelDate';
 import { formatOrderFridayContext, getIsraelTodayISO } from '../lib/ledgerFormat';
 import {
   canCustomerSelfCancel,
@@ -1320,15 +1320,44 @@ export function UnifiedOrderFlow({
     return filterUsersByNameOrPhone(q, pool).slice(0, 6);
   }, [normalizedRole, customerName, selectedUser, orderType, users]);
 
+  const isCustomerAddOnlyAfterMidnight = useMemo(
+    () =>
+      Boolean(
+        mode === 'edit' &&
+          normalizedRole === 'customer' &&
+          !effectiveIsAdmin &&
+          initialOrder &&
+          isAtOrAfterThursdayMidnightIsrael(initialOrder.friday_date)
+      ),
+    [mode, normalizedRole, effectiveIsAdmin, initialOrder]
+  );
+
+  const initialQtyByProductId = useMemo(() => {
+    const map: Record<number, number> = {};
+    if (mode === 'edit' && initialOrder?.items) {
+      for (const it of initialOrder.items) {
+        map[it.product_id] = (map[it.product_id] || 0) + (Number(it.quantity) || 0);
+      }
+    }
+    return map;
+  }, [mode, initialOrder]);
+
   const setProductQty = (productId: number, nextQty: number) => {
+    const desired = Math.max(0, Math.floor(nextQty));
+    if (isCustomerAddOnlyAfterMidnight) {
+      const minAllowed = initialQtyByProductId[productId] || 0;
+      if (desired < minAllowed) {
+        setError('לאחר חמישי 00:00 (שעון ישראל) ניתן להוסיף או להגדיל כמויות בלבד — להפחתה יש לפנות למוכר');
+        return;
+      }
+    }
     setQuantities((prev) => {
-      const clamped = Math.max(0, Math.floor(nextQty));
-      if (clamped <= 0) {
+      if (desired <= 0) {
         const copy = { ...prev };
         delete copy[productId];
         return copy;
       }
-      return { ...prev, [productId]: clamped };
+      return { ...prev, [productId]: desired };
     });
   };
 

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getIsraelTodayISO } from '../lib/israelDate';
 import {
   Plus,
   Search,
@@ -172,7 +173,7 @@ export function ProductsCatalog() {
     is_active: true,
     visible_to_customers: true,
     in_stock: true,
-    effective_date: new Date().toISOString().slice(0, 10),
+    effective_date: getIsraelTodayISO(),
   });
   const [saving, setSaving] = useState(false);
   const [confirmDeleteStep, setConfirmDeleteStep] = useState(false);
@@ -289,7 +290,7 @@ export function ProductsCatalog() {
         is_active: true,
         visible_to_customers: true,
         in_stock: true,
-        effective_date: new Date().toISOString().slice(0, 10),
+        effective_date: getIsraelTodayISO(),
       });
     } else {
       setForm({
@@ -309,7 +310,7 @@ export function ProductsCatalog() {
         is_active: true,
         visible_to_customers: true,
         in_stock: true,
-        effective_date: new Date().toISOString().slice(0, 10),
+        effective_date: getIsraelTodayISO(),
       });
     }
     setEditorOpen(true);
@@ -339,7 +340,7 @@ export function ProductsCatalog() {
       is_active: true,
       visible_to_customers: isProductVisibleToCustomers(p.id, storefrontCfg),
       in_stock: isProductInStock(p.id, stockMap),
-      effective_date: new Date().toISOString().slice(0, 10),
+      effective_date: getIsraelTodayISO(),
     });
     setEditorOpen(true);
     notify(`שוכפל מ-"${p.name}" — עדכן שם/מחיר ושמור`);
@@ -369,7 +370,7 @@ export function ProductsCatalog() {
       is_active: p.is_active,
       visible_to_customers: isProductVisibleToCustomers(p.id, storefrontCfg),
       in_stock: isProductInStock(p.id, stockMap),
-      effective_date: new Date().toISOString().slice(0, 10),
+      effective_date: getIsraelTodayISO(),
     });
     setEditorOpen(true);
   };
@@ -484,7 +485,7 @@ export function ProductsCatalog() {
         preorder_price: preVal,
         subsidized_price: subVal,
         is_active: form.is_active,
-        effective_date: form.effective_date || new Date().toISOString().slice(0, 10),
+        effective_date: form.effective_date || getIsraelTodayISO(),
       };
 
       let savedProduct: AdminProduct;
@@ -691,7 +692,7 @@ export function ProductsCatalog() {
             onExportExcel={() => {
               const r2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
               downloadCsv(
-                `מחירון-מוצרים-${new Date().toISOString().slice(0, 10)}.csv`,
+                `מחירון-מוצרים-${getIsraelTodayISO()}.csv`,
                 [
                   'שם מוצר',
                   'מק״ט',

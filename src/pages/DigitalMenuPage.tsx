@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { getIsraelTodayISO } from '../lib/israelDate';
 import {
   Flame,
   Sparkles,
@@ -1144,7 +1145,7 @@ export function DigitalMenuPage() {
                     <input
                       type="date"
                       dir="ltr"
-                      min={new Date().toISOString().slice(0, 10)}
+                      min={getIsraelTodayISO()}
                       value={fridayDate}
                       onChange={(e) => {
                         if (e.target.value) setFridayDate(e.target.value);

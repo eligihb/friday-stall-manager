@@ -97,6 +97,17 @@ export function isAtOrAfterThursday0600Israel(fridayIso: string, now: Date = new
 }
 
 /**
+ * האם עברנו את יום חמישי 00:00:00 (הלילה שבין רביעי לחמישי, שעון ישראל) שלפני יום השישי המבוקש.
+ * עד יום רביעי 23:59:59 ניתן למחוק ולהפחית כמויות; החל מחמישי 00:00:00 ניתן להוסיף/להגדיל בלבד.
+ */
+export function isAtOrAfterThursdayMidnightIsrael(fridayIso: string, now: Date = new Date()): boolean {
+  if (!fridayIso || fridayIso.length < 10) return false;
+  const thuIso = shiftIsoDays(fridayIso, -1);
+  const il = getIsraelNowParts(now);
+  return il.date >= thuIso;
+}
+
+/**
  * האם עברנו את חצות הלילה שבין חמישי לשישי (00:00 שעון ישראל — כניסת יום שישי).
  */
 export function isAtOrAfterFridayMidnightIsrael(fridayIso: string, now: Date = new Date()): boolean {

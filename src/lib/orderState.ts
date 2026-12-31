@@ -140,12 +140,14 @@ export function deriveOrderPaymentSummary(
 
   const methodHeb = formatPaymentMethodHeb(base.latestPayment?.method || primaryMethod);
 
-  // 1. שולם במלואו (תמיד גובר על pay_at_stall)
+  // 1. שולם במלואו (תמיד גובר על pay_at_stall) — עם הבחנה ברורה בין תשלום ישיר לכיסוי מיתרת זכות
   if (orderTotal > 0 && approvedPaid >= orderTotal - 0.01) {
-    const label =
-      methodHeb && primaryMethod !== 'pay_at_stall'
-        ? `שולם במלואו · ${methodHeb}`
-        : 'שולם במלואו';
+    const coveredByCredit = base.paidAmount < orderTotal - 0.01 && covPaid >= orderTotal - 0.01;
+    const label = coveredByCredit
+      ? 'מכוסה מיתרת זכות'
+      : methodHeb && primaryMethod !== 'pay_at_stall'
+      ? `שולם במלואו · ${methodHeb}`
+      : 'שולם במלואו';
     return {
       badge: 'paid_full',
       label,

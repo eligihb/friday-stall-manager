@@ -27,9 +27,11 @@ import {
   formatFridayLabel,
   formatILS,
   isBeforeFridayCancelCutoff,
-  isOrderPrepayPendingVerification,
   ORDER_STATUS_LABELS,
 } from '../lib/format';
+import { deriveOrderPaymentSummary } from '../lib/orderState';
+import { computeUserLedger, resolveOrderLedgerCoverage } from '../lib/accountingEngine';
+import type { Transaction } from '../types';
 import { CUSTOMER_LOCKED_MESSAGE } from '../lib/orderLifecycle';
 import {
   buildWhatsAppShareUrl,
@@ -58,27 +60,38 @@ function getStepIndex(status: OrderStatus): number {
   return 4;
 }
 
-function getPaymentBadge(order: Order): { label: string; cls: string } {
+function getPaymentBadge(
+  order: Order,
+  transactions: Transaction[] = [],
+  coverage?: ReturnType<typeof resolveOrderLedgerCoverage> | null
+): { label: string; cls: string } {
   if (order.status === 'cancelled' || order.status === 'deleted_by_vendor') {
     return {
       label: order.cancelled_by === 'customer' ? 'בוטלה ע"י הלקוח' : 'בוטלה ע"י המוכר',
       cls: 'bg-slate-200 text-slate-700 border-slate-300',
     };
   }
-  if (order.status === 'cancel_requested') {
+  if (order.status === 'cancel_requested' || order.status === 'cancel_pending') {
     return { label: 'ממתין לאישור ביטול', cls: 'bg-orange-100 text-orange-900 border-orange-300' };
   }
-  if (order.total_amount <= 0 || order.paid_amount >= order.total_amount - 0.01) {
-    return { label: 'שולם מלא ✓', cls: 'bg-emerald-100 text-emerald-800 border-emerald-300' };
+  const derived = deriveOrderPaymentSummary(order, transactions, {
+    effectiveTotalOverride: computeEffectiveOrderTotal(order),
+    coverage,
+  });
+  if (derived.badge === 'paid_full') {
+    return { label: derived.label, cls: 'bg-emerald-100 text-emerald-800 border-emerald-300' };
   }
-  if (order.paid_amount > 0) {
-    return { label: 'שולם חלקית', cls: 'bg-amber-100 text-amber-900 border-amber-300' };
+  if (derived.badge === 'paid_partial') {
+    return { label: derived.label, cls: 'bg-amber-100 text-amber-900 border-amber-300' };
   }
-  if (isOrderPrepayPendingVerification(order)) {
+  if (derived.badge === 'pending_approval') {
     return {
-      label: '⏳ ממתין לאימות תשלום מהמוכר',
-      cls: 'bg-orange-100 text-orange-950 border-orange-300',
+      label: derived.label,
+      cls: 'bg-sky-100 text-sky-900 border-sky-300',
     };
+  }
+  if (derived.badge === 'pay_at_stall') {
+    return { label: 'לתשלום בדוכן', cls: 'bg-slate-100 text-slate-700 border-slate-300' };
   }
   return { label: 'טרם שולם', cls: 'bg-red-100 text-red-800 border-red-300' };
 }
@@ -87,6 +100,38 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
   const { refreshTick } = useFriday();
   const [customer, setCustomer] = useState<User | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
+
+  const customerLedger = useMemo(
+    () =>
+      customer
+        ? computeUserLedger({
+            userId: customer.id,
+            users: [customer],
+            orders,
+            transactions,
+            products: [],
+          })
+        : null,
+    [customer, orders, transactions]
+  );
+
+  const getOrderDerived = (ord: Order) => {
+    const effTotal = computeEffectiveOrderTotal(ord);
+    const cov = resolveOrderLedgerCoverage({
+      order: ord,
+      ownerUser: customer,
+      userLedger: customerLedger,
+      effectiveTotal: effTotal,
+    });
+    return {
+      cov,
+      derived: deriveOrderPaymentSummary(ord, transactions, {
+        effectiveTotalOverride: effTotal,
+        coverage: cov,
+      }),
+    };
+  };
   const [settings, setSettings] = useState<BusinessSettings | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -111,9 +156,9 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
         await ensureInitialCloudHydration(false);
 
         const fetchHist = () =>
-          apiFetch<{ customer: User | null; orders: Order[] }>(
+          apiFetch<{ customer: User | null; orders: Order[]; transactions?: Transaction[] }>(
             `/api/public/customer-history?customer_id=${customerId}`
-          ).catch(() => ({ customer: null as User | null, orders: [] as Order[] }));
+          ).catch(() => ({ customer: null as User | null, orders: [] as Order[], transactions: [] as Transaction[] }));
 
         let histRes = await fetchHist();
         // אם הלקוח או ההזמנות לא נמצאו בזיכרון המקומי — בצע שליפה רעננה מהענן לפני הצגת הודעה
@@ -134,6 +179,7 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
 
         if (!active) return;
         setCustomer(histRes.customer);
+        setTransactions(histRes.transactions || []);
         const sorted = [...(histRes.orders || [])]
           .filter((o) => !isOrderHiddenFromCustomer(o))
           .sort((a, b) => b.friday_date.localeCompare(a.friday_date) || b.id - a.id);
@@ -421,7 +467,12 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
             ) : (() => {
               const effectiveTotal = computeEffectiveOrderTotal(focusedOrder);
               const unpaid = Math.max(0, effectiveTotal - focusedOrder.paid_amount);
-              const payBadge = getPaymentBadge({ ...focusedOrder, total_amount: effectiveTotal });
+              const { cov: focusedCov, derived: focusedDerived } = getOrderDerived(focusedOrder);
+              const payBadge = getPaymentBadge(
+                { ...focusedOrder, total_amount: effectiveTotal },
+                transactions,
+                focusedCov
+              );
               const canStillCancel = isBeforeFridayCancelCutoff(
                 focusedOrder.friday_date,
                 new Date(),
@@ -545,10 +596,10 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
                       <div className="text-slate-600 font-semibold">סה״כ להזמנה:</div>
                       <div
                         className={`text-xs font-bold ${
-                          focusedOrder.paid_amount > 0
+                          focusedDerived.approvedPaid > 0
                             ? 'text-emerald-700'
-                            : isOrderPrepayPendingVerification(focusedOrder)
-                            ? 'text-orange-800'
+                            : focusedDerived.badge === 'pending_approval'
+                            ? 'text-sky-800'
                             : 'text-red-600'
                         }`}
                       >
@@ -556,12 +607,12 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
                           ? focusedOrder.cancelled_by === 'customer'
                             ? `הזמנה #${focusedOrder.id} בוטלה על ידי הלקוח (₪0.00)`
                             : `הזמנה #${focusedOrder.id} בוטלה על ידי המוכר (₪0.00)`
-                          : focusedOrder.paid_amount > 0
-                          ? `שולם ${formatILS(focusedOrder.paid_amount)} מתוך ${formatILS(
+                          : focusedDerived.approvedPaid > 0
+                          ? `${focusedDerived.label} (${formatILS(focusedDerived.approvedPaid)} מתוך ${formatILS(
                               effectiveTotal
-                            )}${unpaid > 0 ? ` · נותר: ${formatILS(unpaid)}` : ''}`
-                          : isOrderPrepayPendingVerification(focusedOrder)
-                          ? '⏳ ממתין לאימות תשלום מהמוכר — התשלום יאושר ויעודכן בחשבונך מיד לאחר שהמוכר יאמת את ההעברה'
+                            )})${focusedDerived.balanceDue > 0 ? ` · נותר: ${formatILS(focusedDerived.balanceDue)}` : ''}`
+                          : focusedDerived.badge === 'pending_approval'
+                          ? `${focusedDerived.label} — התשלום יאושר ויעודכן בחשבונך מיד לאחר שהמוכר יאמת את ההעברה`
                           : `לא שולם (₪0.00 מתוך ${formatILS(effectiveTotal)})`}
                       </div>
                     </div>
@@ -719,7 +770,8 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
               ) : (
                 <div className="space-y-2.5">
                   {orders.map((o) => {
-                    const badge = getPaymentBadge(o);
+                    const { cov: oCov, derived: oDerived } = getOrderDerived(o);
+                    const badge = getPaymentBadge(o, transactions, oCov);
                     const savings = computeOrderPromoSavings(o);
                     return (
                       <div
@@ -773,10 +825,10 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
                             className={
                               o.status === 'cancelled' || o.status === 'deleted_by_vendor'
                                 ? 'text-slate-500'
-                                : o.paid_amount > 0
+                                : oDerived.approvedPaid > 0
                                 ? 'text-emerald-700'
-                                : isOrderPrepayPendingVerification(o)
-                                ? 'text-orange-800'
+                                : oDerived.badge === 'pending_approval'
+                                ? 'text-sky-800'
                                 : 'text-red-600'
                             }
                           >
@@ -784,10 +836,10 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
                               ? o.cancelled_by === 'customer'
                                 ? 'בוטלה על ידי הלקוח (₪0.00)'
                                 : 'בוטלה על ידי המוכר (₪0.00)'
-                              : o.paid_amount > 0
-                              ? `שולם ${formatILS(o.paid_amount)} מתוך ${formatILS(o.total_amount)}`
-                              : isOrderPrepayPendingVerification(o)
-                              ? '⏳ ממתין לאימות תשלום מהמוכר'
+                              : oDerived.approvedPaid > 0
+                              ? `${oDerived.label} (${formatILS(oDerived.approvedPaid)} מתוך ${formatILS(o.total_amount)})`
+                              : oDerived.badge === 'pending_approval'
+                              ? oDerived.label
                               : `לא שולם (₪0.00 מתוך ${formatILS(o.total_amount)})`}
                           </span>
                         </div>

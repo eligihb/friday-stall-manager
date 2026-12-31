@@ -58,7 +58,7 @@ import {
   type OrderDraft,
 } from '../lib/guestSession';
 import { canCustomerSelfCancel } from '../lib/orderCutoff';
-import { isAtOrAfterFridayMidnightIsrael } from '../lib/israelDate';
+import { isAtOrAfterThursdayMidnightIsrael } from '../lib/israelDate';
 import { buildWhatsAppShareUrl } from '../lib/whatsappFormat';
 import { BottomSheet } from '../components/BottomSheet';
 import { PaymentProofUpload, PaymentProofViewerButton } from '../components/PaymentProofUpload';
@@ -231,6 +231,7 @@ export function CustomerPortal({
     friday_date: string;
     existingImage?: string | null;
     existingRef?: string | null;
+    appendAdditional?: boolean;
   } | null>(null);
   const [proofImage, setProofImage] = useState<string | null>(null);
   const [proofRefInput, setProofRefInput] = useState('');
@@ -713,6 +714,7 @@ export function CustomerPortal({
             payment_method: proofMethod,
             amount: proofTargetOrder.amount,
             notes: proofNoteInput.trim() || undefined,
+            append_additional: Boolean(proofTargetOrder.appendAdditional),
           }),
         });
       } else {
@@ -724,6 +726,7 @@ export function CustomerPortal({
             payment_method: proofMethod,
             amount: proofTargetOrder.amount,
             notes: proofNoteInput.trim() || undefined,
+            append_additional: Boolean(proofTargetOrder.appendAdditional),
           }),
         });
       }
@@ -1373,7 +1376,7 @@ export function CustomerPortal({
                           {!isInactive && o.status !== 'delivered' && !isCancelPending && (() => {
                             const canSelfCancelNow =
                               canCustomerSelfCancel(o.friday_date) &&
-                              !isAtOrAfterFridayMidnightIsrael(o.friday_date);
+                              !isAtOrAfterThursdayMidnightIsrael(o.friday_date);
                             return (
                               <div className="inline-flex items-center gap-1 shrink-0">
                                 <button
@@ -1541,32 +1544,51 @@ export function CustomerPortal({
                             <span>שלח הזמנה למוכר</span>
                           </button>
                         )}
-                        {payBadge.state !== 'paid' && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setProofTargetOrder({
-                                id: o.id,
-                                amount: Math.max(0, o.total_amount - payBadge.paid),
-                                friday_date: o.friday_date,
-                                existingImage: payBadge.pendingTx?.payment_proof_image || o.payment_proof_image,
-                                existingRef: refDisplay,
-                              });
-                              setProofImage(payBadge.pendingTx?.payment_proof_image || o.payment_proof_image || null);
-                              setProofRefInput(refDisplay);
-                              setProofNoteInput('');
-                              setProofError('');
-                            }}
-                            className="w-1/3 min-w-[118px] max-w-[160px] whitespace-nowrap mx-auto py-2 px-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-xs"
-                          >
-                            <Upload className="w-3.5 h-3.5" />
-                            <span>
-                              {payBadge.state === 'pending'
-                                ? 'עדכן אסמכתא / אמצעי תשלום'
-                                : 'שלם עכשיו'}
-                            </span>
-                          </button>
-                        )}
+                        {(() => {
+                          const pendingDeclaredSum = Number(payBadge.pendingTx?.amount || 0);
+                          const coveredOrReported = payBadge.paid + pendingDeclaredSum;
+                          const deltaToPay = Math.max(0, Math.round((o.total_amount - coveredOrReported) * 100) / 100);
+                          const hasUnpaidDeltaAfterEdit =
+                            (payBadge.state === 'pending' || payBadge.state === 'paid') && deltaToPay > 0.01;
+                          // מסתיר "שלם עכשיו" בזמן המתנה לאישור מוכר (אלא אם נוצר הפרש חדש בעקבות עריכת הזמנה)
+                          if (payBadge.state === 'paid' && !hasUnpaidDeltaAfterEdit) return null;
+                          if (payBadge.state === 'pending' && !hasUnpaidDeltaAfterEdit) return null;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setProofTargetOrder({
+                                  id: o.id,
+                                  amount: hasUnpaidDeltaAfterEdit
+                                    ? deltaToPay
+                                    : Math.max(0, o.total_amount - payBadge.paid),
+                                  friday_date: o.friday_date,
+                                  existingImage: hasUnpaidDeltaAfterEdit
+                                    ? null
+                                    : payBadge.pendingTx?.payment_proof_image || o.payment_proof_image,
+                                  existingRef: hasUnpaidDeltaAfterEdit ? '' : refDisplay,
+                                  appendAdditional: hasUnpaidDeltaAfterEdit,
+                                });
+                                setProofImage(
+                                  hasUnpaidDeltaAfterEdit
+                                    ? null
+                                    : payBadge.pendingTx?.payment_proof_image || o.payment_proof_image || null
+                                );
+                                setProofRefInput(hasUnpaidDeltaAfterEdit ? '' : refDisplay);
+                                setProofNoteInput(hasUnpaidDeltaAfterEdit ? `הפרש לאחר עריכת הזמנה (${formatILS(deltaToPay)})` : '');
+                                setProofError('');
+                              }}
+                              className="min-w-[118px] whitespace-nowrap mx-auto py-2 px-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-xs"
+                            >
+                              <Upload className="w-3.5 h-3.5" />
+                              <span>
+                                {hasUnpaidDeltaAfterEdit
+                                  ? `שלם הפרש (${formatILS(deltaToPay)}) · אסמכתא נוספת`
+                                  : 'שלם עכשיו'}
+                              </span>
+                            </button>
+                          );
+                        })()}
                         {!missingWhatsApp && (
                           <button
                             type="button"

@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
+import { getIsraelTodayISO } from '../lib/israelDate';
 import {
   BarChart3,
   Download,
@@ -165,7 +166,7 @@ export function ReportsPage() {
   const exportBalancesCsv = () => {
     if (!report) return;
     downloadCsv(
-      `דוח-חייבים-וזכאים-${new Date().toISOString().slice(0, 10)}.csv`,
+      `דוח-חייבים-וזכאים-${getIsraelTodayISO()}.csv`,
       ['שם', 'תפקיד', 'טלפון', 'אימייל', 'סטטוס', 'יתרה (₪)', 'הערות'],
       report.open_balances.items.map((u) => [
         u.name,

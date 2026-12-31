@@ -5,6 +5,7 @@ import {
   subscribeCloudDataUpdated,
   syncWithCloudOnStartupOrPoll,
 } from '../lib/supabaseSync';
+import { autoGenerateRecurringOrdersForThursday0600 } from '../lib/payerRecurring';
 
 interface FridayContextValue {
   fridayDate: string;
@@ -32,7 +33,12 @@ export function FridayProvider({ children }: { children: React.ReactNode }) {
     // סנכרון ראשוני חד-פעמי בלבד בעליית האפליקציה (עם useRef למניעת הרצה כפולה)
     if (!startupSyncedRef.current) {
       startupSyncedRef.current = true;
-      void syncWithCloudOnStartupOrPoll(false);
+      void syncWithCloudOnStartupOrPoll(false).finally(() => {
+        const curFri = getActiveWeekRange().fridayDate;
+        void autoGenerateRecurringOrdersForThursday0600(curFri).then((r) => {
+          if (r.created > 0) setRefreshTick((t) => t + 1);
+        });
+      });
     }
 
     const unsubscribe = subscribeCloudDataUpdated(() => {
@@ -42,7 +48,7 @@ export function FridayProvider({ children }: { children: React.ReactNode }) {
     // רענון שקט מהענן בחזרה ללשונית/אפליקציה דרך מאזין יחיד מאוחד (ללא כפילות עם Layout)
     const detachVisibility = ensureVisibilityFocusSyncListeners();
 
-    // בדיקה תקופתית למעבר אוטומטי לשבוע חדש במוצאי שבת 21:00
+    // בדיקה תקופתית למעבר אוטומטי לשבוע חדש במוצאי שבת 21:00 + יצירת הזמנות מתחדשות בחמישי 06:00
     const timer = window.setInterval(() => {
       const nextRange = getActiveWeekRange();
       setActiveWeekRange((prev) => {
@@ -51,6 +57,9 @@ export function FridayProvider({ children }: { children: React.ReactNode }) {
           return nextRange;
         }
         return prev;
+      });
+      void autoGenerateRecurringOrdersForThursday0600(nextRange.fridayDate).then((r) => {
+        if (r.created > 0) setRefreshTick((t) => t + 1);
       });
     }, 60000);
 

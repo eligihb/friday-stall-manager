@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { getIsraelTodayISO } from '../lib/israelDate';
 import {
   Check,
   CheckCheck,
@@ -392,7 +393,7 @@ export function SubsidizedGroupsWorkspace({
   // === לשונית כרטסת משלם (תשלומים + עלות מול מוקדמת) ===
   const [ledgerPayments, setLedgerPayments] = useState<PayerLedgerPayment[]>(() => loadPayerLedgerPayments());
   const [payAmount, setPayAmount] = useState('');
-  const [payDate, setPayDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [payDate, setPayDate] = useState(() => getIsraelTodayISO());
   const [payMethod, setPayMethod] = useState<PaymentMethod>('cash');
   const [payNotes, setPayNotes] = useState('');
 

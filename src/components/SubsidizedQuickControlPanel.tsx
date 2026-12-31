@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { getIsraelTodayISO } from '../lib/israelDate';
 import {
   Check,
   CheckCheck,
@@ -535,7 +536,7 @@ export function SubsidizedQuickControlPanel({
 
   // ===== חלק ב': כרטסת משלם (לפי מחיר עלות) =====
   const [payAmount, setPayAmount] = useState('');
-  const [payDate, setPayDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [payDate, setPayDate] = useState(() => getIsraelTodayISO());
   const [payMethod, setPayMethod] = useState<PaymentMethod>('cash');
   const [payNotes, setPayNotes] = useState('');
 
@@ -658,7 +659,7 @@ export function SubsidizedQuickControlPanel({
       id: `plp-${Date.now()}`,
       payerName: selectedPayer.trim(),
       amount: round2(amt),
-      date: payDate || new Date().toISOString().slice(0, 10),
+      date: payDate || getIsraelTodayISO(),
       paymentMethod: payMethod,
       notes: payNotes.trim(),
     };

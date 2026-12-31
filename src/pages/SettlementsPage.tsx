@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { getIsraelTodayISO } from '../lib/israelDate';
 import { Plus, Pencil, Trash2, CheckCircle2, Wallet, HandCoins, Package } from 'lucide-react';
 import { BottomSheet } from '../components/BottomSheet';
 import { BakeryLedgerModal } from '../components/BakeryLedgerModal';
@@ -217,7 +218,7 @@ function loadData(): SettlementsData {
 }
 
 const newId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-const todayISO = () => new Date().toISOString().slice(0, 10);
+const todayISO = () => getIsraelTodayISO();
 const inputClass = 'w-full rounded-xl border border-[#E8D5BE] bg-[#FDFBF7] px-3 py-2 text-sm';
 
 const statusLabel = (movement: SettlementMovement) => {

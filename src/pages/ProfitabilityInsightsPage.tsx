@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { getIsraelTodayISO } from '../lib/israelDate';
 import { TrendingUp, Percent, AlertTriangle, Award, Calculator, Lock } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { downloadCsv } from '../lib/csvExport';
@@ -207,7 +208,7 @@ export function ProfitabilityInsightsPage() {
         <TableExportActions
           onExportExcel={() =>
             downloadCsv(
-              `חישובי-רווחיות-${new Date().toISOString().slice(0, 10)}.csv`,
+              `חישובי-רווחיות-${getIsraelTodayISO()}.csv`,
               [
                 'שם מוצר',
                 'מחיר עלות',

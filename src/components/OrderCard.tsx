@@ -23,10 +23,10 @@ import {
   formatILS,
   formatOrderCode,
   formatOrderFridayTag,
-  isOrderPrepayPendingVerification,
   ORDER_STATUS_LABELS,
   ORDER_TYPE_LABELS,
 } from '../lib/format';
+import { deriveOrderPaymentSummary } from '../lib/orderState';
 import { PaymentProofViewerButton } from './PaymentProofUpload';
 import { isCustomerEditLocked } from '../lib/orderLifecycle';
 import { isBeforePreorderCutoff } from '../lib/orderCutoff';
@@ -179,9 +179,12 @@ export function OrderCard({
   const isInactiveOrder = order.status === 'cancelled' || order.status === 'deleted_by_vendor';
   const [deleting, setDeleting] = useState(false);
   const paymentMeta = getOrderPaymentMeta(order.id);
-  const prepayPendingVerify = isOrderPrepayPendingVerification(order);
   const isPendingStatus = order.status === 'pending' || order.status === 'awaiting_approval';
   const effectiveTotal = computeEffectiveOrderTotal(order);
+  const orderPayDerived = deriveOrderPaymentSummary(order, transactions, {
+    effectiveTotalOverride: effectiveTotal,
+  });
+  const prepayPendingVerify = orderPayDerived.badge === 'pending_approval';
   const hasCustomerEditDiff = Boolean(
     order.last_edited_by_customer_at &&
       order.previous_items &&
@@ -314,11 +317,14 @@ export function OrderCard({
 
   const isCharity = order.order_type === 'charity';
   const orderPaySummary = getOrderPaymentSummary(order, transactions);
-  const payState = getPaymentVisualState({
-    ...order,
-    total_amount: orderPaySummary.orderTotal > 0 ? orderPaySummary.orderTotal : order.total_amount,
-    paid_amount: orderPaySummary.paidAmount,
-  });
+  const payState = getPaymentVisualState(
+    {
+      ...order,
+      total_amount: orderPaySummary.orderTotal > 0 ? orderPaySummary.orderTotal : order.total_amount,
+      paid_amount: orderPaySummary.paidAmount,
+    },
+    transactions
+  );
 
   const typeBadgeCls = (t: OrderType) => {
     if (t === 'supplier') return 'bg-orange-100 text-[#8A330B]';

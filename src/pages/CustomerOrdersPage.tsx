@@ -723,7 +723,9 @@ export function CustomerOrdersPage() {
       const disp = resolveOrderPaymentDisplay({
         order,
         transactions: allTransactions,
+        coverage: getOrderCoverage(order),
         effectiveTotalOverride: computeEffectiveOrderTotal(order),
+        pendingTx: pendingTxByOrderId.get(order.id) || null,
       });
       if (disp.statusKind !== 'paid' && disp.balanceDue > 0.01) {
         setDeliverPayMethod(disp.method === 'bit' ? 'bit' : disp.method === 'transfer' ? 'transfer' : 'cash');
@@ -1868,7 +1870,8 @@ export function CustomerOrdersPage() {
                                   (t) =>
                                     t.type === 'income' &&
                                     (t.order_id === o.id ||
-                                      (t.user_id === o.user_id && String(t.notes || '').includes(`#${o.id}`)))
+                                      (t.user_id === o.user_id &&
+                                        new RegExp(`#${o.id}(?!\\d)`).test(String(t.notes || ''))))
                                 )
                                 .map((t) => PAYMENT_METHOD_LABELS[t.payment_method] || t.payment_method)
                             )
@@ -2179,7 +2182,14 @@ export function CustomerOrdersPage() {
       >
         {viewOrder && (() => {
           const eff = computeEffectiveOrderTotal(viewOrder);
-          const payState = getPaymentVisualState({ ...viewOrder, total_amount: eff });
+          const viewCov = getOrderCoverage(viewOrder);
+          const viewPayDisp = resolveOrderPaymentDisplay({
+            order: viewOrder,
+            transactions: allTransactions,
+            coverage: viewCov,
+            effectiveTotalOverride: eff,
+            pendingTx: pendingTxByOrderId.get(viewOrder.id) || null,
+          });
           const prog = getOrderProgressMeta(viewOrder.status);
           const recurring = isRecurringOrder(viewOrder);
           const entryTime = formatOrderEntryDateTime(viewOrder.created_at, viewOrder.updated_at);
@@ -2248,11 +2258,11 @@ export function CustomerOrdersPage() {
                   </div>
                 </div>
                 <div className="p-2.5 rounded-xl bg-white border border-[#E8D5BE] space-y-1.5">
-                  <div className="text-slate-500">תשלום ({payState.label})</div>
+                  <div className="text-slate-500">תשלום ({viewPayDisp.fullLabel})</div>
                   <div className="font-extrabold text-[#C85A17]">
                     {viewOrder.order_type === 'charity'
                       ? 'מסובסד (₪0)'
-                      : `${formatILS(eff)} · שולם ${formatILS(viewOrder.paid_amount)}`}
+                      : `${formatILS(eff)} · שולם ${formatILS(viewPayDisp.paidAmount)}`}
                   </div>
                   {viewOrder.order_type !== 'charity' && (() => {
                     const orderPayments = allTransactions.filter(
@@ -2260,7 +2270,7 @@ export function CustomerOrdersPage() {
                         t.type === 'income' &&
                         (t.order_id === viewOrder.id ||
                           (t.user_id === viewOrder.user_id &&
-                            String(t.notes || '').includes(`הזמנה #${viewOrder.id}`)))
+                            new RegExp(`#${viewOrder.id}(?!\\d)`).test(String(t.notes || ''))))
                     );
                     if (orderPayments.length > 0) {
                       return (
@@ -2836,7 +2846,9 @@ export function CustomerOrdersPage() {
         const disp = resolveOrderPaymentDisplay({
           order: ord,
           transactions: allTransactions,
+          coverage: getOrderCoverage(ord),
           effectiveTotalOverride: effTot,
+          pendingTx: pendingTxByOrderId.get(ord.id) || null,
         });
         const pendingTx = disp.pendingTx;
         return (

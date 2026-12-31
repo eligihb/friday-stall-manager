@@ -53,6 +53,20 @@ function formatCompactILS(amount: number): string {
 }
 
 const SPECIAL_PRESETS = ['בית כנסת', 'שבת חתן', 'קידוש / אזכרה', 'אירוע משפחתי'];
+const ADMIN_ORDER_DRAFT_KEY = 'fsm_admin_order_draft_v1';
+
+interface AdminOrderDraft {
+  customerInput: string;
+  phoneInput: string;
+  orderType: OrderType;
+  orderFridayDate: string;
+  quantities: Record<number, number>;
+  itemPriceOverrides: Record<number, string>;
+  notes: string;
+  discountPercent: string;
+  fixedDiscount: string;
+  savedAt: string;
+}
 
 interface QuickAdminOrderModalProps {
   open: boolean;
@@ -212,21 +226,48 @@ export function QuickAdminOrderModal({
       setItemPriceOverrides({});
       setItemSubsidyOverrides({});
     } else {
-      setOrderType(initialOrderType);
-      setPricingMode('regular');
-      setRecipientOverride('');
-      setSpecialEventLabel('בית כנסת');
-      setCustomerInput('');
-      setPhoneInput('');
-      setSelectedUser(null);
-      setQuantities({});
-      setItemPriceOverrides({});
-      setItemSubsidyOverrides({});
-      setDiscountPercent('0');
-      setFixedDiscount('0');
-      setPayOption('unpaid');
-      setCustomPaidAmount('');
-      setNotes('');
+      let restoredDraft: AdminOrderDraft | null = null;
+      try {
+        const raw = localStorage.getItem(ADMIN_ORDER_DRAFT_KEY);
+        if (raw) restoredDraft = JSON.parse(raw) as AdminOrderDraft;
+      } catch {
+        restoredDraft = null;
+      }
+      if (restoredDraft && (restoredDraft.customerInput || Object.keys(restoredDraft.quantities || {}).length > 0)) {
+        setOrderType(restoredDraft.orderType || initialOrderType);
+        setOrderFridayDate(restoredDraft.orderFridayDate || fridayDate);
+        setPricingMode('regular');
+        setRecipientOverride('');
+        setSpecialEventLabel('בית כנסת');
+        setCustomerInput(restoredDraft.customerInput || '');
+        setPhoneInput(restoredDraft.phoneInput || '');
+        setSelectedUser(null);
+        setQuantities(restoredDraft.quantities || {});
+        setItemPriceOverrides(restoredDraft.itemPriceOverrides || {});
+        setItemSubsidyOverrides({});
+        setDiscountPercent(restoredDraft.discountPercent || '0');
+        setFixedDiscount(restoredDraft.fixedDiscount || '0');
+        setPayOption('unpaid');
+        setCustomPaidAmount('');
+        setNotes(restoredDraft.notes || '');
+        setSavedToast('✓ שוחזרה טיוטה שמורה — לחץ "סיים" ליצירת הזמנה פעילה');
+      } else {
+        setOrderType(initialOrderType);
+        setPricingMode('regular');
+        setRecipientOverride('');
+        setSpecialEventLabel('בית כנסת');
+        setCustomerInput('');
+        setPhoneInput('');
+        setSelectedUser(null);
+        setQuantities({});
+        setItemPriceOverrides({});
+        setItemSubsidyOverrides({});
+        setDiscountPercent('0');
+        setFixedDiscount('0');
+        setPayOption('unpaid');
+        setCustomPaidAmount('');
+        setNotes('');
+      }
     }
     setLoading(true);
     Promise.all([
@@ -924,23 +965,48 @@ export function QuickAdminOrderModal({
                   <div className="inline-flex rounded-lg overflow-hidden border border-[#2B1B12]/15">
                     <button
                       type="button"
-                      disabled={saving || totals.units === 0}
-                      onClick={() => void submitOrder(true)}
-                      title="שמור ועבור להזמנה הבאה"
+                      disabled={saving}
+                      onClick={() => {
+                        try {
+                          const draft: AdminOrderDraft = {
+                            customerInput,
+                            phoneInput,
+                            orderType,
+                            orderFridayDate,
+                            quantities,
+                            itemPriceOverrides,
+                            notes,
+                            discountPercent,
+                            fixedDiscount,
+                            savedAt: new Date().toISOString(),
+                          };
+                          localStorage.setItem(ADMIN_ORDER_DRAFT_KEY, JSON.stringify(draft));
+                          setSavedToast('✓ הטיוטה נשמרה (לא נוצרה הזמנה פעילה — לחץ "סיים" לאישור)');
+                        } catch {
+                          setError('שגיאה בשמירת הטיוטה');
+                        }
+                      }}
+                      title="שמור כטיוטה בלבד (ללא יצירת הזמנה פעילה)"
                       className="h-8 px-2.5 bg-[#C85A17] hover:bg-[#A9440F] disabled:opacity-45 text-white text-xs font-extrabold inline-flex items-center gap-1 whitespace-nowrap transition-colors"
                     >
-                      <Plus className="w-3.5 h-3.5 shrink-0" />
-                      <span>{saving ? '...' : 'שמור+'}</span>
+                      <span>שמור</span>
                     </button>
                     <button
                       type="button"
                       disabled={saving || totals.units === 0}
-                      onClick={() => void submitOrder(false)}
-                      title="שמור וסיים"
+                      onClick={() => {
+                        try {
+                          localStorage.removeItem(ADMIN_ORDER_DRAFT_KEY);
+                        } catch {
+                          // ignore
+                        }
+                        void submitOrder(false);
+                      }}
+                      title="צור הזמנה פעילה וסיים"
                       className="h-8 px-2.5 bg-[#2B1B12] hover:bg-[#3e291d] disabled:opacity-45 text-amber-50 text-xs font-extrabold inline-flex items-center gap-1 whitespace-nowrap transition-colors"
                     >
                       <Check className="w-3.5 h-3.5 shrink-0" />
-                      <span>סיים</span>
+                      <span>{saving ? '...' : 'סיים'}</span>
                     </button>
                   </div>
                 )}
