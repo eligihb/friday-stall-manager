@@ -171,6 +171,7 @@ export function CustomerPortal({
   const [unifiedOrderMode, setUnifiedOrderMode] = useState<'create' | 'edit'>('create');
   const [unifiedEditOrder, setUnifiedEditOrder] = useState<Order | null>(null);
   const [unifiedDuplicateOrder, setUnifiedDuplicateOrder] = useState<Order | null>(null);
+  const [duplicateFridayWarningOrder, setDuplicateFridayWarningOrder] = useState<Order | null>(null);
   const [unifiedResumeDraft, setUnifiedResumeDraft] = useState<OrderDraft | null>(null);
   const [savedDraft, setSavedDraft] = useState<OrderDraft | null>(null);
   const [cancellingOrderId, setCancellingOrderId] = useState<number | null>(null);
@@ -1271,10 +1272,20 @@ export function CustomerPortal({
               </div>
             </div>
 
-            {/* כפתור ראשי ברור — הזמנה חדשה */}
+            {/* כפתור ראשי ברור — הזמנה חדשה (עם התראת הזמנה כפולה לשישי הקרוב) */}
             <button
               type="button"
               onClick={() => {
+                const existingUpcoming = activeCustomerOrders.find(
+                  (o) =>
+                    o.friday_date === upcomingFriday &&
+                    o.status !== 'cancelled' &&
+                    o.status !== 'deleted_by_vendor'
+                );
+                if (existingUpcoming) {
+                  setDuplicateFridayWarningOrder(existingUpcoming);
+                  return;
+                }
                 setUnifiedOrderMode('create');
                 setUnifiedEditOrder(null);
                 setUnifiedDuplicateOrder(null);
@@ -2022,6 +2033,56 @@ export function CustomerPortal({
           </div>
         )}
       </BottomSheet>
+      {/* התראת הזמנה כפולה לשישי הקרוב */}
+      <BottomSheet
+        open={Boolean(duplicateFridayWarningOrder)}
+        onClose={() => setDuplicateFridayWarningOrder(null)}
+        title="יש לך כבר הזמנה פעילה לשישי הקרוב"
+        subtitle={
+          duplicateFridayWarningOrder
+            ? `הזמנה ${formatOrderCode(duplicateFridayWarningOrder.id)} · שישי ${formatDDMM(duplicateFridayWarningOrder.friday_date)} · ${formatILS(duplicateFridayWarningOrder.total_amount)}`
+            : undefined
+        }
+        maxWidthClass="md:max-w-sm"
+      >
+        {duplicateFridayWarningOrder && (
+          <div dir="rtl" className="space-y-3 text-xs">
+            <p className="text-slate-700 font-semibold leading-relaxed">
+              כבר קיימת עבורך הזמנה פעילה ליום שישי הקרוב. אפשר לערוך את ההזמנה הקיימת ולהוסיף/לשנות פריטים, או להמשיך וליצור הזמנה נוספת נפרדת.
+            </p>
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = duplicateFridayWarningOrder;
+                  setDuplicateFridayWarningOrder(null);
+                  setUnifiedOrderMode('edit');
+                  setUnifiedEditOrder(target);
+                  setUnifiedDuplicateOrder(null);
+                  setUnifiedOrderOpen(true);
+                }}
+                className="w-full py-3 rounded-2xl bg-[#172554] hover:bg-[#1E3A8A] text-white text-sm font-black"
+              >
+                ערוך הזמנה קיימת ({formatOrderCode(duplicateFridayWarningOrder.id)})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDuplicateFridayWarningOrder(null);
+                  setUnifiedOrderMode('create');
+                  setUnifiedEditOrder(null);
+                  setUnifiedDuplicateOrder(null);
+                  setUnifiedOrderOpen(true);
+                }}
+                className="w-full py-2.5 rounded-2xl bg-[#FAF6F0] hover:bg-amber-50 border border-[#E8D5BE] text-slate-800 text-xs font-extrabold"
+              >
+                המשך ליצירת הזמנה חדשה בכל זאת
+              </button>
+            </div>
+          </div>
+        )}
+      </BottomSheet>
+
       {/* חלון ההזמנה והעריכה המאוחד ללקוח */}
       <UnifiedOrderFlow
         open={unifiedOrderOpen}

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Edit3, MessageCircle, Package } from 'lucide-react';
 import { BottomSheet } from './BottomSheet';
 import { computeEffectiveOrderTotal, formatFridayLabel, formatILS, ORDER_STATUS_LABELS } from '../lib/format';
@@ -36,6 +36,10 @@ export function BundleOrdersModal({
   const [bundleWaSentAt, setBundleWaSentAt] = useState<string | null>(
     () => bundle?.orders.find((o) => o.whatsapp_sent_at)?.whatsapp_sent_at || null
   );
+
+  useEffect(() => {
+    setBundleWaSentAt(bundle?.orders.find((o) => o.whatsapp_sent_at)?.whatsapp_sent_at || null);
+  }, [bundle?.bundleKey]);
 
   if (!bundle) return null;
 

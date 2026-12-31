@@ -28,7 +28,6 @@ export interface CashPouchWidgetProps {
   onChangeCountsAndManual: (nextCounts: Record<string, number>, nextManualTotal: number | null) => void;
   onChangeNotes: (nextNotes: string) => void;
   onChangeSlots: (nextSlots: CoinPouchSlot[]) => void;
-  onResetStage: () => void;
   /** אופציונלי (בשלב 3 סגירה): סה״כ דיגיטל + תוכן שדות ביט/פייבוקס/העברה/אחר בתוך שורת אקורדיון #3 */
   digitalTotal?: number;
   digitalContent?: React.ReactNode;
@@ -93,7 +92,6 @@ export function CashPouchWidget({
   onChangeCountsAndManual,
   onChangeNotes,
   onChangeSlots,
-  onResetStage,
   digitalTotal,
   digitalContent,
 }: CashPouchWidgetProps) {

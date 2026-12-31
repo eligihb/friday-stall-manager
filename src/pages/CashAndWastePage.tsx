@@ -3119,7 +3119,6 @@ export function CashAndWastePage() {
               saveCoinPouchSlots(nextSlots);
               setRegister(saveFridayCashRegister({ ...register, coinPouchSlots: nextSlots }));
             }}
-            onResetStage={() => resetCashCounts('opening')}
           />
           <div className="flex justify-end">
             <button
@@ -3214,7 +3213,6 @@ export function CashAndWastePage() {
               saveCoinPouchSlots(nextSlots);
               setRegister(saveFridayCashRegister({ ...register, coinPouchSlots: nextSlots }));
             }}
-            onResetStage={() => resetCashCounts('closing')}
             digitalTotal={digitalTotal}
             digitalContent={
               <>

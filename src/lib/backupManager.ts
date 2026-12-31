@@ -1,3 +1,4 @@
+import { getIsraelTodayISO, toIsraelDateISO } from './israelDate';
 import { invalidateLocalDbCache } from './localApi';
 import { scheduleCloudPush } from './supabaseSync';
 
@@ -87,7 +88,7 @@ export function getMostRecentOrTodayFridayISO(now = new Date()): string {
   const day = d.getDay(); // 0=Sun .. 5=Fri, 6=Sat
   const diffBackToFriday = day >= 5 ? day - 5 : day + 2;
   d.setDate(d.getDate() - diffBackToFriday);
-  return d.toISOString().slice(0, 10);
+  return toIsraelDateISO(d);
 }
 
 export function loadBackupSnapshots(): BackupSnapshot[] {
@@ -269,7 +270,7 @@ export function deleteBackupSnapshot(snapshotId: string): BackupSnapshot[] {
  * Downloads a full external JSON backup file (`backup-friday-stall-YYYY-MM-DD.json`).
  */
 export function downloadExternalBackupFile(): void {
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getIsraelTodayISO();
   const currentSnapshot = buildCurrentSnapshotObject(
     `קובץ גיבוי חיצוני (${todayIso})`,
     'manual'

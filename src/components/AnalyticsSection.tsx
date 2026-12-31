@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Award, TrendingUp, AlertTriangle, BarChart2, ArrowUpRight, ArrowDownRight } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatILS, formatPercent, formatShortFriday } from '../lib/format';
+import { toIsraelDateISO } from '../lib/israelDate';
 import type { AdminProduct, Order, WasteLogResponse } from '../types';
 
 interface AnalyticsSectionProps {
@@ -28,7 +29,7 @@ interface ProductPerformanceRow {
 function getPreviousDateISO(iso: string, daysBack: number): string {
   const d = new Date(`${iso}T12:00:00`);
   d.setDate(d.getDate() - daysBack);
-  return d.toISOString().slice(0, 10);
+  return toIsraelDateISO(d);
 }
 
 function getPreviousMonth(ym: string): string {

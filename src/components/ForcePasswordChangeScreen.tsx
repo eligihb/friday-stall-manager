@@ -23,10 +23,6 @@ export function ForcePasswordChangeScreen() {
       setError('הסיסמה החדשה חייבת להכיל לפחות 4 תווים או ספרות');
       return;
     }
-    if (cleanNew === '20272027') {
-      setError('אסור לבחור שוב את סיסמת ברירת המחדל (20272027)');
-      return;
-    }
     if (cleanNew !== cleanConfirm) {
       setError('הסיסמאות שהוזנו אינן תואמות');
       return;

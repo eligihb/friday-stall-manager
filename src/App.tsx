@@ -213,8 +213,30 @@ function AppRouter() {
       setAdminTabState(getTabFromHash());
       setSpecialRoute(parseSpecialRoute());
     };
+    const onPageShow = (ev: PageTransitionEvent) => {
+      if (ev.persisted) {
+        if (document.body) {
+          document.body.style.overflow = '';
+          document.body.style.pointerEvents = '';
+        }
+        try {
+          const now = Date.now();
+          const last = Number(window.sessionStorage.getItem('fsm_bfcache_reload_at') || '0');
+          if (now - last > 3000) {
+            window.sessionStorage.setItem('fsm_bfcache_reload_at', String(now));
+            window.location.reload();
+          }
+        } catch {
+          window.location.reload();
+        }
+      }
+    };
     window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      window.removeEventListener('hashchange', onHashChange);
+      window.removeEventListener('pageshow', onPageShow);
+    };
   }, []);
 
   // ייבוא אוטומטי של הזמנה מקישור #/order/:id?d=... למאגר המנהל אם אינה קיימת במכשיר
@@ -391,10 +413,7 @@ function AppRouter() {
   };
 
   const canUseTestOrder = Boolean(
-    realUser &&
-      (Number(realUser.id) === 1 ||
-        Number(realUser.id) === 2 ||
-        ['542452100', '543362775'].includes(String(realUser.phone || '').replace(/\D/g, '').slice(-9)))
+    realUser && (Number(realUser.id) === 1 || Number(realUser.id) === 2)
   );
 
   const impersonationBanner = impersonatedUser ? (
@@ -465,7 +484,7 @@ function AppRouter() {
           {adminTab === 'customer-orders' && <CustomerOrdersPage />}
           {adminTab === 'supplier-orders' && <SupplierOrdersPage />}
           {adminTab === 'charity-orders' && <CharityOrdersPage />}
-          {adminTab === 'order-planning' && <CashAndWastePage />}
+          {adminTab === 'order-planning' && <OrderPlanningPage />}
           {adminTab === 'archive' && <PastOrdersArchivePage />}
           {adminTab === 'users' && <UsersPage />}
           {adminTab === 'products' && <ProductsCatalog />}

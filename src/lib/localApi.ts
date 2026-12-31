@@ -1,3 +1,4 @@
+import { getIsraelTodayISO } from './israelDate';
 import { resolveListPrice } from './pricing';
 import { normalizePaymentMethod } from './paymentMethods';
 import { canCustomerSelfCancel, isBeforePreorderCutoff } from './orderCutoff';
@@ -156,7 +157,7 @@ function round2(n: number): number {
 }
 
 function createInitialDb(): LocalDb {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getIsraelTodayISO();
 
   const products: AdminProduct[] = [
     { id: 1, name: 'לחוח', cost_price: 2.5, supplier_price: 3.7, preorder_price: 6.0, customer_price: 6.0, is_active: true },
@@ -331,7 +332,7 @@ function mergeImportedBackupIntoDb(db: LocalDb): boolean {
         role: 'customer',
         balance: 0,
         notes: 'יובא אוטומטית מקישור הזמנה בוואטסאפ',
-        created_at: new Date().toISOString().slice(0, 10),
+        created_at: getIsraelTodayISO(),
       };
       db.users.push(cust);
       mutated = true;
@@ -404,7 +405,7 @@ function mergeImportedBackupIntoDb(db: LocalDb): boolean {
       paid_amount: 0,
       status: rec.status,
       notes: combinedNotes,
-      created_at: new Date().toISOString().slice(0, 10),
+      created_at: getIsraelTodayISO(),
     });
     mutated = true;
   }
@@ -716,7 +717,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
           supplier_price: p.supplier_price,
           preorder_price: p.preorder_price,
           customer_price: p.customer_price,
-          created_at: new Date().toISOString().slice(0, 10),
+          created_at: getIsraelTodayISO(),
         });
       }
     }
@@ -813,7 +814,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       { name: "חילבה 500 ג'", cost_price: 8.0, supplier_price: 8.0, customer_price: 20.0, preorder_price: 20.0 },
       { name: 'פרנה גדולה', cost_price: 5.0, supplier_price: 9.0, customer_price: 12.0, preorder_price: 12.0 },
     ];
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getIsraelTodayISO();
     for (const item of updatedCatalog) {
       const matchNames = [item.name, ...(item.aliases || [])];
       let prod = db.products.find((p) => matchNames.includes(p.name.trim()));
@@ -1135,7 +1136,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       },
     ];
 
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getIsraelTodayISO();
     for (const def of packDefinitions) {
       const namesToMatch = [def.name, ...(def.aliases || [])];
       const existing = db.products.find(
@@ -1218,7 +1219,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
   // 1) תצורת "מגש" קיימת רק עבור ג'חנון
   // 2) מחירון מפורש לסאלוף ולחוח: יחידה בודדת ₪6 | מארז שלישייה ₪18 (₪6 ליח') | מארז חמישייה ₪27 רגיל / ₪22 מוקדמת
   if (!db.catalogRulesV237) {
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getIsraelTodayISO();
     const byId = new Map(db.products.map((p) => [p.id, p]));
     for (const p of db.products) {
       if (p.sale_format === 'tray') {
@@ -1285,7 +1286,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
 
   // מיגרציה v2.39.0: מחירון מדויק וסדר תצוגה קבוע (מקור אמת אחד sort_order) + העברת אליה כהן ממסובסדות למכירות מיוחדות
   if (!db.catalogExactV239) {
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getIsraelTodayISO();
 
     const ensureProduct = (spec: {
       sku: string;
@@ -1667,7 +1668,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
   }
 
   if (!db.accountsOrderV243) {
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = getIsraelTodayISO();
     const normTail9 = (p?: string) => String(p || '').replace(/\D/g, '').slice(-9);
     const allocUserId = () => {
       const next = Math.max(
@@ -2158,7 +2159,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         role: 'customer',
         balance: 0,
         notes: 'יובא אוטומטית מקישור הזמנה בוואטסאפ',
-        created_at: new Date().toISOString().slice(0, 10),
+        created_at: getIsraelTodayISO(),
       };
       db.users.push(matchedCustomer);
     }
@@ -2249,7 +2250,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       paid_amount: 0,
       status: targetStatus,
       notes: combinedNotes,
-      created_at: new Date().toISOString().slice(0, 10),
+      created_at: getIsraelTodayISO(),
     };
     db.orders.push(newOrder);
     saveDb(db);
@@ -2335,7 +2336,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
           role: 'customer',
           balance: 0,
           notes: 'יובא אוטומטית מקישור ביטול בוואטסאפ',
-          created_at: new Date().toISOString().slice(0, 10),
+          created_at: getIsraelTodayISO(),
         };
         db.users.push(matchedCustomer);
       }
@@ -2368,7 +2369,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         paid_amount: 0,
         status: 'cancel_requested',
         notes: [phone ? `טלפון: ${phone}` : '', dec.nt || ''].filter(Boolean).join(' | '),
-        created_at: new Date().toISOString().slice(0, 10),
+        created_at: getIsraelTodayISO(),
       };
       db.orders.push(order);
     }
@@ -2672,7 +2673,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       role: 'customer',
       balance: 0,
       notes: 'נוצר מתפריט הלקוחות (אלפון)',
-      created_at: new Date().toISOString().slice(0, 10),
+      created_at: getIsraelTodayISO(),
     };
     db.users.push(createdUser);
     saveDb(db, false);
@@ -2894,7 +2895,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         role: 'customer',
         balance: 0,
         notes: 'נרשם אוטומטית מתפריט הלקוחות',
-        created_at: new Date().toISOString().slice(0, 10),
+        created_at: getIsraelTodayISO(),
       };
       db.users.push(matchedCustomer);
     }
@@ -3505,7 +3506,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     if (db.products.some((p) => p.name.trim() === name)) {
       throwErr('מוצר בשם זה כבר קיים במחירון', 409);
     }
-    const effective_date = String(body.effective_date || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const effective_date = String(body.effective_date || getIsraelTodayISO()).slice(0, 10);
     const nextUniqueId = Math.max(
       Number(db.nextIds.products) || 1,
       db.products.reduce((m, p) => Math.max(m, Number(p.id) || 0), 0) + 1
@@ -3569,7 +3570,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       preorder_price: prod.preorder_price,
       subsidized_price: prod.subsidized_price,
       customer_price: prod.customer_price,
-      created_at: new Date().toISOString().slice(0, 10),
+      created_at: getIsraelTodayISO(),
     });
     appendActivityLog(
       {
@@ -3605,7 +3606,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       return { product: prod } as T;
     }
     if (method === 'PUT') {
-      const today = new Date().toISOString().slice(0, 10);
+      const today = getIsraelTodayISO();
       const effective_date = String(body.effective_date || today).slice(0, 10);
       const nextCost = body.cost_price !== undefined ? Math.max(0, Number(body.cost_price)) : prod.cost_price;
       const nextSup = body.supplier_price !== undefined ? Math.max(0, Number(body.supplier_price)) : prod.supplier_price;
@@ -4221,7 +4222,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         db,
         {
           uid: generateUniqueId('pay'),
-          date: new Date().toISOString().slice(0, 10),
+          date: getIsraelTodayISO(),
           friday_date,
           type: 'income',
           category:
@@ -5038,7 +5039,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             if (!already) {
               db.transactions.push({
                 id: db.nextIds.transactions++,
-                date: String(p.date || new Date().toISOString().slice(0, 10)).slice(0, 10),
+                date: String(p.date || getIsraelTodayISO()).slice(0, 10),
                 friday_date: null,
                 type: 'income',
                 category: matchedUser.role === 'supplier' ? 'סגירת חוב ספק' : 'תשלום מלקוח',
@@ -5158,7 +5159,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         ? { default_pricing_mode: String(body.default_pricing_mode) as 'regular' | 'cost' | 'custom' }
         : {}),
       notes: String(body.notes || '').trim(),
-      created_at: new Date().toISOString().slice(0, 10),
+      created_at: getIsraelTodayISO(),
     };
     db.users.push(user);
     appendActivityLog({
@@ -6705,7 +6706,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       db,
       {
         uid: generateUniqueId('pay'),
-        date: new Date().toISOString().slice(0, 10),
+        date: getIsraelTodayISO(),
         friday_date: getActiveWeekRange().fridayDate,
         type: 'income',
         category: 'סגירת חוב ספק',
@@ -7086,11 +7087,11 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       payments.push({
         id,
         entity_id,
-        date: String(body.date || new Date().toISOString().slice(0, 10)).slice(0, 10),
+        date: String(body.date || getIsraelTodayISO()).slice(0, 10),
         amount: round2(amount),
         payment_method: normalizePM(body.payment_method, 'cash'),
         notes: String(body.notes || `תשלום חודשי — ${ent.name}`).trim(),
-        created_at: new Date().toISOString().slice(0, 10),
+        created_at: getIsraelTodayISO(),
       });
       saveDb(db);
       return { id } as T;
@@ -7286,7 +7287,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
 
     if (path === '/api/finance/stall-closeout' && method === 'POST') {
       const fri = String(body.friday_date || getNextFridayISO()).slice(0, 10);
-      const date = String(body.date || new Date().toISOString().slice(0, 10)).slice(0, 10);
+      const date = String(body.date || getIsraelTodayISO()).slice(0, 10);
       const cash = Math.max(0, Number(body.cash_amount || 0));
       const bit = Math.max(0, Number(body.bit_amount || 0));
       const paybox = Math.max(0, Number(body.paybox_amount || 0));
@@ -7589,7 +7590,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
     if (path === '/api/finance/fixed-expenses/apply' && method === 'POST') {
       const freq = String(body.frequency || 'weekly');
       const fri = String(body.friday_date || getNextFridayISO()).slice(0, 10);
-      const date = new Date().toISOString().slice(0, 10);
+      const date = getIsraelTodayISO();
       const items = db.fixed_expenses.filter((f) => f.is_active && (freq === 'all' || f.frequency === freq));
       for (const f of items) {
         db.transactions.push({

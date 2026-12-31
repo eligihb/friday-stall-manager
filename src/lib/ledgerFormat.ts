@@ -1,3 +1,4 @@
+import { toIsraelDateISO } from './israelDate';
 import { formatILS, PAYMENT_METHOD_LABELS } from './format';
 import type { Order, Transaction, User } from '../types';
 
@@ -15,7 +16,7 @@ export function getIsraelTodayISO(now: Date = new Date()): string {
   } catch {
     // fallback
   }
-  return now.toISOString().slice(0, 10);
+  return toIsraelDateISO(now);
 }
 
 export function formatISOToDDMMYYYY(iso?: string | null): string {

@@ -37,7 +37,7 @@ import { SensitiveEditConfirmModal } from './SensitiveEditConfirmModal';
 import { FridaySelector } from './FridaySelector';
 import { SaveButton } from './ui/SaveButton';
 import { PaymentProofUpload, isDigitalPaymentMethod } from './PaymentProofUpload';
-import { UnifiedProductPicker } from './UnifiedProductPicker';
+import { ProductMenuCards } from './ProductMenuCards';
 import { notifyOrderSaved } from './OrderSavedToast';
 import type { AdminProduct, DefaultPricingMode, Order, OrderType, PaymentMethod, SpecialSaleHistorySuggestion, Transaction, User } from '../types';
 
@@ -1542,7 +1542,7 @@ export function QuickAdminOrderModal({
               </div>
             ) : (
               <div className="space-y-2">
-                <UnifiedProductPicker
+                <ProductMenuCards
                   products={products}
                   quantities={quantities}
                   onSetQty={(pid, val) => setQuantities((prev) => ({ ...prev, [pid]: val }))}
@@ -1551,12 +1551,6 @@ export function QuickAdminOrderModal({
                       ? Number((p as AdminProduct).cost_price || 0)
                       : getUnitPrice(p as AdminProduct)
                   }
-                  defaultView="carousel"
-                  compact
-                  twoRowCompact
-                  showLiveCartChips={false}
-                  openQuickQtyForProductId={pickerQuickQtyProductId}
-                  onQuickQtyClosed={() => setPickerQuickQtyProductId(null)}
                 />
 
                 {/* התאמות מחיר / סבסוד ממוקדות רק למוצרים שנבחרו (q > 0) */}
