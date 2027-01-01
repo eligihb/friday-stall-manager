@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import { Copy, Check, Banknote, Building2, Loader2 } from 'lucide-react';
 import { formatILS } from '../lib/format';
 import { loadStorefrontConfig } from '../lib/storefrontConfig';
-import { ensureInitialCloudHydration } from '../lib/supabaseSync';
 import { apiFetch } from '../lib/api';
 
 export type CustomerPaymentChoice = 'prepay' | 'cash_pickup';
@@ -15,6 +14,9 @@ interface QuickCustomerPayBoxProps {
   onPaymentChoiceChange?: (choice: CustomerPaymentChoice) => void;
   prepayMethod?: PrepayMethod;
   onPrepayMethodChange?: (method: PrepayMethod) => void;
+  paymentPhoneOverride?: string;
+  bitLinkOverride?: string;
+  payboxLinkOverride?: string;
 }
 
 export function QuickCustomerPayBox({
@@ -24,10 +26,15 @@ export function QuickCustomerPayBox({
   onPaymentChoiceChange,
   prepayMethod,
   onPrepayMethodChange,
+  paymentPhoneOverride,
+  bitLinkOverride,
+  payboxLinkOverride,
 }: QuickCustomerPayBoxProps) {
   const [cfg, setCfg] = useState(() => loadStorefrontConfig());
   const [settingsPhone, setSettingsPhone] = useState('');
-  const [hydratingPhone, setHydratingPhone] = useState(() => !loadStorefrontConfig().paymentPhone);
+  const [hydratingPhone, setHydratingPhone] = useState(
+    () => !paymentPhoneOverride && !loadStorefrontConfig().paymentPhone
+  );
   const [internalChoice, setInternalChoice] = useState<CustomerPaymentChoice>('prepay');
   const [internalPrepayMethod, setInternalPrepayMethod] = useState<PrepayMethod>(null);
   const [copied, setCopied] = useState(false);
@@ -36,15 +43,10 @@ export function QuickCustomerPayBox({
   useEffect(() => {
     let active = true;
     const refreshFromLocalAndCloud = async () => {
-      try {
-        await ensureInitialCloudHydration();
-      } catch {
-        // ignore
-      }
       if (!active) return;
       const fresh = loadStorefrontConfig();
       setCfg(fresh);
-      if (!fresh.paymentPhone) {
+      if (!paymentPhoneOverride && !fresh.paymentPhone) {
         try {
           const sf = await apiFetch<{ order_phone?: string; admin_whatsapp_phone?: string }>(
             '/api/public/storefront'
@@ -72,7 +74,7 @@ export function QuickCustomerPayBox({
       window.removeEventListener('storage', onSync);
       window.removeEventListener('fsm-cloud-synced', onSync);
     };
-  }, []);
+  }, [paymentPhoneOverride]);
 
   if (amountToPay <= 0) return null;
 
@@ -89,7 +91,7 @@ export function QuickCustomerPayBox({
     onPrepayMethodChange?.(next);
   };
 
-  const displayPhone = (cfg.paymentPhone || settingsPhone).trim();
+  const displayPhone = (paymentPhoneOverride || cfg.paymentPhone || settingsPhone).trim();
   const cleanPhone = displayPhone.replace(/[^\d]/g, '');
 
   const copyTextSafe = async (text: string) => {
@@ -123,8 +125,8 @@ export function QuickCustomerPayBox({
     triggerCopyToast(`המספר ${displayPhone} הועתק! בחרו 'העברה לפי מספר נייד' והדביקו`);
   };
 
-  const bitHref = cfg.bitLink.trim() || 'https://www.bitpay.co.il/app';
-  const payboxHref = cfg.payboxLink.trim() || 'https://payboxapp.page.link';
+  const bitHref = (bitLinkOverride || cfg.bitLink || '').trim() || 'https://www.bitpay.co.il/app';
+  const payboxHref = (payboxLinkOverride || cfg.payboxLink || '').trim() || 'https://payboxapp.page.link';
 
   const handleOpenApp = (method: 'bit' | 'paybox') => {
     setPrepay(method);

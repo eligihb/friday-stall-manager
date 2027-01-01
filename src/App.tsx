@@ -28,6 +28,7 @@ import { SupplierPortal } from './pages/SupplierPortal';
 import { CustomerPortal } from './pages/CustomerPortal';
 import { CustomerLivePortal } from './pages/CustomerLivePortal';
 import { QuickApproveView } from './pages/QuickApproveView';
+import { MasterDataCenterPage } from './pages/MasterDataCenterPage';
 import { ApproveCancelView } from './pages/ApproveCancelView';
 import { FlyerPage } from './pages/FlyerPage';
 import { APP_BRAND_NAME } from './lib/version';
@@ -64,6 +65,8 @@ const VALID_TABS: AdminTab[] = [
 
 function parseSpecialRoute(): {
   customerPortalId: number | null;
+  portalToken: string | null;
+  isSecureCustomerPortal: boolean;
   supplierPortalId: number | null;
   quickApproveOrderId: number | null;
   approveCancelOrderId: number | null;
@@ -71,104 +74,10 @@ function parseSpecialRoute(): {
   encodedOrderData: string | null;
   isDigitalMenu: boolean;
 } {
-  const rawHash = window.location.hash.replace(/^#\/?/, '');
-  const [hashPath, hashQuery] = rawHash.split('?');
-  const hashParams = new URLSearchParams(hashQuery || '');
-  const searchParams = new URLSearchParams(window.location.search);
-  const encodedOrderData = hashParams.get('d') || searchParams.get('d') || null;
-
-  if (hashPath === 'menu' || hashPath === 'order') {
-    return {
-      customerPortalId: null,
-      supplierPortalId: null,
-      quickApproveOrderId: null,
-      approveCancelOrderId: null,
-      directOrderId: null,
-      encodedOrderData: null,
-      isDigitalMenu: true,
-    };
-  }
-
-  const queryCustomer = searchParams.get('customer');
-  if (queryCustomer && /^\d+$/.test(queryCustomer)) {
-    return {
-      customerPortalId: Number(queryCustomer),
-      supplierPortalId: null,
-      quickApproveOrderId: null,
-      approveCancelOrderId: null,
-      directOrderId: null,
-      encodedOrderData: null,
-      isDigitalMenu: false,
-    };
-  }
-
-  const cMatch = hashPath.match(/^c\/(\d+)/);
-  if (cMatch) {
-    return {
-      customerPortalId: Number(cMatch[1]),
-      supplierPortalId: null,
-      quickApproveOrderId: null,
-      approveCancelOrderId: null,
-      directOrderId: null,
-      encodedOrderData: null,
-      isDigitalMenu: false,
-    };
-  }
-
-  const sMatch = hashPath.match(/^s\/(\d+)/);
-  if (sMatch) {
-    return {
-      customerPortalId: null,
-      supplierPortalId: Number(sMatch[1]),
-      quickApproveOrderId: null,
-      approveCancelOrderId: null,
-      directOrderId: null,
-      encodedOrderData: null,
-      isDigitalMenu: false,
-    };
-  }
-
-  const approveMatch = hashPath.match(/^approve(?:-quick)?\/(\d+)/);
-  if (approveMatch) {
-    return {
-      customerPortalId: null,
-      supplierPortalId: null,
-      quickApproveOrderId: Number(approveMatch[1]),
-      approveCancelOrderId: null,
-      directOrderId: null,
-      encodedOrderData,
-      isDigitalMenu: false,
-    };
-  }
-
-  const cancelApproveMatch = hashPath.match(/^approve-cancel\/(\d+)/);
-  if (cancelApproveMatch) {
-    return {
-      customerPortalId: null,
-      supplierPortalId: null,
-      quickApproveOrderId: null,
-      approveCancelOrderId: Number(cancelApproveMatch[1]),
-      directOrderId: null,
-      encodedOrderData,
-      isDigitalMenu: false,
-    };
-  }
-
-  const orderMatch = hashPath.match(/^order\/(\d+)/);
-  if (orderMatch) {
-    return {
-      customerPortalId: null,
-      supplierPortalId: null,
-      quickApproveOrderId: null,
-      approveCancelOrderId: null,
-      directOrderId: Number(orderMatch[1]),
-      encodedOrderData,
-      isDigitalMenu: false,
-    };
-  }
-
-  return {
+  const empty = {
     customerPortalId: null,
+    portalToken: null,
+    isSecureCustomerPortal: false,
     supplierPortalId: null,
     quickApproveOrderId: null,
     approveCancelOrderId: null,
@@ -176,6 +85,56 @@ function parseSpecialRoute(): {
     encodedOrderData: null,
     isDigitalMenu: false,
   };
+  const rawHash = window.location.hash.replace(/^#\/?/, '');
+  const [hashPath, hashQuery] = rawHash.split('?');
+  const hashParams = new URLSearchParams(hashQuery || '');
+  const searchParams = new URLSearchParams(window.location.search);
+  const encodedOrderData = hashParams.get('d') || searchParams.get('d') || null;
+
+  // קישור פורטל לקוח אישי מאובטח (#/p/:token או #/portal)
+  const pMatch = hashPath.match(/^p\/([A-Za-z0-9_-]{16,})/);
+  if (pMatch) {
+    return { ...empty, portalToken: pMatch[1], isSecureCustomerPortal: true };
+  }
+  if (hashPath === 'portal') {
+    return { ...empty, isSecureCustomerPortal: true };
+  }
+
+  if (hashPath === 'menu' || hashPath === 'order') {
+    return { ...empty, isDigitalMenu: true };
+  }
+
+  const queryCustomer = searchParams.get('customer');
+  if (queryCustomer && /^\d+$/.test(queryCustomer)) {
+    return { ...empty, customerPortalId: Number(queryCustomer) };
+  }
+
+  const cMatch = hashPath.match(/^c\/(\d+)/);
+  if (cMatch) {
+    return { ...empty, customerPortalId: Number(cMatch[1]) };
+  }
+
+  const sMatch = hashPath.match(/^s\/(\d+)/);
+  if (sMatch) {
+    return { ...empty, supplierPortalId: Number(sMatch[1]) };
+  }
+
+  const approveMatch = hashPath.match(/^approve(?:-quick)?\/(\d+)/);
+  if (approveMatch) {
+    return { ...empty, quickApproveOrderId: Number(approveMatch[1]), encodedOrderData };
+  }
+
+  const cancelApproveMatch = hashPath.match(/^approve-cancel\/(\d+)/);
+  if (cancelApproveMatch) {
+    return { ...empty, approveCancelOrderId: Number(cancelApproveMatch[1]), encodedOrderData };
+  }
+
+  const orderMatch = hashPath.match(/^order\/(\d+)/);
+  if (orderMatch) {
+    return { ...empty, directOrderId: Number(orderMatch[1]), encodedOrderData };
+  }
+
+  return empty;
 }
 
 function getTabFromHash(): AdminTab {
@@ -185,7 +144,15 @@ function getTabFromHash(): AdminTab {
 }
 
 function AppRouter() {
-  const { user, realUser, impersonatedUser, stopImpersonation, loading } = useAuth();
+  const {
+    user,
+    realUser,
+    impersonatedUser,
+    stopImpersonation,
+    loading,
+    isPasswordRecoveryMode,
+    isSupabaseAdminAuthenticated,
+  } = useAuth();
   const [adminTab, setAdminTabState] = useState<AdminTab>(() => getTabFromHash());
   const [specialRoute, setSpecialRoute] = useState(() => parseSpecialRoute());
   const [guestSession, setGuestSession] = useState<GuestSession | null>(() => loadGuestSession());
@@ -334,27 +301,17 @@ function AppRouter() {
     );
   }
 
-  // אישור מיידי מהיר ללא טעינת מסכי הניהול
-  if (specialRoute.quickApproveOrderId !== null) {
+  // פורטל לקוח מאובטח באמצעות קישור אישי (#/p/:token או #/portal)
+  if (specialRoute.isSecureCustomerPortal) {
     return (
-      <QuickApproveView
-        orderId={specialRoute.quickApproveOrderId}
-        encodedData={specialRoute.encodedOrderData}
+      <CustomerLivePortal
+        portalToken={specialRoute.portalToken}
+        isSecurePortal={true}
       />
     );
   }
 
-  // אישור / דחיית בקשת ביטול הזמנה ע"י מנהל (#/approve-cancel/:id?d=...)
-  if (specialRoute.approveCancelOrderId !== null) {
-    return (
-      <ApproveCancelView
-        orderId={specialRoute.approveCancelOrderId}
-        encodedData={specialRoute.encodedOrderData}
-      />
-    );
-  }
-
-  // אזור אישי חי ללקוח ללא סיסמה (#/c/:id או ?customer=:id)
+  // אזור אישי חי ללקוח (תאימות לאחור זמנית ל-#/c/:id עד נעילת שלב 5)
   if (specialRoute.customerPortalId !== null) {
     return <CustomerLivePortal customerId={specialRoute.customerPortalId} />;
   }
@@ -375,9 +332,34 @@ function AppRouter() {
     );
   }
 
-  // הקישור הרגיל (/) וכל נתיב פנימי ללא התחברות מציגים אך ורק את מסך הכניסה הנקי לרשומים בלבד
-  if (!user) {
+  // הקישור הרגיל (/) וכל נתיב מנהל (כולל אישור הזמנה/ביטול) דורשים התחברות מנהל מאומתת ב-Supabase Auth
+  if (isPasswordRecoveryMode || !user) {
     return <AuthScreen />;
+  }
+
+  // מסכי מנהל (אישור מהיר / אישור ביטול) — מותרים אך ורק למנהל מאומת ב-Supabase Auth
+  if (specialRoute.quickApproveOrderId !== null) {
+    if (!isSupabaseAdminAuthenticated) {
+      return <AuthScreen />;
+    }
+    return (
+      <QuickApproveView
+        orderId={specialRoute.quickApproveOrderId}
+        encodedData={specialRoute.encodedOrderData}
+      />
+    );
+  }
+
+  if (specialRoute.approveCancelOrderId !== null) {
+    if (!isSupabaseAdminAuthenticated) {
+      return <AuthScreen />;
+    }
+    return (
+      <ApproveCancelView
+        orderId={specialRoute.approveCancelOrderId}
+        encodedData={specialRoute.encodedOrderData}
+      />
+    );
   }
 
   // חסימת כניסה חובה עד להחלפת סיסמת ברירת מחדל (כולל ברענון דף / Session)
@@ -495,6 +477,7 @@ function AppRouter() {
           {adminTab === 'profitability' && <ProfitabilityInsightsPage />}
           {adminTab === 'insights-briefing' && <InsightsBriefingPage />}
           {adminTab === 'eliyah-handoff' && <EliyahHandoffPage onNavigate={setAdminTab} />}
+          {adminTab === 'master-data-center' && user.role === 'admin' && <MasterDataCenterPage />}
           {adminTab === 'reports' && (
             <div className="space-y-8">
               <FinancePage viewMode="analytics" />

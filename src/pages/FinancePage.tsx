@@ -66,6 +66,8 @@ import {
   findUnlinkedOrderPayments,
   isBakeryPaymentTransaction,
   resolveExpenseScope,
+  getReversedTransactionRefs,
+  isTransactionReversed,
 } from '../lib/accountingEngine';
 import type { AdminProduct, ExpenseScope, FixedExpense, Order, PaymentMethod, Transaction, User, WasteLogResponse } from '../types';
 
@@ -543,6 +545,7 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
   }, [periodTransactionsAll, ledgerFilter]);
 
   const periodCashflowSummary = useMemo(() => {
+    const reversedRefs = getReversedTransactionRefs(transactions);
     let actualIncome = 0;
     let openingBalancesTotal = 0;
     let paidExpenses = 0;
@@ -550,7 +553,7 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
     for (const t of periodTransactionsAll) {
       const amt = Number(t.amount) || 0;
       if (t.type === 'income') {
-        if (t.status === 'pending' || t.status === 'refunded') continue;
+        if (t.status === 'pending' || t.status === 'refunded' || isTransactionReversed(t, reversedRefs)) continue;
         if (t.is_opening_balance) {
           openingBalancesTotal += amt;
         } else {
@@ -568,7 +571,7 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
       paidExpenses: Math.round(paidExpenses * 100) / 100,
       openDebts: Math.round(openDebts * 100) / 100,
     };
-  }, [periodTransactionsAll]);
+  }, [periodTransactionsAll, transactions]);
 
   const templateHistoryMap = useMemo(() => {
     const map = new Map<
@@ -866,7 +869,7 @@ export function FinancePage({ viewMode = 'journal' }: FinancePageProps) {
       transactions.map((t) => [
         t.date,
         t.friday_date || '',
-        t.type === 'income' ? 'הכנסה' : 'הוצאה',
+        t.is_reversal ? 'ביטול הכנסה (היפוך)' : t.type === 'income' ? 'הכנסה' : 'הוצאה',
         t.category,
         PAYMENT_METHOD_LABELS[t.payment_method],
         t.type === 'income' ? t.amount : -t.amount,

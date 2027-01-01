@@ -2,6 +2,10 @@
 <html lang="he" dir="rtl">
   <head>
     <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://*.supabase.co; connect-src 'self' https://*.supabase.co wss://*.supabase.co; object-src 'none'; base-uri 'self'; form-action 'self'"
+    />
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
     <meta http-equiv="Pragma" content="no-cache" />
     <meta http-equiv="Expires" content="0" />
@@ -16,41 +20,6 @@
   </head>
   <body class="bg-[#FAF6F0] text-[#1E242B] antialiased selection:bg-[#C85A17]/20 selection:text-[#7C2D12]">
     <div id="root"></div>
-    <script>
-      (function () {
-        try {
-          var clearDomLocks = function () {
-            if (document.body) {
-              document.body.style.overflow = '';
-              document.body.style.pointerEvents = '';
-            }
-            if (document.documentElement) {
-              document.documentElement.style.overflow = '';
-            }
-          };
-          window.addEventListener('pageshow', function (e) {
-            if (e && e.persisted) {
-              clearDomLocks();
-              try {
-                var now = Date.now();
-                var last = Number(window.sessionStorage.getItem('fsm_bfcache_reload_at') || '0');
-                if (now - last > 3000) {
-                  window.sessionStorage.setItem('fsm_bfcache_reload_at', String(now));
-                  window.location.reload();
-                }
-              } catch (_) {
-                window.location.reload();
-              }
-            }
-          });
-          document.addEventListener('visibilitychange', function () {
-            if (document.visibilityState === 'visible') {
-              clearDomLocks();
-            }
-          });
-        } catch (_) {}
-      })();
-    </script>
     <script type="module" src="./src/main.tsx"></script>
   </body>
 </html>

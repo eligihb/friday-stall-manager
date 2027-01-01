@@ -226,11 +226,13 @@ export function computeOrderFinancials(params: {
   if (paidOverride !== undefined) {
     rawPaidAmount = round2(Math.max(0, paidOverride));
   } else if (transactions && transactions.length > 0) {
+    const reversed = getReversedTransactionRefs(transactions);
     const linked = transactions.filter(
       (t) =>
         t.type === 'income' &&
         t.status !== 'pending' &&
         t.status !== 'refunded' &&
+        !isTransactionReversed(t, reversed) &&
         (Number(t.order_id) === Number(order.id) || String(t.notes || '').includes(`#${order.id}`))
     );
     if (linked.length > 0) {
@@ -328,6 +330,7 @@ export function computeUserLedger(params: {
 
   // דה-דופליקציה הגנתית כדי שכפילויות טרם-ניקוי לא ינפחו זכות לקוח בכרטסת
   const safeTransactions = deduplicateTransactionsDefensive(transactions);
+  const reversed = getReversedTransactionRefs(safeTransactions);
 
   const userIncomeTx = safeTransactions
     .filter(
@@ -336,6 +339,7 @@ export function computeUserLedger(params: {
         t.type === 'income' &&
         t.status !== 'pending' &&
         t.status !== 'refunded' &&
+        !isTransactionReversed(t, reversed) &&
         Number(t.amount) > 0
     )
     .sort((a, b) => (a.date || '').localeCompare(b.date || '') || a.id - b.id);
@@ -533,6 +537,41 @@ export function isCentralizedPayerOrder(
 /**
  * מקור אמת יחיד לסטטוס הכיסוי והגבייה של הזמנה אל מול הכרטסת של הלקוח/ספק/משלם.
  */
+/**
+ * אוסף את כל מזהי התנועות המקוריות שכבר קיימת עבורן תנועת היפוך (Append-Only) בכרטסת.
+ * מאפשר לשמר את תנועת המקור ללא שינוי (immutable) ולנטרל אותה חשבונאית באופן עקבי בכל הדוחות והיתרות.
+ */
+export function getReversedTransactionRefs(transactions: Transaction[] = []): {
+  ids: Set<number>;
+  uids: Set<string>;
+} {
+  const ids = new Set<number>();
+  const uids = new Set<string>();
+  for (const t of transactions || []) {
+    if (!t) continue;
+    if (t.is_reversal || t.reversal_of_tx_id != null || t.reversal_of_tx_uid) {
+      if (t.reversal_of_tx_id != null && Number.isFinite(Number(t.reversal_of_tx_id))) {
+        ids.add(Number(t.reversal_of_tx_id));
+      }
+      if (t.reversal_of_tx_uid) {
+        uids.add(String(t.reversal_of_tx_uid));
+      }
+    }
+  }
+  return { ids, uids };
+}
+
+export function isTransactionReversed(
+  t: Transaction | null | undefined,
+  reversed: { ids: Set<number>; uids: Set<string> }
+): boolean {
+  if (!t) return false;
+  if (t.is_reversal) return true;
+  if (t.id != null && reversed.ids.has(Number(t.id))) return true;
+  if (t.uid && reversed.uids.has(String(t.uid))) return true;
+  return false;
+}
+
 export function resolveOrderLedgerCoverage(params: {
   order: Pick<
     Order,
@@ -546,6 +585,7 @@ export function resolveOrderLedgerCoverage(params: {
     | 'recurring_template_id'
     | 'bundle_id'
     | 'is_test_order'
+    | 'excludeFromAutoCreditCoverage'
   > & { friday_date?: string };
   ownerUser?: Pick<User, 'name' | 'role' | 'customer_type' | 'default_pricing_mode'> | null;
   userLedger?: UserLedgerResult | null;
@@ -598,8 +638,24 @@ export function resolveOrderLedgerCoverage(params: {
     return cutoff ? now.getTime() >= cutoff.getTime() : true;
   })();
 
-  const ledgerPaid = userLedger?.paidByOrderId?.[order.id];
+  const ledgerPaid = order.excludeFromAutoCreditCoverage
+    ? undefined
+    : userLedger?.paidByOrderId?.[order.id];
   const rawPaid = round2(Math.max(0, Number(order.paid_amount) || 0));
+
+  // החלטת מנהל מפורשת "סמן לא שולם" גוברת על כיסוי FIFO אוטומטי מיתרת זכות עבור ההזמנה המסוימת בלבד
+  // (גם ב-0 וגם בתשלום חלקי! יתרת הלקוח הכללית ב-computeUserLedger אינה מושפעת כלל)
+  if (order.excludeFromAutoCreditCoverage && rawPaid <= 0.005) {
+    return {
+      kind: 'unpaid',
+      label: 'לא שולם',
+      isCollectibleUnpaid: true,
+      openCollectibleAmount: total,
+      effectivePaidAmount: 0,
+      futureDueAmount: 0,
+    };
+  }
+
   const effectivePaid = round2(
     Math.min(total, ledgerPaid !== undefined ? Math.max(ledgerPaid, rawPaid) : rawPaid)
   );
@@ -738,10 +794,13 @@ export function getOrderPaymentSummary(
   const seenSigs = new Set<string>();
   const linkedTxs: Transaction[] = [];
 
+  const reversed = getReversedTransactionRefs(transactions);
+
   for (const t of transactions || []) {
     if (!t || t.type !== 'income') continue;
     const st = String(t.status || '').toLowerCase();
     if (st === 'pending' || st === 'refunded' || st === 'rejected' || st === 'cancelled') continue;
+    if (isTransactionReversed(t, reversed)) continue;
     const amt = round2(Number(t.amount) || 0);
     if (amt <= 0) continue;
 
@@ -971,6 +1030,7 @@ export function findUnlinkedOrderPayments(params: {
     return m ? Number(m[1]) : null;
   };
 
+  const reversedSafe = getReversedTransactionRefs(safeTxs);
   const results: UnlinkedOrderPaymentItem[] = [];
   for (const o of orders) {
     if (o.is_test_order || o.status === 'cancelled' || o.status === 'deleted_by_vendor' || o.order_type === 'charity') {
@@ -982,7 +1042,7 @@ export function findUnlinkedOrderPayments(params: {
     const activeLinkedTxSum = round2(
       safeTxs
         .filter((t) => {
-          if (t.type !== 'income' || t.status === 'pending' || t.status === 'refunded' || (Number(t.amount) || 0) <= 0) return false;
+          if (t.type !== 'income' || t.status === 'pending' || t.status === 'refunded' || isTransactionReversed(t, reversedSafe) || (Number(t.amount) || 0) <= 0) return false;
           if (extractOid(t) === Number(o.id)) return true;
           const cat = String(t.category || '');
           if (
@@ -1195,10 +1255,11 @@ export function computeFridayPnL(params: {
 
   // תשלומים בכרטסת שאינם מזומן (ביט / פייבוקס / העברה / צ'ק) המשויכים לשישי/הזמנות אלו (מידע בלבד — לא מתווסף כפול מעל preOrdersRevenue)
   const weekOrderIds = new Set(weekOrders.map((o) => Number(o.id)));
+  const reversedForFri = getReversedTransactionRefs(transactions);
   const ledgerNonCashPaymentsForFriday = round2(
     transactions
       .filter((t) => {
-        if (t.type !== 'income' || t.status === 'pending' || t.status === 'refunded' || t.is_opening_balance || t.payment_method === 'cash') return false;
+        if (t.type !== 'income' || t.status === 'pending' || t.status === 'refunded' || isTransactionReversed(t, reversedForFri) || t.is_opening_balance || t.payment_method === 'cash') return false;
         if (t.order_id && weekOrderIds.has(Number(t.order_id))) return true;
         if (t.friday_date === fridayDate) return true;
         return false;

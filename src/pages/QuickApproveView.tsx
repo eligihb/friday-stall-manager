@@ -4,6 +4,7 @@ import { apiFetch } from '../lib/api';
 import { ensureInitialCloudHydration } from '../lib/supabaseSync';
 import { formatFridayLabel, formatILS } from '../lib/format';
 import { decodeOrderLinkPayload, persistImportedOrderBackup } from '../lib/orderLinkCodec';
+import { useAuth } from '../context/AuthContext';
 
 interface QuickApproveViewProps {
   orderId: number;
@@ -18,6 +19,7 @@ interface ConfirmedOrderSnapshot {
 }
 
 export function QuickApproveView({ orderId, encodedData }: QuickApproveViewProps) {
+  const { isSupabaseAdminAuthenticated } = useAuth();
   // State מקומי עצמאי ונעול: מרגע שאוכלס, תמיד מציג הצלחה ולעולם לא נדרס ע"י טעינות רקע
   const [confirmedOrder, setConfirmedOrder] = useState<ConfirmedOrderSnapshot | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
@@ -27,6 +29,11 @@ export function QuickApproveView({ orderId, encodedData }: QuickApproveViewProps
   const lockedSuccessRef = useRef<boolean>(false);
 
   useEffect(() => {
+    if (!isSupabaseAdminAuthenticated) {
+      setErrMsg('נדרשת התחברות מנהל מאומתת ב-Supabase Auth לאישור הזמנה');
+      setLoading(false);
+      return;
+    }
     const runKey = `${orderId}::${encodedData || ''}`;
     if (lockedSuccessRef.current || startedKeyRef.current === runKey) {
       return;

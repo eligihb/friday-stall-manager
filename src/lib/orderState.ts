@@ -9,6 +9,7 @@ import type {
   Order,
   OrderAuditEntry,
   OrderItem,
+  OrderStatus,
   OrderVisibility,
   PaymentMethod as LedgerPaymentMethod,
   PaymentSubmission,
@@ -111,14 +112,25 @@ export function deriveOrderPaymentSummary(
   });
 
   const orderTotal = base.orderTotal;
-  const covPaid = opts?.coverage ? Math.max(0, Number(opts.coverage.effectivePaidAmount) || 0) : 0;
-  // approvedPaid אך ורק מתנועות מאושרות בכרטסת (או כיסוי FIFO מאושר)
+  // כאשר ההזמנה מוחרגת מכיסוי FIFO אוטומטי (כולל בתשלום חלקי!) — לא נשתמש בכיסוי אוטומטי מיתרת זכות
+  const excludeAutoCredit = Boolean(order.excludeFromAutoCreditCoverage);
+  const covPaid =
+    !excludeAutoCredit && opts?.coverage
+      ? Math.max(0, Number(opts.coverage.effectivePaidAmount) || 0)
+      : 0;
+  // approvedPaid אך ורק מתנועות מאושרות בכרטסת (או כיסוי FIFO מאושר, אלא אם המנהל החריג מפורשות ב"סמן לא שולם")
   const approvedPaid = round2(Math.min(orderTotal, Math.max(base.paidAmount, covPaid)));
   const balanceDue = round2(Math.max(0, orderTotal - approvedPaid));
 
-  const pendingSubmissions = (order.paymentSubmissions || []).filter(
-    (s) => s && s.status === 'pending_approval'
-  );
+  const unpaidAtMs = order.manuallyMarkedUnpaidAt ? Date.parse(order.manuallyMarkedUnpaidAt) : NaN;
+  const pendingSubmissions = (order.paymentSubmissions || []).filter((s) => {
+    if (!s || s.status !== 'pending_approval') return false;
+    if (Number.isFinite(unpaidAtMs)) {
+      const createdMs = Date.parse(s.createdAt || '');
+      if (Number.isFinite(createdMs) && createdMs <= unpaidAtMs) return false;
+    }
+    return true;
+  });
   const pendingTxs = findPendingTransactionsForOrder(order, ledgerTransactions);
 
   const pendingSubSum = round2(
@@ -130,7 +142,14 @@ export function deriveOrderPaymentSummary(
   const pendingDeclared = Math.max(pendingSubSum, pendingTxSum);
   const hasPendingAdditional = pendingDeclared > 0.005 || pendingSubmissions.length > 0 || pendingTxs.length > 0;
 
-  const bitClickedAt = order.bitClickedAt || undefined;
+  // מניעת החזרת הזמנה ל-pending_approval ע"י דיווח Bit ישן שקדם לסימון המפורש "לא שולם"
+  const rawBitClickedAt = order.bitClickedAt || undefined;
+  const bitClickedAt = (() => {
+    if (!rawBitClickedAt) return undefined;
+    if (!Number.isFinite(unpaidAtMs)) return rawBitClickedAt;
+    const bitMs = Date.parse(rawBitClickedAt);
+    return Number.isFinite(bitMs) && bitMs > unpaidAtMs ? rawBitClickedAt : undefined;
+  })();
   const primaryMethod: PaymentMethod | undefined =
     mapLedgerMethodToOrderPaymentMethod(base.latestPayment?.method) ||
     pendingSubmissions[0]?.method ||
@@ -238,6 +257,21 @@ export function deriveOrderPaymentSummary(
  * - ביטול לבקשת לקוח (customer_request / cancelled) -> נראית כ"מבוטלת"
  * - מחיקת מערכת / מחיקה לצמיתות (hidden_system_deleted / deleted_by_vendor) -> מוסתרת לגמרי
  */
+/**
+ * נרמול סטטוס הזמנה קנוני: מאחד cancel_requested (מורשת) אל cancel_pending בלי למחוק נתונים ישנים.
+ */
+export function normalizeOrderStatus(status: OrderStatus | string | null | undefined): OrderStatus {
+  if (status === 'cancel_requested') return 'cancel_pending';
+  return (status || 'pending') as OrderStatus;
+}
+
+/**
+ * בודק האם ההזמנה במצב ממתין לאישור ביטול (כולל תאימות לאחור ל-cancel_requested).
+ */
+export function isCancelPendingStatus(status: OrderStatus | string | null | undefined): boolean {
+  return status === 'cancel_pending' || status === 'cancel_requested';
+}
+
 export function isOrderVisibleToCustomer(order: Order): boolean {
   if (order.visibility === 'hidden_system_deleted') return false;
   if (order.cancelKind === 'system_delete' || order.cancelKind === 'permanent_delete') return false;

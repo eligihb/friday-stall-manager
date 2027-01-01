@@ -20,7 +20,14 @@ import {
   SELLER_WHATSAPP_MISSING_ERROR,
 } from '../lib/businessConfig';
 import { getOrderProgressMeta } from '../lib/orderProgress';
-import { ensureInitialCloudHydration } from '../lib/supabaseSync';
+import {
+  authenticateCustomerPortal,
+  fetchCustomerPortalData,
+  fetchProofSignedUrl,
+  fetchPublicCatalog,
+  getStoredPortalSessionToken,
+  type CustomerPortalProofMeta,
+} from '../lib/publicEdgeApi';
 import {
   computeEffectiveOrderTotal,
   computeOrderPromoSavings,
@@ -29,7 +36,7 @@ import {
   isBeforeFridayCancelCutoff,
   ORDER_STATUS_LABELS,
 } from '../lib/format';
-import { deriveOrderPaymentSummary } from '../lib/orderState';
+import { deriveOrderPaymentSummary, isCancelPendingStatus } from '../lib/orderState';
 import { computeUserLedger, resolveOrderLedgerCoverage } from '../lib/accountingEngine';
 import type { Transaction } from '../types';
 import { CUSTOMER_LOCKED_MESSAGE } from '../lib/orderLifecycle';
@@ -43,7 +50,9 @@ import { APP_BRAND_NAME } from '../lib/version';
 import type { BusinessSettings, Order, OrderStatus, User } from '../types';
 
 interface CustomerLivePortalProps {
-  customerId: number;
+  customerId?: number;
+  portalToken?: string | null;
+  isSecurePortal?: boolean;
 }
 
 const PROGRESS_STEPS: Array<{ key: OrderStatus; label: string; color: string; step: number }> = [
@@ -96,11 +105,17 @@ function getPaymentBadge(
   return { label: 'טרם שולם', cls: 'bg-red-100 text-red-800 border-red-300' };
 }
 
-export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
+export function CustomerLivePortal({
+  customerId,
+  portalToken,
+  isSecurePortal = false,
+}: CustomerLivePortalProps) {
   const { refreshTick } = useFriday();
   const [customer, setCustomer] = useState<User | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [edgeProofs, setEdgeProofs] = useState<CustomerPortalProofMeta[]>([]);
+  const [loadingProofId, setLoadingProofId] = useState<string | null>(null);
 
   const customerLedger = useMemo(
     () =>
@@ -150,36 +165,102 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
   useEffect(() => {
     let active = true;
     setLoading(true);
+    setError('');
     const loadFromCloudThenLocal = async () => {
       try {
-        // המתנה לטעינת הענן לפני הצגת הפרטים (למניעת "אין הזמנות" במכשיר חיצוני)
-        await ensureInitialCloudHydration(false);
-
-        const fetchHist = () =>
-          apiFetch<{ customer: User | null; orders: Order[]; transactions?: Transaction[] }>(
-            `/api/public/customer-history?customer_id=${customerId}`
-          ).catch(() => ({ customer: null as User | null, orders: [] as Order[], transactions: [] as Transaction[] }));
-
-        let histRes = await fetchHist();
-        // אם הלקוח או ההזמנות לא נמצאו בזיכרון המקומי — בצע שליפה רעננה מהענן לפני הצגת הודעה
-        if (!histRes.customer || (histRes.orders || []).length === 0) {
-          await ensureInitialCloudHydration(true);
-          histRes = await fetchHist();
+        // שלב 3: אימות קישור אישי #/p/<token> — החלפת טוקן בסשן sessionStorage וניקוי מה-URL
+        if (portalToken) {
+          try {
+            await authenticateCustomerPortal(portalToken);
+          } catch (authErr) {
+            if (!active) return;
+            setCustomer(null);
+            setOrders([]);
+            setTransactions([]);
+            setEdgeProofs([]);
+            setError(
+              authErr instanceof Error
+                ? authErr.message
+                : 'הקישור האישי אינו תקף או שפג תוקפו. יש לבקש קישור חדש מהמוכר.'
+            );
+            return;
+          }
         }
 
-        const sfRes = await apiFetch<{
+        // ניתוק מלא מ-stall_sync: אם קיים סשן פורטל מאומת (#/p/<token> או #/portal) — שולפים דרך Edge Function מאובטחת בלבד
+        let histRes: { customer: User | null; orders: Order[]; transactions?: Transaction[] } = {
+          customer: null,
+          orders: [],
+          transactions: [],
+        };
+        let loadedEdgeProofs: CustomerPortalProofMeta[] = [];
+
+        if (isSecurePortal || getStoredPortalSessionToken()) {
+          const edgeData = await fetchCustomerPortalData().catch(() => null);
+          if (edgeData?.customer) {
+            histRes = {
+              customer: {
+                id: edgeData.customer.id,
+                name: edgeData.customer.name,
+                phone: edgeData.customer.phone,
+                email: '',
+                role: 'customer',
+                balance: edgeData.customer.balance,
+                notes: '',
+              },
+              orders: (edgeData.orders || []) as Order[],
+              transactions: (edgeData.transactions || []) as Transaction[],
+            };
+            loadedEdgeProofs = Array.isArray(edgeData.proofs) ? edgeData.proofs : [];
+          } else if (isSecurePortal) {
+            // Fail-closed: במסלול פורטל מאובטח (#/p/:token או #/portal) אסור ליפול אחורה ל-customer-history!
+            if (!active) return;
+            setCustomer(null);
+            setOrders([]);
+            setTransactions([]);
+            setEdgeProofs([]);
+            setError('סשן האזור האישי פג או שאינו מאומת. יש להיכנס מחדש דרך הקישור האישי שנשלח אליך.');
+            return;
+          }
+        }
+
+        if (!histRes.customer && !isSecurePortal && typeof customerId === 'number' && customerId > 0) {
+          histRes = await apiFetch<{ customer: User | null; orders: Order[]; transactions?: Transaction[] }>(
+            `/api/public/customer-history?customer_id=${customerId}`
+          ).catch(() => ({ customer: null as User | null, orders: [] as Order[], transactions: [] as Transaction[] }));
+        }
+
+        let sfRes: {
           business_name?: string;
           admin_whatsapp_phone?: string;
           whatsapp_footer?: string;
-        }>('/api/public/storefront').catch(() => ({
+        } = {
           business_name: APP_BRAND_NAME,
           admin_whatsapp_phone: '',
           whatsapp_footer: '',
-        }));
+        };
+
+        try {
+          const pubCat = await fetchPublicCatalog();
+          sfRes = {
+            business_name: pubCat.businessPublic?.businessName || APP_BRAND_NAME,
+            admin_whatsapp_phone: '',
+            whatsapp_footer: '',
+          };
+        } catch {
+          if (!isSecurePortal) {
+            sfRes = await apiFetch<{
+              business_name?: string;
+              admin_whatsapp_phone?: string;
+              whatsapp_footer?: string;
+            }>('/api/public/storefront').catch(() => sfRes);
+          }
+        }
 
         if (!active) return;
         setCustomer(histRes.customer);
         setTransactions(histRes.transactions || []);
+        setEdgeProofs(loadedEdgeProofs);
         const sorted = [...(histRes.orders || [])]
           .filter((o) => !isOrderHiddenFromCustomer(o))
           .sort((a, b) => b.friday_date.localeCompare(a.friday_date) || b.id - a.id);
@@ -203,7 +284,22 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
     return () => {
       active = false;
     };
-  }, [customerId, refreshTick]);
+  }, [customerId, portalToken, isSecurePortal, refreshTick]);
+
+  const handleOpenSignedProof = async (proofId: string) => {
+    setLoadingProofId(proofId);
+    setError('');
+    try {
+      const signed = await fetchProofSignedUrl(proofId, false);
+      if (signed?.signedUrl) {
+        window.open(signed.signedUrl, '_blank', 'noopener,noreferrer');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'לא ניתן לפתוח את האסמכתא כרגע');
+    } finally {
+      setLoadingProofId(null);
+    }
+  };
 
   // הזמנות לסרגל העליון הלחיץ (כולל הזמנות שבוטלו כדי שהלקוח תמיד יראה את הסטטוס ולא תיעלם לו הזמנה)
   const activeBarOrders = useMemo(() => orders.slice(0, 8), [orders]);
@@ -268,7 +364,7 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
       const waText = formatCancelRequestWhatsApp({
         id: cancelTarget.id,
         business_name: settings?.business_name || APP_BRAND_NAME,
-        recipient_name: customer?.name || cancelTarget.recipient_name || `לקוח #${customerId}`,
+        recipient_name: customer?.name || cancelTarget.recipient_name || `לקוח${customerId ? ` #${customerId}` : ''}`,
         phone: customer?.phone || '',
         friday_date: cancelTarget.friday_date,
         items: cancelTarget.items,
@@ -314,7 +410,7 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
             </div>
             <div className="min-w-0">
               <div className="font-extrabold text-xs sm:text-sm text-amber-100 truncate">
-                שלום {customer ? customer.name : `לקוח #${customerId}`}
+                שלום {customer ? customer.name : `לקוח${customerId ? ` #${customerId}` : ''}`}
               </div>
               <p className="text-[11px] text-slate-300 truncate">
                 {settings?.business_name || APP_BRAND_NAME}
@@ -483,7 +579,7 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
               const isCancelableStatus =
                 focusedOrder.status !== 'delivered' &&
                 !isCancelledOrDeleted &&
-                focusedOrder.status !== 'cancel_requested';
+                !isCancelPendingStatus(focusedOrder.status);
               const savings = computeOrderPromoSavings({
                 ...focusedOrder,
                 total_amount: effectiveTotal,
@@ -506,7 +602,7 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
                   </div>
 
                   {/* סרגל התקדמות חי 4 שלבים מול המוכר או באנר ביטול */}
-                  {focusedOrder.status === 'cancel_requested' ? (
+                  {isCancelPendingStatus(focusedOrder.status) ? (
                     <div className="p-3 rounded-2xl bg-orange-50 border border-orange-300 flex items-center gap-2 text-xs font-extrabold text-orange-900">
                       <AlertTriangle className="w-4 h-4 text-orange-600 shrink-0" />
                       <span>בקשת הביטול נשלחה — ממתין לאישור מוכר</span>
@@ -621,10 +717,34 @@ export function CustomerLivePortal({ customerId }: CustomerLivePortalProps) {
                     </span>
                   </div>
 
+                  {/* אסמכתאות שמורות מה-Private Bucket (נפתחות דרך Signed URL זמני ל-90 שניות) */}
+                  {edgeProofs.filter((p) => p.order_id === focusedOrder.id).length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {edgeProofs
+                        .filter((p) => p.order_id === focusedOrder.id)
+                        .map((proof, idx) => (
+                          <button
+                            key={proof.id}
+                            type="button"
+                            disabled={loadingProofId === proof.id}
+                            onClick={() => void handleOpenSignedProof(proof.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-900 text-[11px] font-bold transition-colors disabled:opacity-50"
+                          >
+                            <ExternalLink className="w-3 h-3 shrink-0" />
+                            <span>
+                              {loadingProofId === proof.id
+                                ? 'פותח אסמכתא...'
+                                : `צפה באסמכתא #${idx + 1} (${proof.status === 'approved' ? 'אושרה' : proof.status === 'rejected' ? 'נדחתה' : 'ממתינה'})`}
+                            </span>
+                          </button>
+                        ))}
+                    </div>
+                  )}
+
                   {/* קוביית התשלום מוצגת מתחת להזמנה אך ורק אם ההזמנה טרם שולמה במלואה */}
                   {unpaid > 0.01 &&
                     !isCancelledOrDeleted &&
-                    focusedOrder.status !== 'cancel_requested' && (
+                    !isCancelPendingStatus(focusedOrder.status) && (
                       <QuickCustomerPayBox
                         amountToPay={unpaid}
                         title={`תשלום עבור הזמנה #${focusedOrder.id}`}

@@ -27,10 +27,21 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { computeUserLedger } from '../lib/accountingEngine';
+import { computeUserLedger, getReversedTransactionRefs, isTransactionReversed } from '../lib/accountingEngine';
 import { resolveOrderPaymentDisplay } from '../lib/orderPaymentDisplay';
 import { resolveCustomerOrderStatusDisplay } from '../lib/orderProgress';
 import { apiFetch } from '../lib/api';
+import {
+  checkCustomerNameCollisionEdge,
+  fetchCustomerPortalData,
+  fetchPublicCatalog,
+  getOrderReceiptToken,
+  getStoredPortalSessionToken,
+  markOrderWhatsAppSentEdge,
+  requestOrderCancelEdge,
+  updateCustomerProfileEdge,
+  uploadPaymentProofToEdge,
+} from '../lib/publicEdgeApi';
 import { useAuth } from '../context/AuthContext';
 import { ORDERS_WHATSAPP_LOCAL_PHONE } from '../lib/constants';
 import {
@@ -263,29 +274,66 @@ export function CustomerPortal({
     setLoading(true);
     try {
       if (isGuestMode && guestCustomerId > 0) {
-        const [pubRes, histRes] = await Promise.all([
-          apiFetch<{
-            products?: Product[];
-            settings?: BusinessSettings | null;
-          }>('/api/public/storefront'),
-          apiFetch<{
-            customer?: {
-              id: number;
-              customerNumber?: number;
-              name: string;
-              phone: string;
-              notes?: string;
-            } | null;
-            orders?: Order[];
-            transactions?: Transaction[];
-          }>(`/api/public/customer-history?customer_id=${encodeURIComponent(String(guestCustomerId))}`),
-        ]);
-        setProducts(pubRes.products || []);
-        setOrders(histRes.orders || []);
-        setTransactions(histRes.transactions || []);
-        if (pubRes.settings) setBizSettings(pubRes.settings);
-        if (histRes.customer) {
-          const nextCust = histRes.customer;
+        // שלב 4.1: קריאה ישירה ל-public-catalog + customer-portal Edge Functions בלבד (ללא fallback מקומי וללא stall_sync)
+        let loadedProducts: Product[] = [];
+        let loadedSettings: BusinessSettings | null = null;
+        let loadedOrders: Order[] = [];
+        let loadedTransactions: Transaction[] = [];
+        let loadedCustomer: {
+          id: number;
+          customerNumber?: number;
+          name: string;
+          phone: string;
+          notes?: string;
+        } | null = null;
+
+        const edgeCat = await fetchPublicCatalog();
+        if (edgeCat && Array.isArray(edgeCat.products)) {
+          loadedProducts = edgeCat.products.map((p) => ({
+            id: p.id,
+            name: p.name,
+            customer_price: p.customer_price,
+            preorder_price: p.preorder_price,
+            supplier_price: p.customer_price,
+            is_active: p.is_active,
+            sort_order: p.sort_order ?? 0,
+            image_url: p.image_url ?? undefined,
+            sale_format: p.sale_format,
+            base_product_id: p.base_product_id ?? undefined,
+            units_per_pack: p.units_per_pack ?? undefined,
+          }));
+          loadedSettings = {
+            business_name: edgeCat.businessPublic?.businessName || '',
+            business_address: '',
+            pickup_hours: edgeCat.businessPublic?.pickupHours || '08:00–13:00',
+            admin_whatsapp_phone: '',
+            seller_whatsapp_phone: '',
+            default_delivery_fee: 0,
+            whatsapp_footer: '',
+          };
+        }
+
+        if (getStoredPortalSessionToken()) {
+          const edgePortal = await fetchCustomerPortalData();
+          if (edgePortal?.customer) {
+            loadedCustomer = {
+              id: edgePortal.customer.id,
+              customerNumber: edgePortal.customer.customerNumber,
+              name: edgePortal.customer.name,
+              phone: edgePortal.customer.phone,
+              notes: edgePortal.customer.notes || '',
+            };
+            loadedOrders = (edgePortal.orders || []) as Order[];
+            loadedTransactions = (edgePortal.transactions || []) as Transaction[];
+          }
+        }
+
+        setProducts(loadedProducts);
+        setOrders(loadedOrders);
+        setTransactions(loadedTransactions);
+        if (loadedSettings) setBizSettings(loadedSettings);
+        if (loadedCustomer) {
+          const nextCust = loadedCustomer;
           setDirectoryCustomer((prev) =>
             prev &&
             prev.id === nextCust.id &&
@@ -484,6 +532,7 @@ export function CustomerPortal({
 
   // מיפוי תנועות ממתינות ומאושרות לפי הזמנה (מקור אמת אחד: db.transactions)
   const txByOrderId = useMemo(() => {
+    const reversedRefs = getReversedTransactionRefs(transactions);
     const map = new Map<number, { approved: number; pendingTx: Transaction | null; list: Transaction[] }>();
     for (const t of transactions) {
       if (t.type !== 'income') continue;
@@ -493,7 +542,11 @@ export function CustomerPortal({
       entry.list.push(t);
       if (t.status === 'pending') {
         entry.pendingTx = t;
-      } else {
+      } else if (
+        t.status !== 'refunded' &&
+        !isTransactionReversed(t, reversedRefs) &&
+        (Number(t.amount) || 0) > 0
+      ) {
         entry.approved = Math.round((entry.approved + (Number(t.amount) || 0)) * 100) / 100;
       }
       map.set(oid, entry);
@@ -675,10 +728,8 @@ export function CustomerPortal({
     }
     try {
       if (isGuestMode && guestSession) {
-        await apiFetch(`/api/public/orders/${orderId}/whatsapp-sent`, {
-          method: 'POST',
-          body: JSON.stringify({ customer_id: guestSession.customerId }),
-        });
+        const receiptTok = getOrderReceiptToken(orderId);
+        await markOrderWhatsAppSentEdge(orderId, receiptTok || undefined);
       } else {
         await apiFetch(`/api/orders/${orderId}/whatsapp-sent`, { method: 'POST' });
       }
@@ -705,18 +756,21 @@ export function CustomerPortal({
     setProofError('');
     try {
       if (isGuestMode && guestSession) {
-        await apiFetch(`/api/public/orders/${proofTargetOrder.id}/payment-proof`, {
-          method: 'POST',
-          body: JSON.stringify({
-            customer_id: guestSession.customerId,
-            payment_proof_image: proofImage || undefined,
-            payment_reference: proofRefInput.trim() || undefined,
-            payment_method: proofMethod,
-            amount: proofTargetOrder.amount,
-            notes: proofNoteInput.trim() || undefined,
-            append_additional: Boolean(proofTargetOrder.appendAdditional),
-          }),
-        });
+        // שלב 4.1: העלאת אסמכתא אך ורק דרך customer-upload-proof Edge Function (ללא fallback מקומי)
+        const receiptTok = getOrderReceiptToken(proofTargetOrder.id);
+        const portalTok = getStoredPortalSessionToken();
+        if (!receiptTok && !portalTok) {
+          throw new Error('נדרש סשן פורטל מאומת (#/p/:token) או קישור הזמנה תקף להעלאת אסמכתא');
+        }
+        if (!proofImage || !proofImage.startsWith('data:')) {
+          throw new Error('יש לצרף קובץ תמונת אסמכתא (JPEG/PNG/WebP) להעלאה מאובטחת');
+        }
+        const resBlob = await fetch(proofImage);
+        const blob = await resBlob.blob();
+        const mime = blob.type || 'image/jpeg';
+        const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
+        const proofFile = new File([blob], `proof_${proofTargetOrder.id}.${ext}`, { type: mime });
+        await uploadPaymentProofToEdge(proofTargetOrder.id, proofFile, receiptTok || undefined);
       } else {
         await apiFetch(`/api/orders/${proofTargetOrder.id}/payment-proof`, {
           method: 'POST',
@@ -751,32 +805,29 @@ export function CustomerPortal({
     setProfileSavedMsg('');
     setProfileConflictError('');
     try {
-      const checkRes = await apiFetch<{ conflict?: boolean }>(
-        `/api/public/check-customer-name?name=${encodeURIComponent(profileName.trim())}&phone=${encodeURIComponent(profilePhone.trim())}&exclude_id=${encodeURIComponent(String(effectiveUser.id))}`
-      ).catch(() => ({ conflict: false }));
-      if (checkRes.conflict) {
-        setProfileConflictError('השם הזה כבר קיים במערכת — הוסיפו שם משפחה או מספר טלפון לזיהוי');
-        return;
-      }
       if (isGuestMode && guestSession) {
-        await apiFetch('/api/public/customer-profile', {
-          method: 'PUT',
-          body: JSON.stringify({
-            customer_id: guestSession.customerId,
-            name: profileName.trim(),
-            phone: profilePhone.trim(),
-            notes: profileNotes.trim(),
-          }),
-        });
-        const updated = saveGuestSession({
-          customerId: guestSession.customerId,
-        });
-        setDirectoryCustomer((prev) => ({
-          id: guestSession.customerId,
-          customerNumber: prev?.customerNumber,
+        const checkRes = await checkCustomerNameCollisionEdge(
+          profileName.trim(),
+          profilePhone.trim()
+        );
+        if (checkRes.conflict) {
+          setProfileConflictError('השם הזה כבר קיים במערכת — הוסיפו שם משפחה או מספר טלפון לזיהוי');
+          return;
+        }
+        const updRes = await updateCustomerProfileEdge({
           name: profileName.trim(),
           phone: profilePhone.trim(),
           notes: profileNotes.trim(),
+        });
+        const updated = saveGuestSession({
+          customerId: updRes.customer.id || guestSession.customerId,
+        });
+        setDirectoryCustomer((prev) => ({
+          id: updRes.customer.id || guestSession.customerId,
+          customerNumber: updRes.customer.customerNumber ?? prev?.customerNumber,
+          name: updRes.customer.name,
+          phone: updRes.customer.phone,
+          notes: updRes.customer.notes,
         }));
         if (updated) onUpdateGuestSession?.(updated);
       } else if (user) {
@@ -870,6 +921,7 @@ export function CustomerPortal({
 
   // סיכום לשונית תשלומים (פנימי לתאימות קיימת בלבד — לא מוצג ככרטסת)
   const paymentsSummary = useMemo(() => {
+    const reversedRefs = getReversedTransactionRefs(transactions);
     const activeOrders = orders.filter(
       (o) => !o.is_test_order && o.status !== 'cancelled' && o.status !== 'deleted_by_vendor'
     );
@@ -877,7 +929,14 @@ export function CustomerPortal({
     const approvedPaid =
       Math.round(
         transactions
-          .filter((t) => t.type === 'income' && t.status !== 'pending')
+          .filter(
+            (t) =>
+              t.type === 'income' &&
+              t.status !== 'pending' &&
+              t.status !== 'refunded' &&
+              !isTransactionReversed(t, reversedRefs) &&
+              (Number(t.amount) || 0) > 0
+          )
           .reduce((s, t) => s + (Number(t.amount) || 0), 0) * 100
       ) / 100;
     const pendingSum =
@@ -1404,17 +1463,7 @@ export function CustomerPortal({
                                     setCancellingOrderId(o.id);
                                     try {
                                       const res = isGuestMode
-                                        ? await apiFetch<{ ok: boolean; customer_message?: string }>(
-                                            '/api/public/request-cancel',
-                                            {
-                                              method: 'POST',
-                                              body: JSON.stringify({
-                                                order_id: o.id,
-                                                phone: effectiveUser?.phone || '',
-                                                reason: 'בוטלה על ידי הלקוח',
-                                              }),
-                                            }
-                                          )
+                                        ? await requestOrderCancelEdge(o.id, 'בוטלה על ידי הלקוח')
                                         : await apiFetch<{ ok: boolean; customer_message?: string }>(
                                             `/api/orders/${o.id}/cancel`,
                                             {

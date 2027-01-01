@@ -81,6 +81,7 @@ export function QuickPaymentSheet({
   const [proofImage, setProofImage] = useState<string | null>(null);
   const [paymentRef, setPaymentRef] = useState('');
   const [isEditingExisting, setIsEditingExisting] = useState(false);
+  const [confirmUnpaid, setConfirmUnpaid] = useState(false);
   const [saving, setSaving] = useState(false);
   const [validationError, setValidationError] = useState('');
   const amountInputRef = useRef<HTMLInputElement | null>(null);
@@ -111,6 +112,7 @@ export function QuickPaymentSheet({
       setPaidTime(getCurrentHHMM());
     }
     setIsEditingExisting(false);
+    setConfirmUnpaid(false);
   };
 
   useEffect(() => {
@@ -426,6 +428,85 @@ export function QuickPaymentSheet({
               <div className="p-2 rounded-xl bg-amber-100 border border-amber-300 text-amber-950 text-xs font-extrabold tabular-nums">
                 שולם חלקית: {formatILS(numPartial)} מתוך {formatILS(orderTotal)} (נותר{' '}
                 {formatILS(Math.max(0, orderTotal - numPartial))})
+              </div>
+            )}
+          </div>
+
+          {/* כפתור ישיר "סמן לא שולם" עם אישור לפני ביצוע + אפשרות מפורשת להסרת החרגה מיתרת זכות */}
+          {order.excludeFromAutoCreditCoverage && (
+            <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-2">
+              <span className="text-[11px] font-extrabold text-amber-900">
+                הזמנה זו מוחרגת מכיסוי FIFO אוטומטי מיתרת זכות
+              </span>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={async () => {
+                  setSaving(true);
+                  setValidationError('');
+                  try {
+                    await apiFetch(`/api/orders/${order.id}`, {
+                      method: 'PUT',
+                      body: JSON.stringify({
+                        excludeFromAutoCreditCoverage: false,
+                        exclude_reason: 'הסרת החרגה מפורשת מיתרת זכות ע"י מנהל',
+                      }),
+                    });
+                    onClose();
+                  } catch (err) {
+                    setValidationError(
+                      err instanceof Error ? err.message : 'שגיאה בהסרת ההחרגה'
+                    );
+                  } finally {
+                    setSaving(false);
+                  }
+                }}
+                className="px-2.5 py-1 rounded-lg bg-white border border-amber-400 text-amber-900 text-[11px] font-extrabold hover:bg-amber-100 shrink-0 disabled:opacity-50"
+              >
+                הסר החרגה
+              </button>
+            </div>
+          )}
+          <div className="pt-1">
+            {!confirmUnpaid ? (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setConfirmUnpaid(true)}
+                className="w-full min-h-[42px] rounded-xl border border-red-200 bg-red-50/70 hover:bg-red-100 text-red-700 font-extrabold text-xs flex items-center justify-center gap-1.5 transition-colors disabled:opacity-45"
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>סמן לא שולם</span>
+              </button>
+            ) : (
+              <div className="p-3 rounded-xl border border-red-300 bg-red-50 space-y-2">
+                <p className="text-xs font-extrabold text-red-900 text-right">
+                  לאשר סימון הזמנה #{order.id} כ"לא שולם"?
+                </p>
+                <p className="text-[11px] font-semibold text-red-800/90 text-right">
+                  התשלום הפעיל יאופס, ההזמנה תוחרג מכיסוי אוטומטי מיתרת זכות, וכל היסטוריית האסמכתאות תישמר.
+                </p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={async () => {
+                      setConfirmUnpaid(false);
+                      await commitPayment(0);
+                    }}
+                    className="flex-1 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold disabled:opacity-50"
+                  >
+                    {saving ? 'מעדכן...' : 'אשר — סמן לא שולם'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => setConfirmUnpaid(false)}
+                    className="px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 text-xs font-extrabold hover:bg-slate-50"
+                  >
+                    ביטול
+                  </button>
+                </div>
               </div>
             )}
           </div>

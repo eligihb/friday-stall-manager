@@ -4,6 +4,7 @@ import { apiFetch } from '../lib/api';
 import { ensureInitialCloudHydration } from '../lib/supabaseSync';
 import { formatFridayLabel, formatILS } from '../lib/format';
 import { decodeOrderLinkPayload } from '../lib/orderLinkCodec';
+import { useAuth } from '../context/AuthContext';
 
 interface ApproveCancelViewProps {
   orderId: number;
@@ -11,11 +12,16 @@ interface ApproveCancelViewProps {
 }
 
 export function ApproveCancelView({ orderId, encodedData }: ApproveCancelViewProps) {
+  const { isSupabaseAdminAuthenticated } = useAuth();
   const decoded = useMemo(() => decodeOrderLinkPayload(encodedData), [encodedData]);
   const [hydrating, setHydrating] = useState(true);
   const [submitting, setSubmitting] = useState<'approve' | 'reject' | null>(null);
 
   useEffect(() => {
+    if (!isSupabaseAdminAuthenticated) {
+      setHydrating(false);
+      return;
+    }
     let active = true;
     void ensureInitialCloudHydration(false).finally(() => {
       if (active) setHydrating(false);
@@ -23,7 +29,7 @@ export function ApproveCancelView({ orderId, encodedData }: ApproveCancelViewPro
     return () => {
       active = false;
     };
-  }, []);
+  }, [isSupabaseAdminAuthenticated]);
   const [resolved, setResolved] = useState<{
     action: 'approve' | 'reject';
     recipientName: string;
@@ -34,6 +40,10 @@ export function ApproveCancelView({ orderId, encodedData }: ApproveCancelViewPro
   const lockedRef = useRef(false);
 
   const handleDecision = async (action: 'approve' | 'reject') => {
+    if (!isSupabaseAdminAuthenticated) {
+      setErrMsg('נדרשת התחברות מנהל מאומתת ב-Supabase Auth לביצוע פעולה זו');
+      return;
+    }
     if (lockedRef.current || submitting) return;
     setSubmitting(action);
     setErrMsg(null);

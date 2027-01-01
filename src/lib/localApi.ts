@@ -7,7 +7,7 @@ import { CANCELLATION_REASON_LABELS } from './businessConfig';
 import { toLocalISODate } from './format';
 import { ORDERS_WHATSAPP_LOCAL_PHONE } from './constants';
 import { isBakeryOrderProduct, isFalafelPitaPack } from './productUtils';
-import { buildOrderAuditEntry } from './orderState';
+import { buildOrderAuditEntry, isCancelPendingStatus } from './orderState';
 import type {
   AdminProduct,
   BusinessSettings,
@@ -29,7 +29,7 @@ import type {
 import { getActiveWeekRange, getNextFridayISO, isBeforeFridayCancelCutoff } from './format';
 import { buildOrderDisplayCode, generateUniqueId } from './id';
 import { CUSTOMER_LOCKED_MESSAGE, isOrderBillableInLedger } from './orderLifecycle';
-import { computeUserLedger, resolveAccountingFriday } from './accountingEngine';
+import { computeUserLedger, getReversedTransactionRefs, isTransactionReversed, resolveAccountingFriday } from './accountingEngine';
 import { buildTransactionBusinessSignature, deduplicateTransactionsDefensive } from './dedupTransactions';
 import { getFridayPricingStatus } from './pricingCutoff';
 import { isTrayAllowedForProduct } from './storefrontConfig';
@@ -50,7 +50,8 @@ const SESSION_ROLE_KEY = 'ht_static_session_role';
 const DEFAULT_TEMP_PASSWORD = '20272027';
 
 interface StoredUser extends User {
-  password: string;
+  /** שדה מורשת אופציונלי — אינו נשמר יותר ב-localStorage או ב-stall_sync (אימות דרך Supabase Auth בלבד) */
+  password?: string;
 }
 
 interface StoredOrder extends Omit<Order, 'items' | 'estimated_cost' | 'user_name'> {}
@@ -454,6 +455,14 @@ function loadDb(): LocalDb {
 }
 
 function saveDb(db: LocalDb, immediateCloudSync = false, shouldSyncToCloud = true) {
+  // ניקוי מפתח password מרשומות users לפני שמירה (ללא פגיעה במשתמשים או בנתונים קיימים)
+  if (Array.isArray(db.users)) {
+    for (const u of db.users) {
+      if (u && 'password' in u) {
+        delete u.password;
+      }
+    }
+  }
   memoryDbFallback = db;
   safeSetItem(STORAGE_KEY, JSON.stringify(db));
   if (shouldSyncToCloud) {
@@ -497,6 +506,34 @@ function getSessionUser(db: LocalDb): StoredUser | null {
     }
   }
   return realUser;
+}
+
+/**
+ * מגשר סשן מקומי עבור מנהל שאומת בצד השרת ע"י Supabase Auth (super_admin / business_admin).
+ * המיפוי מתבצע לפי התפקיד המאומת בלבד (super_admin -> id:1, business_admin -> id:2),
+ * בלי לשנות או למחוק נתונים או StoredUser.password.
+ */
+export function activateVerifiedAdminSession(
+  verifiedEmail?: string | null,
+  verifiedRole: 'super_admin' | 'business_admin' = 'super_admin'
+): User | null {
+  const db = loadDb();
+  const cleanEmail = String(verifiedEmail || '').trim().toLowerCase();
+  const matched =
+    verifiedRole === 'business_admin'
+      ? db.users.find((u) => u.id === 2 && u.role === 'admin') || null
+      : db.users.find((u) => u.id === 1 && u.role === 'admin') || null;
+
+  if (!matched) return null;
+  safeSetItem(SESSION_KEY, String(matched.id));
+  safeSetItem(SESSION_ROLE_KEY, 'admin');
+  const sanitized = sanitizeUser(matched);
+  return {
+    ...sanitized,
+    email: cleanEmail || sanitized.email,
+    // המנהל כבר אומת ב-Supabase Auth עם סיסמה חדשה — אין להציג מסך החלפת סיסמת ברירת מחדל ישנה
+    mustChangePassword: false,
+  };
 }
 
 function throwErr(message: string, status: number): never {
@@ -595,10 +632,11 @@ function recalculateOrderPaymentFromTransactions(
   if (!ord) return false;
 
   const safeTxs = deduplicateTransactionsDefensive(targetDb.transactions);
+  const reversed = getReversedTransactionRefs(safeTxs);
   const linkedSum = round2(
     safeTxs
       .filter((t) => {
-        if (t.type !== 'income' || t.status === 'pending' || t.status === 'refunded' || (Number(t.amount) || 0) <= 0) return false;
+        if (t.type !== 'income' || t.status === 'pending' || t.status === 'refunded' || isTransactionReversed(t, reversed) || (Number(t.amount) || 0) <= 0) return false;
         if (t.order_id != null && Number(t.order_id) === oid) return true;
         if (
           t.order_id == null &&
@@ -2302,7 +2340,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       order.credit_discount = 0;
       removeImportedOrderBackup(order.id, order.recipient_name, order.friday_date);
     } else {
-      order.status = 'cancel_requested';
+      order.status = 'cancel_pending';
     }
     saveDb(db, true);
     await pushLocalStateToCloud({ mergeWithRemoteFirst: true }).catch(() => false);
@@ -2381,7 +2419,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         credit_discount: 0,
         total_amount: round2(Number(dec.t || 0)),
         paid_amount: 0,
-        status: 'cancel_requested',
+        status: 'cancel_pending',
         notes: [phone ? `טלפון: ${phone}` : '', dec.nt || ''].filter(Boolean).join(' | '),
         created_at: getIsraelTodayISO(),
       };
@@ -3274,31 +3312,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
 
   // --- AUTH ---
   if (path === '/api/auth/login' && method === 'POST') {
-    const rawIdentifier = String(body.email || body.phone || body.username || '').trim();
-    const identifier = rawIdentifier.toLowerCase();
-    const identifierDigits = rawIdentifier.replace(/\D/g, '');
-    const password = String(body.password || '');
-
-    const user = db.users.find((u) => {
-      if (u.password !== password) return false;
-      if (u.email && u.email.toLowerCase() === identifier) return true;
-      if (u.name && u.name.trim().toLowerCase() === identifier) return true;
-      const uPhoneDigits = String(u.phone || '').replace(/\D/g, '');
-      if (identifierDigits.length >= 7 && uPhoneDigits.length >= 7) {
-        return (
-          uPhoneDigits === identifierDigits ||
-          uPhoneDigits.slice(-9) === identifierDigits.slice(-9)
-        );
-      }
-      return false;
-    });
-    if (!user) throwErr('פרטי ההתחברות שגויים', 401);
-    if (user.role === 'customer') {
-      throwErr('לקוחות מזמינים ישירות מתפריט ההזמנה הציבורי ללא התחברות', 403);
-    }
-    safeSetItem(SESSION_KEY, String(user.id));
-    safeSetItem(SESSION_ROLE_KEY, user.role);
-    return { user: sanitizeUser(user) } as T;
+    throwErr('התחברות למערכת מתבצעת באמצעות Supabase Auth בלבד', 403);
   }
 
   if (path === '/api/auth/signup' && method === 'POST') {
@@ -4445,6 +4459,41 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
           }
         }
       }
+      if (body.excludeFromAutoCreditCoverage !== undefined) {
+        requireAdmin();
+        const prevExclude = Boolean(ord.excludeFromAutoCreditCoverage);
+        const nextExclude = Boolean(body.excludeFromAutoCreditCoverage);
+        if (prevExclude !== nextExclude) {
+          const flagNowIso = new Date().toISOString();
+          const reason =
+            String(body.exclude_reason || '').trim() ||
+            (nextExclude
+              ? 'החרגה מפורשת מכיסוי FIFO אוטומטי ע"י מנהל'
+              : 'הסרת החרגה מכיסוי FIFO אוטומטי ע"י מנהל');
+          ord.excludeFromAutoCreditCoverage = nextExclude;
+          if (!Array.isArray(ord.auditLog)) ord.auditLog = [];
+          ord.auditLog.push({
+            id: generateUniqueId('aud'),
+            orderId: ord.id,
+            at: flagNowIso,
+            actor: 'admin',
+            actorName: `${me.name} (#${me.id})`,
+            addedItems: [],
+            removedItems: [],
+            priceBefore: ord.total_amount,
+            priceAfter: ord.total_amount,
+            summary: `excludeFromAutoCreditCoverage: ${String(prevExclude)} → ${String(nextExclude)} · מנהל: ${me.name} (#${me.id}) · סיבה: ${reason}`,
+          });
+          appendActivityLog({
+            actorId: me.id,
+            actorName: me.name,
+            actorRole: me.role,
+            action: nextExclude ? 'הפעלת החרגה מיתרת זכות' : 'הסרת החרגה מיתרת זכות',
+            targetLabel: `הזמנה #${ord.id} (${ord.recipient_name})`,
+            details: `${String(prevExclude)} -> ${String(nextExclude)} · ${reason}`,
+          }, false);
+        }
+      }
       if (body.paid_amount !== undefined) {
         const rawPaid = Number(body.paid_amount);
         if (Number.isNaN(rawPaid) || rawPaid < 0) {
@@ -4458,10 +4507,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         const editExistingPayment = Boolean(body.edit_existing_payment);
 
         if (!ord.is_test_order) {
+          const reversedRefs = getReversedTransactionRefs(db.transactions);
           const linkedActiveTxs = db.transactions.filter((tx) => {
             if (tx.type !== 'income') return false;
             const st = String(tx.status || '').toLowerCase();
             if (st === 'pending' || st === 'refunded' || st === 'rejected' || st === 'cancelled') return false;
+            if (isTransactionReversed(tx, reversedRefs)) return false;
             return (
               (tx.order_id != null && Number(tx.order_id) === ord.id) ||
               (tx.order_id == null &&
@@ -4497,12 +4548,99 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
             : `הזמנה #${oid}`;
 
           if (nextPaid <= 0.005) {
-            // איפוס תשלום: סימון תנועות מקושרות כ-refunded (בלי מחיקה הרסנית) כך ש-paidAmount יהפוך מיד ל-0
+            const unpaidNowIso = new Date().toISOString();
+            const prevExcludeFlag = Boolean(ord.excludeFromAutoCreditCoverage);
+            // Append-Only: תנועות תשלום מקוריות שאושרו נשמרות ללא שינוי! יוצרים תנועת היפוך נפרדת ומקושרת (עם מניעת היפוך כפול)
+            let createdReversals = 0;
             for (const tx of linkedActiveTxs) {
-              tx.status = 'refunded';
-              tx.is_paid = false;
-              tx.notes = `${tx.notes || ''} [אופס בעריכת תשלום]`.trim();
+              const revKey = `rev_tx_${tx.id}`;
+              const alreadyReversed = db.transactions.some(
+                (r) =>
+                  r &&
+                  (Number(r.reversal_of_tx_id) === Number(tx.id) ||
+                    (tx.uid && r.reversal_of_tx_uid === tx.uid) ||
+                    r.idempotency_key === revKey)
+              );
+              if (alreadyReversed) continue;
+              const revTx: Transaction = {
+                id: db.nextIds.transactions++,
+                uid: generateUniqueId('rev'),
+                idempotency_key: revKey,
+                date: todayIsraelIso,
+                paymentDate: todayIsraelIso,
+                friday_date: tx.friday_date ?? ord.friday_date,
+                type: 'income',
+                is_reversal: true,
+                reversal_of_tx_id: tx.id,
+                reversal_of_tx_uid: tx.uid || null,
+                category: 'ביטול תשלום (היפוך)',
+                payment_method: tx.payment_method || pm,
+                amount: -round2(Math.abs(Number(tx.amount) || 0)),
+                user_id: tx.user_id ?? ord.user_id,
+                ...(tx.customer_uid || ord.customer_uid
+                  ? { customer_uid: tx.customer_uid || ord.customer_uid }
+                  : {}),
+                order_id: tx.order_id ?? ord.id,
+                status: 'refunded',
+                is_paid: false,
+                reversed_by: `${me.name} (#${me.id})`,
+                reversed_at: unpaidNowIso,
+                notes: `היפוך תנועה #${tx.id} · הזמנה #${ord.id} (סומן לא שולם ע"י ${me.name})`,
+              };
+              db.transactions.push(revTx);
+              createdReversals++;
             }
+            // תנועות pending (שטרם אושרו) מסומנות כ-refunded בלי למחוק
+            for (const tx of db.transactions) {
+              if (
+                tx &&
+                tx.type === 'income' &&
+                String(tx.status || '').toLowerCase() === 'pending' &&
+                ((tx.order_id != null && Number(tx.order_id) === ord.id) ||
+                  (tx.order_id == null &&
+                    (ord.user_id == null || tx.user_id == null || Number(tx.user_id) === Number(ord.user_id)) &&
+                    extractLinkedOrderIdFromTx(tx) === ord.id))
+              ) {
+                tx.status = 'refunded';
+                tx.is_paid = false;
+                tx.notes = `${tx.notes || ''} [סומן לא שולם ע"י ${me.name}]`.trim();
+              }
+            }
+            // שימור מלא של היסטוריית אסמכתאות ודיווחי תשלום (לעולם לא מוחקים) — סימון דיווחים ממתינים כ-cleared_unpaid
+            if (Array.isArray(ord.paymentSubmissions)) {
+              for (const sub of ord.paymentSubmissions) {
+                if (sub && sub.status === 'pending_approval') {
+                  sub.status = 'cleared_unpaid';
+                  sub.reviewedAt = unpaidNowIso;
+                  sub.reviewedBy = me.name;
+                }
+              }
+            }
+            // החלטת מנהל מפורשת: החרגה מכיסוי FIFO אוטומטי להזמנה זו בלבד + תיעוד auditLog מלא
+            ord.excludeFromAutoCreditCoverage = true;
+            ord.manuallyMarkedUnpaidAt = unpaidNowIso;
+            ord.manuallyMarkedUnpaidBy = me.name;
+            if (!Array.isArray(ord.auditLog)) ord.auditLog = [];
+            ord.auditLog.push({
+              id: generateUniqueId('aud'),
+              orderId: ord.id,
+              at: unpaidNowIso,
+              actor: 'admin',
+              actorName: `${me.name} (#${me.id})`,
+              addedItems: [],
+              removedItems: [],
+              priceBefore: ord.total_amount,
+              priceAfter: ord.total_amount,
+              summary: `סומן כלא שולם ע"י ${me.name} (#${me.id}) · excludeFromAutoCreditCoverage: ${String(prevExcludeFlag)} → true · תנועות היפוך שנוצרו: ${createdReversals}`,
+            });
+            appendActivityLog({
+              actorId: me.id,
+              actorName: me.name,
+              actorRole: me.role,
+              action: 'סימון הזמנה כלא שולם',
+              targetLabel: `הזמנה #${ord.id} (${ord.recipient_name})`,
+              details: `excludeFromAutoCreditCoverage: ${String(prevExcludeFlag)} -> true · היפוכים: ${createdReversals}`,
+            }, false);
           } else if (linkedActiveTxs.length > 0 && (editExistingPayment || nextPaid <= existingSum + 0.005)) {
             // עריכת תשלום קיים / הפחתה: מעדכן את הרשומה הקיימת בלי ליצור כפילות ובלי לדרוס paymentDate קיים
             const primaryTx = linkedActiveTxs[linkedActiveTxs.length - 1];
@@ -4816,10 +4954,12 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         const prevOrdPaid = Number(ord.paid_amount) || 0;
 
         if (!ord.is_test_order) {
+          const reversedRefs = getReversedTransactionRefs(db.transactions);
           const linkedActiveTxs = db.transactions.filter((tx) => {
             if (tx.type !== 'income') return false;
             const st = String(tx.status || '').toLowerCase();
             if (st === 'pending' || st === 'refunded' || st === 'rejected' || st === 'cancelled') return false;
+            if (isTransactionReversed(tx, reversedRefs)) return false;
             return (
               (tx.order_id != null && Number(tx.order_id) === ord.id) ||
               (tx.order_id == null &&
@@ -5800,7 +5940,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
       if (ord.status === 'cancelled' || ord.status === 'deleted_by_vendor') {
         throwErr('ההזמנה כבר בוטלה', 400);
       }
-      if (ord.status === 'cancel_pending') {
+      if (isCancelPendingStatus(ord.status)) {
         throwErr('בקשת הביטול כבר ממתינה לאישור המוכר', 400);
       }
       if (ord.status === 'delivered') {
@@ -5924,7 +6064,7 @@ export async function localApiFetch<T>(url: string, options: RequestInit = {}): 
         ? 'admin_delete'
         : String(
             body.cancellationReason ||
-              (ord.status === 'cancel_pending' || ord.cancellationReason === 'customer_request'
+              (isCancelPendingStatus(ord.status) || ord.cancellationReason === 'customer_request'
                 ? 'customer_request'
                 : 'customer_changed_mind')
           ).trim();

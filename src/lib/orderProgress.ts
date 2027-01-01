@@ -119,7 +119,7 @@ export function getOrderProgressMeta(status: OrderStatus): OrderProgressMeta {
       badgeCls: 'bg-emerald-100 text-emerald-900',
     };
   }
-  if (status === 'cancel_pending') {
+  if (status === 'cancel_pending' || status === 'cancel_requested') {
     return {
       percent: 25,
       shortLabel: 'ממתין לביטול',

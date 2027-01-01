@@ -100,7 +100,7 @@ export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
   ready: 'מוכן למסירה',
   delivered: 'נמסר',
   cancel_pending: 'ממתין לביטול',
-  cancel_requested: 'ממתין לאישור ביטול',
+  cancel_requested: 'ממתין לביטול',
   cancelled: 'בוטל',
   deleted_by_vendor: 'נמחקה',
 };

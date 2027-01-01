@@ -157,7 +157,7 @@ export interface PaymentSubmission {
   declaredAmount: number;
   approvedAmount?: number;
   receiptUrlOrData?: string;
-  status: 'pending_approval' | 'approved' | 'deleted';
+  status: 'pending_approval' | 'approved' | 'deleted' | 'cleared_unpaid';
   createdAt: string;
   reviewedAt?: string;
   reviewedBy?: string;
@@ -228,6 +228,12 @@ export interface Order {
   /** שדות אופציונליים לתאימות לאחור — חוזה אחיד (orderState.ts) */
   bitClickedAt?: string | null;
   selectedPaymentMethod?: CustomerPaymentChoice | null;
+  /** החרגת הזמנה ספציפית מכיסוי FIFO אוטומטי מיתרת זכות לאחר סימון מפורש "לא שולם" ע"י מנהל (אינו משנה את יתרת הלקוח הכללית) */
+  excludeFromAutoCreditCoverage?: boolean;
+  /** מועד סימון מפורש "לא שולם" ע"י מנהל (ISO) — מונע מדיווח Bit ישן להחזיר ל-pending_approval */
+  manuallyMarkedUnpaidAt?: string | null;
+  /** שם המנהל שסימן "לא שולם" */
+  manuallyMarkedUnpaidBy?: string | null;
   whatsappMarkedSentAt?: string | null;
   visibility?: OrderVisibility;
   deletedAt?: string | null;
@@ -382,6 +388,16 @@ export interface Transaction {
   /** תאריך החזר התשלום (YYYY-MM-DD) כאשר status === 'refunded' */
   refunded_at?: string | null;
   /** סיבת/הערת החזר (אופציונלי) */
+  /** האם זו תנועת היפוך/ביטול נפרדת (Append-Only) המקושרת לתנועת מקור שאושרה */
+  is_reversal?: boolean;
+  /** מזהה התנועה המקורית שאותה תנועת היפוך זו מבטלת (מונע היפוך כפול) */
+  reversal_of_tx_id?: number | null;
+  /** מזהה UUID של התנועה המקורית */
+  reversal_of_tx_uid?: string | null;
+  /** מי ביצע את תנועת ההיפוך */
+  reversed_by?: string | null;
+  /** מועד ביצוע ההיפוך (ISO) */
+  reversed_at?: string | null;
   refund_reason?: string | null;
   /** חותמת זמן רישום ההוצאה (למשל YYYY-MM-DDT06:00:00) */
   occurred_at?: string | null;

@@ -1,11 +1,18 @@
-import { createClient } from '@supabase/supabase-js';
 import { buildTransactionBusinessSignature, deduplicateTransactionsDefensive } from './dedupTransactions';
+import { getReversedTransactionRefs, isTransactionReversed } from './accountingEngine';
 import type { Transaction } from '../types';
 import {
   DEFAULT_SUPABASE_ANON_KEY,
   DEFAULT_SUPABASE_URL,
   getSavedCloudConfig,
 } from './cloudConfig';
+import {
+  disconnectAllRealtimeChannels,
+  getSupabaseAuthClient,
+  getValidAdminAccessToken,
+  notifyAuthSessionInvalid,
+  syncRealtimeAuthToken,
+} from './supabaseAuth';
 
 export const STALL_SYNC_ROW_ID = 'main_stall';
 const LOCAL_UPDATED_AT_KEY = 'fsm_local_updated_at_v1';
@@ -127,13 +134,81 @@ export function getActiveSupabaseCredentials(): { url: string; key: string } {
   return { url: url.replace(/\/$/, ''), key };
 }
 
-function getSupabaseHeaders(key: string): Record<string, string> {
+function getSupabaseHeaders(anonKey: string, accessToken: string): Record<string, string> {
   return {
-    apikey: key,
-    Authorization: `Bearer ${key}`,
+    apikey: anonKey,
+    Authorization: `Bearer ${accessToken}`,
     'Content-Type': 'application/json',
     Prefer: 'resolution=merge-duplicates,return=representation',
   };
+}
+
+class StallSyncAuthError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'StallSyncAuthError';
+    this.status = status;
+  }
+}
+
+/**
+ * מריץ בקשת REST ל-stall_sync אך ורק עם JWT תקף של מנהל מאומת (Authorization: Bearer <access_token>).
+ * - ללא סשן מאומת -> נעצר מיד ואינו שולח בקשה עם anon key.
+ * - ב-401 -> ניסיון רענון Session אחד (forceRefresh) וניסיון חוזר יחיד; בכישלון נוסף מנתק Realtime ומודיע ל-AuthContext.
+ * - ב-403 -> עצירה מיידית ללא לולאת ניסיונות, הפעלת Circuit Breaker וניתוק Realtime.
+ */
+async function executeAuthenticatedStallSyncFetch(
+  endpoint: string,
+  buildInit: (headers: Record<string, string>, signal?: AbortSignal) => RequestInit
+): Promise<Response> {
+  const { key: anonKey } = getActiveSupabaseCredentials();
+
+  const runOnce = async (accessToken: string): Promise<Response> => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId =
+      controller !== null
+        ? globalThis.setTimeout(() => controller.abort(), 8000)
+        : null;
+    try {
+      const headers = getSupabaseHeaders(anonKey, accessToken);
+      return await fetch(endpoint, buildInit(headers, controller?.signal));
+    } finally {
+      if (timeoutId !== null) globalThis.clearTimeout(timeoutId);
+    }
+  };
+
+  let token = await getValidAdminAccessToken();
+  if (!token) {
+    throw new StallSyncAuthError('נדרשת התחברות מנהל מאומתת לסנכרון הענן', 401);
+  }
+
+  let res = await runOnce(token);
+
+  if (res.status === 401) {
+    // ניסיון רענון Session יחיד לפני ניתוק
+    const refreshedToken = await getValidAdminAccessToken({ forceRefresh: true });
+    if (!refreshedToken) {
+      await disconnectAllRealtimeChannels();
+      notifyAuthSessionInvalid('401');
+      throw new StallSyncAuthError('פג תוקף החיבור — יש להתחבר מחדש', 401);
+    }
+    res = await runOnce(refreshedToken);
+    if (res.status === 401) {
+      await disconnectAllRealtimeChannels();
+      notifyAuthSessionInvalid('401');
+      throw new StallSyncAuthError('פג תוקף החיבור — יש להתחבר מחדש', 401);
+    }
+  }
+
+  if (res.status === 403) {
+    circuitBreakerTripped = true;
+    await disconnectAllRealtimeChannels();
+    notifyAuthSessionInvalid('403');
+    throw new StallSyncAuthError('אין הרשאה לבצע פעולה זו ב-stall_sync (403)', 403);
+  }
+
+  return res;
 }
 
 function formatSupabaseError(err: unknown): string {
@@ -165,32 +240,21 @@ async function fetchRemoteStallSyncRow(): Promise<{
   data: StallSyncPayload | null;
   updated_at?: string;
 } | null> {
-  const { url, key } = getActiveSupabaseCredentials();
+  const { url } = getActiveSupabaseCredentials();
   const endpoint = `${url}/rest/v1/stall_sync?id=eq.${encodeURIComponent(
     STALL_SYNC_ROW_ID
   )}&select=*`;
 
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timeoutId =
-    controller !== null
-      ? globalThis.setTimeout(() => controller.abort(), 8000)
-      : null;
-
-  let res: Response;
-  try {
-    res = await fetch(endpoint, {
-      method: 'GET',
-      cache: 'no-store',
-      ...(controller ? { signal: controller.signal } : {}),
-      headers: {
-        ...getSupabaseHeaders(key),
-        'Cache-Control': 'no-cache, no-store, must-revalidate',
-        Pragma: 'no-cache',
-      },
-    });
-  } finally {
-    if (timeoutId !== null) globalThis.clearTimeout(timeoutId);
-  }
+  const res = await executeAuthenticatedStallSyncFetch(endpoint, (headers, signal) => ({
+    method: 'GET',
+    cache: 'no-store',
+    ...(signal ? { signal } : {}),
+    headers: {
+      ...headers,
+      'Cache-Control': 'no-cache, no-store, must-revalidate',
+      Pragma: 'no-cache',
+    },
+  }));
 
   if (!res.ok) {
     const errBody = await res.json().catch(() => null);
@@ -214,31 +278,20 @@ async function upsertRemoteStallSyncRow(
   allAppData: StallSyncPayload,
   nowIso: string
 ): Promise<void> {
-  const { url, key } = getActiveSupabaseCredentials();
+  const { url } = getActiveSupabaseCredentials();
   const endpoint = `${url}/rest/v1/stall_sync`;
 
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timeoutId =
-    controller !== null
-      ? globalThis.setTimeout(() => controller.abort(), 8000)
-      : null;
-
-  let res: Response;
-  try {
-    res = await fetch(endpoint, {
-      method: 'POST',
-      cache: 'no-store',
-      ...(controller ? { signal: controller.signal } : {}),
-      headers: getSupabaseHeaders(key),
-      body: JSON.stringify({
-        id: STALL_SYNC_ROW_ID,
-        data: allAppData,
-        updated_at: nowIso,
-      }),
-    });
-  } finally {
-    if (timeoutId !== null) globalThis.clearTimeout(timeoutId);
-  }
+  const res = await executeAuthenticatedStallSyncFetch(endpoint, (headers, signal) => ({
+    method: 'POST',
+    cache: 'no-store',
+    ...(signal ? { signal } : {}),
+    headers,
+    body: JSON.stringify({
+      id: STALL_SYNC_ROW_ID,
+      data: allAppData,
+      updated_at: nowIso,
+    }),
+  }));
 
   if (!res.ok) {
     const errBody = await res.json().catch(() => null);
@@ -601,11 +654,14 @@ function mergeRemoteAndLocalMainDb(
     ).filter((t) => !deletedTxIdSet.has(String(t.id)) && (!t.uid || !deletedUidSet.has(t.uid)));
     const baseTxById = new Map<string, number>();
     const baseTxByUid = new Map<string, number>();
+    const baseTxByIdem = new Map<string, number>();
     const baseTxBySig = new Map<string, number>();
     baseTx.forEach((t, idx) => {
       baseTxById.set(String(t.id), idx);
       if (t.uid) baseTxByUid.set(t.uid, idx);
-      if (!t.idempotency_key) {
+      if (t.idempotency_key) {
+        baseTxByIdem.set(t.idempotency_key, idx);
+      } else {
         baseTxBySig.set(buildTransactionBusinessSignature(t), idx);
       }
     });
@@ -676,6 +732,18 @@ function mergeRemoteAndLocalMainDb(
           ? { payment_reference: incoming.payment_reference }
           : {}),
         ...(incoming.reference && !existing.reference ? { reference: incoming.reference } : {}),
+        ...(incoming.idempotency_key && !existing.idempotency_key
+          ? { idempotency_key: incoming.idempotency_key }
+          : {}),
+        ...(existing.is_reversal || incoming.is_reversal
+          ? {
+              is_reversal: true,
+              reversal_of_tx_id: existing.reversal_of_tx_id ?? incoming.reversal_of_tx_id ?? null,
+              reversal_of_tx_uid: existing.reversal_of_tx_uid ?? incoming.reversal_of_tx_uid ?? null,
+              reversed_by: existing.reversed_by ?? incoming.reversed_by ?? null,
+              reversed_at: existing.reversed_at ?? incoming.reversed_at ?? null,
+            }
+          : {}),
       };
     };
 
@@ -684,9 +752,12 @@ function mergeRemoteAndLocalMainDb(
       : [];
     for (const t of secTx) {
       if (deletedTxIdSet.has(String(t.id)) || (t.uid && deletedUidSet.has(t.uid))) continue;
-      // זיהוי רשומה קיימת לפי uid, id, או חתימה עסקית (לרבות exp_rec_*) — ממזג במקום לדחוף כפילות!
+      // זיהוי רשומה קיימת לפי idempotency_key, uid, id, או חתימה עסקית (לרבות exp_rec_* / rev_tx_*) — ממזג במקום לדחוף כפילות!
       const sig = !t.idempotency_key ? buildTransactionBusinessSignature(t) : null;
       const matchIdx =
+        (t.idempotency_key && baseTxByIdem.has(t.idempotency_key)
+          ? baseTxByIdem.get(t.idempotency_key)
+          : undefined) ??
         (t.uid && baseTxByUid.has(t.uid) ? baseTxByUid.get(t.uid) : undefined) ??
         (baseTxById.has(String(t.id)) ? baseTxById.get(String(t.id)) : undefined) ??
         (sig && baseTxBySig.has(sig) ? baseTxBySig.get(sig) : undefined);
@@ -694,11 +765,15 @@ function mergeRemoteAndLocalMainDb(
       if (matchIdx !== undefined) {
         baseTx[matchIdx] = mergeCanonicalTx(baseTx[matchIdx], t);
         if (baseTx[matchIdx].uid) baseTxByUid.set(baseTx[matchIdx].uid!, matchIdx);
+        if (baseTx[matchIdx].idempotency_key) {
+          baseTxByIdem.set(baseTx[matchIdx].idempotency_key!, matchIdx);
+        }
       } else {
         const nextIdx = baseTx.length;
         baseTx.push(t);
         baseTxById.set(String(t.id), nextIdx);
         if (t.uid) baseTxByUid.set(t.uid, nextIdx);
+        if (t.idempotency_key) baseTxByIdem.set(t.idempotency_key, nextIdx);
         if (sig) baseTxBySig.set(sig, nextIdx);
       }
     }
@@ -721,6 +796,7 @@ function mergeRemoteAndLocalMainDb(
     }
     if (affectedOrderIds.size > 0 && Array.isArray(baseOrders)) {
       const safeMergedTxs = deduplicateTransactionsDefensive(baseTx);
+      const reversedMerged = getReversedTransactionRefs(safeMergedTxs);
       for (const ord of baseOrders as Array<{ id?: number; user_id?: number | null; paid_amount?: number }>) {
         const oid = Number(ord.id);
         if (!affectedOrderIds.has(oid)) continue;
@@ -734,6 +810,7 @@ function mergeRemoteAndLocalMainDb(
                   t.status !== 'unpaid' &&
                   t.status !== 'refunded' &&
                   String(t.status || '') !== 'rejected' &&
+                  !isTransactionReversed(t, reversedMerged) &&
                   !deletedTxIdSet.has(String(t.id)) &&
                   (!t.uid || !deletedUidSet.has(t.uid)) &&
                   (Number(t.amount) || 0) > 0 &&
@@ -974,10 +1051,31 @@ function applyCloudPayloadToLocalStorage(
  * Case 2 & 3: Uploads local state to `public.stall_sync` (`id = 'main_stall'`).
  * Circuit breaker stops automatic retries if an error occurred until a manual sync is requested.
  */
+export function resetCloudSyncSessionState(): void {
+  hasCompletedStartupAttempt = false;
+  initialHydrationPromise = null;
+  circuitBreakerTripped = false;
+  circuitBreakerFailures = 0;
+  lastSilentPullAt = 0;
+  if (pushTimeoutId) {
+    clearTimeout(pushTimeoutId);
+    pushTimeoutId = null;
+  }
+  if (retryTimeoutId) {
+    clearTimeout(retryTimeoutId);
+    retryTimeoutId = null;
+  }
+  pendingPushAfterSync = false;
+}
+
 export async function pushLocalStateToCloud(options?: {
   mergeWithRemoteFirst?: boolean;
   force?: boolean;
 }): Promise<boolean> {
+  const token = await getValidAdminAccessToken();
+  if (!token) {
+    return false;
+  }
   if (isSyncInProgress) {
     if (options?.force) {
       pendingPushAfterSync = true;
@@ -1106,6 +1204,10 @@ export function scheduleCloudPush(immediate = false): void {
  * - On manual sync (`isManual = true`), also POST upserts the merged data to cloud.
  */
 export async function syncWithCloudOnStartupOrPoll(isManual = false): Promise<boolean> {
+  const token = await getValidAdminAccessToken();
+  if (!token) {
+    return false;
+  }
   if (!isManual && hasCompletedStartupAttempt) {
     return currentStatus.state === 'synced';
   }
@@ -1194,6 +1296,10 @@ export async function syncWithCloudOnStartupOrPoll(isManual = false): Promise<bo
  * כאשר forceFresh = true, מבצע שליפה רעננה מהענן (GET) וממזג למכשיר ללא שליחה חוזרת.
  */
 export async function ensureInitialCloudHydration(forceFresh = false): Promise<boolean> {
+  const token = await getValidAdminAccessToken();
+  if (!token) {
+    return false;
+  }
   if (!forceFresh) {
     if (hasCompletedStartupAttempt && !initialHydrationPromise) {
       return currentStatus.state === 'synced';
@@ -1233,6 +1339,10 @@ let visibilityFocusDetachFn: (() => void) | null = null;
 export async function pullLatestCloudStateSilently(): Promise<boolean> {
   // מניעת דריסת שינוי מקומי שעדיין בתור לדחיפה לענן (debounce / pending push)
   if (isSyncInProgress || circuitBreakerTripped || pushTimeoutId !== null || pendingPushAfterSync) {
+    return false;
+  }
+  const token = await getValidAdminAccessToken();
+  if (!token) {
     return false;
   }
   const now = Date.now();
@@ -1366,6 +1476,7 @@ export function flushPendingCloudPush(): void {
 export function startLiveCloudSync(): () => void {
   if (typeof window === 'undefined') return () => {};
 
+  let disposed = false;
   const detachVisibility = ensureVisibilityFocusSyncListeners();
 
   const pollId = window.setInterval(() => {
@@ -1374,17 +1485,18 @@ export function startLiveCloudSync(): () => void {
     }
   }, 15000);
 
-  let realtimeClient: ReturnType<typeof createClient> | null = null;
-  let realtimeChannel: ReturnType<ReturnType<typeof createClient>['channel']> | null = null;
+  let realtimeChannel: ReturnType<ReturnType<typeof getSupabaseAuthClient>['channel']> | null = null;
 
-  try {
-    const { url, key } = getActiveSupabaseCredentials();
-    if (url && key) {
-      realtimeClient = createClient(url, key, {
-        auth: { persistSession: false, autoRefreshToken: false },
-      });
-      realtimeChannel = realtimeClient
-        .channel('fsm-stall-sync-live')
+  void (async () => {
+    try {
+      const token = await getValidAdminAccessToken();
+      if (!token || disposed) return;
+
+      // שימוש בלקוח Supabase Auth היחיד עם ה-JWT המאומת (ביטול לקוח Realtime נפרד ללא אימות)
+      const client = getSupabaseAuthClient();
+      syncRealtimeAuthToken(token);
+      realtimeChannel = client
+        .channel(`fsm-stall-sync-live-${Date.now()}`)
         .on(
           'postgres_changes',
           {
@@ -1394,26 +1506,30 @@ export function startLiveCloudSync(): () => void {
             filter: `id=eq.${STALL_SYNC_ROW_ID}`,
           },
           () => {
+            if (disposed) return;
             // משיכה שקטה מיד עם קבלת אירוע Realtime ממכשיר אחר (אינה דורסת שינוי מקומי ממתין)
             lastSilentPullAt = 0;
             void pullLatestCloudStateSilently();
           }
         )
         .subscribe();
+    } catch {
+      // fallback graceful לפולינג 15 שניות + focus/visibilitychange
     }
-  } catch {
-    // fallback graceful לפולינג 15 שניות + focus/visibilitychange
-  }
+  })();
 
   return () => {
+    disposed = true;
     detachVisibility();
     window.clearInterval(pollId);
-    if (realtimeClient && realtimeChannel) {
+    if (realtimeChannel) {
       try {
-        void realtimeClient.removeChannel(realtimeChannel);
+        const client = getSupabaseAuthClient();
+        void client.removeChannel(realtimeChannel);
       } catch {
         // ignore
       }
+      realtimeChannel = null;
     }
   };
 }

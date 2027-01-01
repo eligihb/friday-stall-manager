@@ -46,6 +46,14 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import {
+  fetchPublicCatalog,
+  getOrderReceiptToken,
+  getStoredPortalSessionToken,
+  saveOrderReceiptToken,
+  submitPublicOrder,
+  uploadPaymentProofToEdge,
+} from '../lib/publicEdgeApi';
 import { APP_BRAND_NAME, APP_VERSION } from '../lib/version';
 import {
   buildSellerOrderWhatsAppUrl,
@@ -601,9 +609,29 @@ export function UnifiedOrderFlow({
   const catalogReqIdRef = useRef(0);
   const productsCountRef = useRef(0);
   productsCountRef.current = products.length;
+  const [postOrderPaymentDetails, setPostOrderPaymentDetails] = useState<{
+    paymentPhone?: string;
+    bitLink?: string;
+    payboxLink?: string;
+  } | null>(null);
   const fridayOptions = useMemo(() => getUpcomingFridays(5), []);
   const bizConfig = useMemo(() => getBusinessConfig(bizSettings), [bizSettings]);
-  const paymentChannels = useMemo(() => loadPaymentChannelConfig(bizSettings), [bizSettings]);
+  const paymentChannels = useMemo(() => {
+    const base = loadPaymentChannelConfig(bizSettings);
+    if (!postOrderPaymentDetails) return base;
+    const phone = String(postOrderPaymentDetails.paymentPhone || '').trim();
+    return {
+      ...base,
+      ...(phone
+        ? {
+            paymentPhoneDisplay: phone,
+            paymentPhoneClean: phone.replace(/[^\d]/g, ''),
+          }
+        : {}),
+      ...(postOrderPaymentDetails.bitLink ? { bitLink: postOrderPaymentDetails.bitLink } : {}),
+      ...(postOrderPaymentDetails.payboxLink ? { payboxLink: postOrderPaymentDetails.payboxLink } : {}),
+    };
+  }, [bizSettings, postOrderPaymentDetails]);
   const isPreorderWindow = useMemo(
     () => isBeforePreorderCutoff(orderFridayDate, mode === 'edit' ? initialOrder?.created_at : undefined),
     [orderFridayDate, mode, initialOrder?.created_at]
@@ -799,6 +827,39 @@ export function UnifiedOrderFlow({
         settings: BusinessSettings | null;
       }> => {
         if (!currentUser) {
+          // שלב 3: שליפת קטלוג ציבורי מאובטח דרך public-catalog Edge Function (ללא עלויות/נתוני לקוחות/פרטי תשלום)
+          try {
+            const edgeCatalog = await withTimeout(fetchPublicCatalog());
+            if (edgeCatalog && Array.isArray(edgeCatalog.products) && edgeCatalog.products.length > 0) {
+              const mappedProducts: AdminProduct[] = edgeCatalog.products.map((p) => ({
+                id: p.id,
+                name: p.name,
+                customer_price: p.customer_price,
+                preorder_price: p.preorder_price,
+                supplier_price: p.customer_price,
+                cost_price: 0,
+                is_active: p.is_active,
+                sort_order: p.sort_order ?? 0,
+                image_url: p.image_url ?? undefined,
+                sale_format: p.sale_format,
+                base_product_id: p.base_product_id ?? undefined,
+                units_per_pack: p.units_per_pack ?? undefined,
+              }));
+              const edgeSettings: BusinessSettings = {
+                business_name: edgeCatalog.businessPublic?.businessName || APP_BRAND_NAME,
+                business_address: '',
+                pickup_hours: edgeCatalog.businessPublic?.pickupHours || '08:00–13:00',
+                admin_whatsapp_phone: '',
+                seller_whatsapp_phone: '',
+                default_delivery_fee: 0,
+                whatsapp_footer: '',
+              };
+              return { products: mappedProducts, settings: edgeSettings };
+            }
+          } catch {
+            // Fallback מבוקר למסלול קיים כל עוד Edge Functions טרם נפרסו בשלב 4
+          }
+
           const pub = await withTimeout(
             apiFetch<{
               products?: AdminProduct[];
@@ -1720,27 +1781,62 @@ export function UnifiedOrderFlow({
           : prepayMethod === 'transfer'
           ? 'bank_transfer'
           : 'cash_pickup';
-        const res = await apiFetch<{
-          id?: number;
-          order_id?: number;
-          customer_id?: number;
-          user_id?: number;
-          total_amount?: number;
-        }>('/api/public/orders', {
-          method: 'POST',
-          body: JSON.stringify({
-            ...(savedGuestCustomerId ? { customer_id: savedGuestCustomerId } : {}),
-            friday_date: resolvedAccountingFriday,
-            recipient_name: cleanName,
-            phone: phoneInput.trim(),
-            payment_preference: payPrefVal,
-            sent_channel: effectiveChannel,
+
+        // שלב 3: שליחת הזמנת אורח דרך public-create-order Edge Function (טלפון אופציונלי, פרטי תשלום רק אחרי שמירה)
+        let edgeSucceeded = false;
+        try {
+          const edgeRes = await submitPublicOrder({
+            fridayDate: resolvedAccountingFriday,
+            customer: {
+              name: cleanName,
+              phone: phoneInput.trim() || undefined,
+            },
+            items: itemsPayload.map((it) => ({
+              productId: it.product_id,
+              qty: it.quantity,
+            })),
+            paymentPreference: payAtStall ? 'pay_at_stall' : 'bit',
             notes: combinedNotes,
-            items: itemsPayload,
-          }),
-        });
-        savedOrderId = Number(res.id || res.order_id || 0);
-        savedGuestCustomerId = Number(res.customer_id || res.user_id || savedGuestCustomerId || 0);
+          });
+          if (edgeRes?.orderId) {
+            savedOrderId = Number(edgeRes.orderId) || 0;
+            savedGuestCustomerId = Number(edgeRes.customerId || savedGuestCustomerId || 0);
+            if (savedOrderId > 0 && edgeRes.orderReceiptToken) {
+              saveOrderReceiptToken(savedOrderId, edgeRes.orderReceiptToken);
+            }
+            if (edgeRes.paymentDetails) {
+              setPostOrderPaymentDetails(edgeRes.paymentDetails);
+            }
+            edgeSucceeded = true;
+          }
+        } catch {
+          // Fallback מבוקר למסלול קיים כל עוד Edge Functions טרם נפרסו בשלב 4
+        }
+
+        if (!edgeSucceeded) {
+          const res = await apiFetch<{
+            id?: number;
+            order_id?: number;
+            customer_id?: number;
+            user_id?: number;
+            total_amount?: number;
+          }>('/api/public/orders', {
+            method: 'POST',
+            body: JSON.stringify({
+              ...(savedGuestCustomerId ? { customer_id: savedGuestCustomerId } : {}),
+              friday_date: resolvedAccountingFriday,
+              recipient_name: cleanName,
+              phone: phoneInput.trim(),
+              payment_preference: payPrefVal,
+              sent_channel: effectiveChannel,
+              notes: combinedNotes,
+              items: itemsPayload,
+            }),
+          });
+          savedOrderId = Number(res.id || res.order_id || 0);
+          savedGuestCustomerId = Number(res.customer_id || res.user_id || savedGuestCustomerId || 0);
+        }
+
         if (savedGuestCustomerId > 0) {
           saveGuestSession({
             customerId: savedGuestCustomerId,
@@ -1807,16 +1903,34 @@ export function UnifiedOrderFlow({
             }),
           }).catch(() => {});
         } else if (paymentProofImage || paymentReference.trim()) {
-          await apiFetch(`/api/public/orders/${savedOrderId}/payment-proof`, {
-            method: 'POST',
-            body: JSON.stringify({
-              customer_id: savedGuestCustomerId || undefined,
-              payment_method: chosenPm,
-              payment_proof_image: paymentProofImage || undefined,
-              payment_reference: paymentReference.trim() || undefined,
-              amount: declaredAmount,
-            }),
-          }).catch(() => {});
+          let edgeProofUploaded = false;
+          const receiptTok = getOrderReceiptToken(savedOrderId);
+          const hasEdgeAuth = Boolean(receiptTok || getStoredPortalSessionToken());
+          if (hasEdgeAuth && paymentProofImage && paymentProofImage.startsWith('data:')) {
+            try {
+              const resBlob = await fetch(paymentProofImage);
+              const blob = await resBlob.blob();
+              const mime = blob.type || 'image/jpeg';
+              const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
+              const proofFile = new File([blob], `proof_${savedOrderId}.${ext}`, { type: mime });
+              await uploadPaymentProofToEdge(savedOrderId, proofFile, receiptTok || undefined);
+              edgeProofUploaded = true;
+            } catch {
+              // Fallback מבוקר למסלול קיים כל עוד Edge Functions טרם נפרסו בשלב 4
+            }
+          }
+          if (!edgeProofUploaded) {
+            await apiFetch(`/api/public/orders/${savedOrderId}/payment-proof`, {
+              method: 'POST',
+              body: JSON.stringify({
+                customer_id: savedGuestCustomerId || undefined,
+                payment_method: chosenPm,
+                payment_proof_image: paymentProofImage || undefined,
+                payment_reference: paymentReference.trim() || undefined,
+                amount: declaredAmount,
+              }),
+            }).catch(() => {});
+          }
         }
       }
 
@@ -4252,7 +4366,7 @@ export function UnifiedOrderFlow({
                   )}
                   <div
                     className={`px-3 py-2 rounded-xl border font-black flex items-center justify-between gap-2 ${
-                      completedReceipt.status === 'cancel_pending'
+                      completedReceipt.status === 'cancel_pending' || completedReceipt.status === 'cancel_requested'
                         ? 'bg-orange-50 border-orange-200 text-orange-950'
                         : completedReceipt.status === 'received' || completedReceipt.status === 'confirmed'
                         ? 'bg-emerald-50 border-emerald-200 text-emerald-950'

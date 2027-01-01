@@ -26,7 +26,7 @@ import {
   ORDER_STATUS_LABELS,
   ORDER_TYPE_LABELS,
 } from '../lib/format';
-import { deriveOrderPaymentSummary } from '../lib/orderState';
+import { deriveOrderPaymentSummary, isCancelPendingStatus } from '../lib/orderState';
 import { PaymentProofViewerButton } from './PaymentProofUpload';
 import { isCustomerEditLocked } from '../lib/orderLifecycle';
 import { isBeforePreorderCutoff } from '../lib/orderCutoff';
@@ -365,7 +365,7 @@ export function OrderCard({
       } ${
         isInactiveOrder
           ? 'border-slate-300 bg-slate-100/80 opacity-75 grayscale'
-          : order.status === 'cancel_requested'
+          : isCancelPendingStatus(order.status)
           ? 'border-orange-400 border-r-4 border-r-orange-500 bg-orange-50/30 ring-1 ring-orange-300'
           : isWholesaleOrder
           ? 'border-sky-200 border-r-4 border-r-sky-500 bg-sky-50/40'
@@ -683,7 +683,7 @@ export function OrderCard({
         </div>
 
         {/* סרגל התקדמות ויזואלי 4 שלבים */}
-        {order.status !== 'cancel_requested' &&
+        {!isCancelPendingStatus(order.status) &&
           !isInactiveOrder &&
           (() => {
             const normalizedKey: OrderStatus =

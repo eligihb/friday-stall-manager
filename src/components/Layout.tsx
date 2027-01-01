@@ -24,6 +24,7 @@ import {
   ChefHat,
   TrendingUp,
   Send,
+  Database,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useFriday } from '../context/FridayContext';
@@ -64,6 +65,7 @@ export type AdminTab =
   | 'insights-briefing'
   | 'eliyah-handoff'
   | 'reports'
+  | 'master-data-center'
   | 'settings';
 
 interface NavItem {
@@ -86,6 +88,7 @@ const ADMIN_NAV: NavItem[] = [
   { id: 'insights-briefing', label: 'תובנות ותדריך', icon: BarChart3 },
   { id: 'eliyah-handoff', label: 'העברת לקוחות לאליה', icon: Send },
   { id: 'reports', label: 'דוחות וניתוח נתונים', icon: BarChart3 },
+  { id: 'master-data-center', label: 'מרכז הנתונים — מקור האמת', icon: Database },
   { id: 'settings', label: 'הגדרות ומשתמשים', icon: Settings },
 ];
 
@@ -106,6 +109,7 @@ const TAB_TITLES: Record<AdminTab, string> = {
   'insights-briefing': 'תובנות ותדריך',
   'eliyah-handoff': 'העברת לקוחות לאליה',
   reports: 'דוחות ורווח והפסד',
+  'master-data-center': 'מרכז הנתונים — מקור האמת',
   settings: 'הגדרות ומשתמשים',
 };
 
