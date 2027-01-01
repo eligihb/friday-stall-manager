@@ -271,7 +271,89 @@ for (const [scope, payload] of settingScopes) {
   );
 }
 
-sqlLines.push('', '-- 7. Sync Database Sequences strictly above all existing IDs & tombstones');
+sqlLines.push('', '-- 7. Orders, Order Items & Initial Order Status History');
+const validProductIds = new Set(products.map((p) => Number(p.id)));
+const validUserIds = new Set(users.map((u) => Number(u.id)));
+const validSubIds = new Set(subsidizedEntities.map((s) => Number(s.id)));
+
+for (const o of orders) {
+  const oid = Number(o.id);
+  const cid = Number(o.user_id || 0);
+  if (!validUserIds.has(cid)) continue;
+  const delivDate = String(o.delivery_date || o.friday_date || '2026-01-02').slice(0, 10);
+  const friDate = resolveFriday(o.friday_date || delivDate);
+  const oType = ['customer', 'supplier', 'charity', 'special'].includes(o.order_type) ? o.order_type : 'customer';
+  const subId = o.subsidized_entity_id && validSubIds.has(Number(o.subsidized_entity_id)) ? Number(o.subsidized_entity_id) : 'NULL';
+  const selPm = ['bit', 'paybox', 'bank_transfer', 'cash', 'pay_at_stall'].includes(o.selectedPaymentMethod)
+    ? o.selectedPaymentMethod
+    : 'unselected';
+  const vis = o.visibility === 'hidden_system_deleted' ? 'hidden_system_deleted' : 'visible_to_customer';
+  const createdIso = o.created_at && /^\d{4}-\d{2}-\d{2}/.test(String(o.created_at))
+    ? String(o.created_at)
+    : `${friDate}T08:00:00Z`;
+  const ordStatus = ['awaiting_approval', 'pending', 'received', 'ready', 'delivered', 'cancel_pending', 'cancelled', 'deleted_by_vendor'].includes(o.status)
+    ? o.status
+    : o.status === 'cancel_requested'
+    ? 'cancel_pending'
+    : 'pending';
+
+  sqlLines.push(
+    `INSERT INTO public.orders (id, order_number, customer_id, subsidized_entity_id, order_type, recipient_name, created_at, delivery_date, business_week_id, delivery_fee, credit_discount, discount_percent, include_vat, vat_amount, total_amount, selected_payment_method, allow_late_override, exclude_from_auto_credit_coverage, visibility, idempotency_key, notes) SELECT ${oid}, ${oid}, ${cid}, ${subId}, ${sqlStr(oType)}, ${sqlStr(o.recipient_name || `לקוח #${cid}`)}, ${sqlStr(createdIso)}::timestamptz, ${sqlStr(delivDate)}::date, bw.id, ${round2(o.delivery_fee || 0)}, ${round2(o.credit_discount || 0)}, ${round2(o.discount_percent || 0)}, ${Boolean(o.include_vat)}, ${round2(o.vat_amount || 0)}, ${round2(o.total_amount || 0)}, ${sqlStr(selPm)}, ${Boolean(o.allow_late_override)}, ${Boolean(o.excludeFromAutoCreditCoverage)}, ${sqlStr(vis)}, ${sqlStr(`mig_ord_${oid}`)}, ${sqlStr(o.notes || '')} FROM public.business_weeks bw WHERE bw.friday_date = ${sqlStr(friDate)}::date ON CONFLICT (id) DO NOTHING;`
+  );
+  sqlLines.push(
+    `INSERT INTO public.order_status_history (order_id, from_status, to_status, reason, changed_at) SELECT ${oid}, NULL, ${sqlStr(ordStatus)}, 'migration_b3_initial', ${sqlStr(createdIso)}::timestamptz WHERE NOT EXISTS (SELECT 1 FROM public.order_status_history WHERE order_id = ${oid});`
+  );
+
+  // Order Charge ledger entry for active non-charity orders with total > 0
+  const ordTotal = round2(o.total_amount || 0);
+  if (ordTotal > 0 && oType !== 'charity' && ordStatus !== 'cancelled' && ordStatus !== 'deleted_by_vendor') {
+    sqlLines.push(
+      `INSERT INTO public.customer_ledger_entries (customer_id, entry_type, direction, amount, order_id, reference_code, idempotency_key, notes, occurred_at) VALUES (${cid}, 'order_charge', 'debit', ${ordTotal}, ${oid}, ${sqlStr(`ORD-${oid}`)}, ${sqlStr(`mig_ord_chg_${oid}`)}, 'migration_b3_order_charge', ${sqlStr(createdIso)}::timestamptz) ON CONFLICT (idempotency_key) DO NOTHING;`
+    );
+  }
+}
+
+for (const it of orderItems) {
+  const itId = Number(it.id);
+  const oid = Number(it.order_id);
+  const pid = Number(it.product_id);
+  if (!validProductIds.has(pid)) continue;
+  const qty = Math.max(0.01, round2(it.quantity || 1));
+  const prod = products.find((p) => Number(p.id) === pid);
+  const pName = it.product_name || prod?.name || `מוצר #${pid}`;
+  sqlLines.push(
+    `INSERT INTO public.order_items (id, order_id, product_id, product_name_snapshot, quantity, unit_price_snapshot, cost_price_snapshot) SELECT ${itId}, ${oid}, ${pid}, ${sqlStr(pName)}, ${qty}, ${round2(it.unit_price_snapshot ?? prod?.customer_price ?? 0)}, ${round2(it.cost_price_snapshot ?? prod?.cost_price ?? 0)} WHERE EXISTS (SELECT 1 FROM public.orders WHERE id = ${oid}) ON CONFLICT (id) DO NOTHING;`
+  );
+}
+
+sqlLines.push('', '-- 8. Approved Historical Payments (auto-posts 1:1 to customer_ledger_entries via trigger) & Allocations');
+for (const tx of transactions) {
+  const txId = Number(tx.id);
+  const cid = Number(tx.user_id || 0);
+  if (!validUserIds.has(cid)) continue;
+  if (tx.status === 'pending' || tx.status === 'refunded') continue;
+  const amt = Math.abs(round2(tx.amount || 0));
+  if (amt <= 0) continue;
+  if (tx.is_reversal) continue; // reversals handled after originals
+  if (tx.type !== 'income') continue;
+  const pm = ['bit', 'paybox', 'bank_transfer', 'cash', 'credit'].includes(tx.payment_method)
+    ? tx.payment_method
+    : tx.payment_method === 'transfer'
+    ? 'bank_transfer'
+    : 'cash';
+  const txDate = tx.date && /^\d{4}-\d{2}-\d{2}/.test(String(tx.date)) ? `${String(tx.date).slice(0, 10)}T10:00:00Z` : '2026-01-02T10:00:00Z';
+  sqlLines.push(
+    `INSERT INTO public.payments (id, customer_id, amount, payment_method, payment_kind, idempotency_key, approved_at, notes) VALUES (${txId}, ${cid}, ${amt}, ${sqlStr(pm)}, 'receipt', ${sqlStr(`mig_tx_${txId}`)}, ${sqlStr(txDate)}::timestamptz, ${sqlStr(tx.notes || '')}) ON CONFLICT (idempotency_key) DO NOTHING;`
+  );
+  if (tx.order_id && Number(tx.order_id) > 0) {
+    const oid = Number(tx.order_id);
+    sqlLines.push(
+      `INSERT INTO public.payment_allocations (payment_id, order_id, allocated_amount, allocation_kind, allocation_mode, idempotency_key, created_at) SELECT ${txId}, ${oid}, LEAST(${amt}, o.total_amount), 'allocation', 'direct', ${sqlStr(`mig_alloc_${txId}_${oid}`)}, ${sqlStr(txDate)}::timestamptz FROM public.orders o WHERE o.id = ${oid} AND o.customer_id = ${cid} AND o.total_amount > 0 ON CONFLICT (idempotency_key) DO NOTHING;`
+    );
+  }
+}
+
+sqlLines.push('', '-- 9. Sync Database Sequences strictly above all existing IDs & tombstones');
 sqlLines.push(`SELECT setval('public.seq_customer_number', ${Math.max(1001, fallbackCustNum)}, true);`);
 sqlLines.push(`SELECT setval('public.seq_order_number', ${Math.max(1, maxOrderId + 1)}, true);`);
 sqlLines.push(`SELECT setval(pg_get_serial_sequence('public.customers', 'id'), ${Math.max(1, maxUserId + 1)}, true);`);
